@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **`jailops jail audit` no longer warns about a package repository you added.** The check `pkg.repositories` is a WARN only for an enabled repository that is neither signed (`signature_type: pubkey` or `fingerprints`) nor fetched over https; the special cases for FreeBSD's and the host's JailOps repository are gone. (#188)
+- **`jailops firewall policy attachments` lists which policy is attached to which jail.** One row per jail and policy in the order pf renders them (the project's mandatory policies first), with the source (`project`, `jail` or `profile:NAME`), the position and the defaults the policy states; `--policy`, `--jail`, `-l`, `-c` and `--sort` select and order, `-o wide` adds the project, and a jail with no policy is named under the table. It is built from the existing reads: no new API route.
 
 ## 0.9.6 - 2026-11-25
 
