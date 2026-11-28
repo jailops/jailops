@@ -236,7 +236,8 @@ func (s *Service) ListJails(ctx context.Context, labels map[string]string) ([]ap
 	entries := make([]*jailEntry, 0, len(names))
 	for _, n := range names {
 		if e := s.jails[n]; e.jail.Metadata.Project == p.Meta.Name {
-			entries = append(entries, e)
+			snap := *e // a copy: the record is replaced under s.mu while an operation runs
+			entries = append(entries, &snap)
 		}
 	}
 	s.mu.RUnlock()
@@ -276,14 +277,19 @@ func (s *Service) GetJail(ctx context.Context, name string) (api.Jail, error) {
 }
 
 func (s *Service) getByKey(ctx context.Context, key string) (api.Jail, error) {
+	// a copy of the entry: the record is replaced under s.mu while an operation runs, so it is not read after the lock is released
 	s.mu.RLock()
 	e, ok := s.jails[key]
+	var snap jailEntry
+	if ok {
+		snap = *e
+	}
 	s.mu.RUnlock()
 	if !ok {
 		_, plain := validate.SplitQualified(key)
 		return api.Jail{}, notFound("jail", plain)
 	}
-	return s.view(ctx, e, nil), nil
+	return s.view(ctx, &snap, nil), nil
 }
 
 // JailState returns the observed status.

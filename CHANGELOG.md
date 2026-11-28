@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **A data race in reading a jail is fixed.** `GetJail` and `ListJails` read the record of a jail after releasing the lock while an operation could replace it; they read a copy now. (#205)
+
 - **`jailops firewall policy attachments` lists which policy is attached to which jail.** One row per jail and policy in the order pf renders them (the project's mandatory policies first), with the source (`project`, `jail` or `profile:NAME`), the position and the defaults the policy states; `--policy`, `--jail`, `-l`, `-c` and `--sort` select and order, `-o wide` adds the project, and a jail with no policy is named under the table. It is built from the existing reads: no new API route.
 
 ## 0.9.6 - 2026-11-25
