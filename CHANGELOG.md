@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Tab stops offering names after the last argument.** `jailops jail show db <Tab>`, `project show`, `volume show`, `config get`, `expose`, `remote switch` and every other command offer nothing, and not the files of the directory, once they have all the arguments they accept; before, the same names came again and the command then failed with a usage error. The limit is read from the command's own argument check, and the completion audit test fails for a command that goes on. `-c`/`--columns` of the list commands completes every element of its comma separated list, not only the first. (#199)
+- **`jailops firewall policy attachments` lists which policy is attached to which jail.** One row per jail and policy in the order pf renders them (the project's mandatory policies first), with the source (`project`, `jail` or `profile:NAME`), the position and the defaults the policy states; `--policy`, `--jail`, `-l`, `-c` and `--sort` select and order, `-o wide` adds the project, and a jail with no policy is named under the table. It is built from the existing reads: no new API route.
 
 ## 0.9.6 - 2026-11-25
 
