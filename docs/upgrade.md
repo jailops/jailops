@@ -46,7 +46,7 @@ What protects your data across an upgrade:
 - Back up `<data_dir>/secrets.key` (the age identity that opens sealed secrets), `backup.key` and your TLS material with your
   own tools; they are not in a JailOps backup.
 
-Read [CHANGELOG.md](../CHANGELOG.md) before upgrading: it names what a release changes and what you do about it. From
+Read the [release page](https://github.com/jailops/jailops/releases) of each release before upgrading: it lists the merged pull requests, and a change that needs an action from you (a migration, a changed setting) says so in its title or its pull request. From
 0.9.2: convert or replace the jails of the old root layout first ([Jails with an unsupported root
 layout](#jails-with-an-unsupported-root-layout)); `jail upgrade` is a global administrator's, so a token that runs it (a jailops-sync rollout, a script) needs that role; and a
 jail with a volume at a directory of its system (`/usr/local`, `/var`, `/var/db`) starts as before, but `jailops doctor`

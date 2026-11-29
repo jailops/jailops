@@ -24,12 +24,12 @@ JailOps that depend on a FreeBSD version fit together. The maintainers read it. 
 
 ## Release JailOps
 
-The maintainers' procedure, from a filled changelog to a package a host can install. Each step ends when its check is true.
+The maintainers' procedure, from a green master to a package a host can install. Each step ends when its check is true.
 
-1. **A release candidate.** The `Unreleased` section of `CHANGELOG.md` is filled, CI on master is green
+1. **A release candidate.** CI on master is green
    (`gh run list -w CI -b master -L1`), and the [workflow walkthrough](#before-a-release-the-workflow-walkthrough) has run on a
    FreeBSD test host.
-2. **The release pull request.** `just release-pr X`. The pull request touches only `version.txt` and `CHANGELOG.md`. A change runs the quick gate
+2. **The release pull request.** `just release-pr X`. The pull request touches only `version.txt` (and, when master lacks it, the upgrade fixture of the release before). There is no changelog file: the release notes are the pull requests merged since the previous tag, which the GitHub release lists (generated). A merged change that needs an action from the operator says so in the title or the body of its pull request. A change runs the quick gate
    (lint, build, the race tests, the console tests); the pull request of a release (`release/*`), the nightly run and `gh workflow run CI`
    also run the browsers, the fuzzers and the FreeBSD VMs. When its CI is green, `gh pr merge N --squash --delete-branch`, then
    `gh run watch` until CI on master is green.

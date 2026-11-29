@@ -206,7 +206,7 @@ for the old ABI ([3.5](#35-a-freebsd-jail)). Going back is the boot environment 
 
 ### 3.4 JailOps itself
 
-After the host's FreeBSD, never in the same `pkg upgrade`. Read the `CHANGELOG.md` section of the release first: it
+After the host's FreeBSD, never in the same `pkg upgrade`. Read the [release page](https://github.com/jailops/jailops/releases) of the release first: a pull request
 names what you do about a change, and a configuration key it removed stops the daemon with the key's name until you
 remove it.
 

@@ -12,7 +12,7 @@ import (
 )
 
 // The rules of a policy are changed with `jailops firewall rule`: no help text, flag description, document, man page or
-// example may teach the retired --rule string again. The CHANGELOG is the history and is left out.
+// example may teach the retired --rule string again.
 func TestNothingTeachesTheRuleString(t *testing.T) {
 	root := NewRootCommand(&Env{Getenv: func(string) string { return "" }})
 	var walk func(c *cobra.Command)

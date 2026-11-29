@@ -31,8 +31,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # A release commit changes version.txt and CHANGELOG.md and nothing else: the tree it comes from passed this workflow already on its
-  # parent. When the change is only those two files and the tree of the parent has a green run (the run of the parent itself, or of any
+  # A release commit changes version.txt and nothing else: the tree it comes from passed this workflow already on its
+  # parent. When the change is only that file and the tree of the parent has a green run (the run of the parent itself, or of any
   # commit with the same tree: a squash merge is a new commit of the tree its pull request ran), release_only says so to the jobs that
   # read it. The slow jobs (the fuzzers, the browsers and the FreeBSD VMs) follow heavy alone: they run every night, by hand and on the
   # pull request of a release (release/*), which is the full run `just release` looks for on the tree it tags.
@@ -60,7 +60,7 @@ jobs:
           only=false
           if [ "$EVENT" = push ] || [ "$EVENT" = pull_request ]; then
             files=$(git diff --name-only HEAD^1 HEAD)
-            if [ -n "$files" ] && [ -z "$(printf '%s\n' "$files" | grep -v -x -e version.txt -e CHANGELOG.md || true)" ]; then
+            if [ -n "$files" ] && [ -z "$(printf '%s\n' "$files" | grep -v -x version.txt || true)" ]; then
               parent=$(git rev-parse HEAD^1)
               tree=$(git rev-parse "$parent^{tree}")
               green=0
@@ -70,7 +70,7 @@ jobs:
                 if [ "$t" = "$tree" ]; then green=$sha; break; fi
               done
               if [ "$green" != 0 ]; then only=true; fi
-              echo "only version.txt and CHANGELOG.md changed; the tree of the parent ${parent} is green in the run of: ${green}"
+              echo "only version.txt changed; the tree of the parent ${parent} is green in the run of: ${green}"
             fi
           fi
           echo "release_only=$only" >> "$GITHUB_OUTPUT"
