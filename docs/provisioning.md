@@ -196,6 +196,44 @@ operation is audited. The jail must run and be a FreeBSD jail (a Linux jail is r
 Examples: [`examples/recipes`](../examples/recipes) (nginx and PostgreSQL), [`examples/pkgops-packaged-service`](../examples/pkgops-packaged-service)
 (a package from your own PkgOps repository).
 
+### A recipe from a URL
+
+`-f` takes an https URL as well as a path, so a recipe of the Recipe Book or of your team's repository is validated, dry-run or applied
+without cloning anything. The client fetches the recipe and the files it names; the daemon makes no outbound request and receives
+the same finished recipe as for a path.
+
+| `-f` | Fetched from |
+| --- | --- |
+| `https://HOST/DIR/recipe.yaml` | that file; a `source:` is fetched beside it |
+| `https://HOST/DIR/` | `DIR/recipe.yaml` (a trailing slash means a directory) |
+| `https://github.com/OWNER/REPO/tree/REF/PATH` or `.../blob/REF/PATH/recipe.yaml` | `raw.githubusercontent.com/OWNER/REPO/REF/PATH/`; REF is a branch, a tag or a commit and has no `/` |
+| `book:NAME` or `book:NAME@REF` | `recipes/NAME/` of the Recipe Book (`jailops/jailops-recipes`), at `master` or at REF |
+
+Only the files `recipe.yaml` names are requested, one request each, in the order of the steps; a `source:` that leaves the directory
+of the recipe (`../x`, `/x`) makes no request. The limits: https on port 443 only, no user name or password, no query; at most 3
+redirects, each to https and to the same host; 1 MiB a file, 8 MiB and 64 files in all; 15 seconds a request and 60 for the whole
+recipe; the certificate is checked with the trust store of the machine (there is no way around it). A failed fetch names the URL and
+the reason, never the body, and nothing is sent to the daemon.
+
+Before anything runs, the client prints on standard error the URL, the number of files and bytes, and `recipe sha256 DIGEST`. The
+digest is the sha256 of the lines `SHA256-OF-FILE  PATH` of `recipe.yaml` and then every file it names, sorted by path: it covers
+the recipe and its files, not the variables.
+
+    $ jailops jail apply -f book:small-postgresql-server --validate
+    Recipe https://raw.githubusercontent.com/jailops/jailops-recipes/master/recipes/small-postgresql-server/recipe.yaml: 3 files, 4120 bytes, recipe sha256 9f2c...
+    recipe is valid: 9 steps
+    $ jailops jail apply db -f book:small-postgresql-server --vars db.vars --sha256 9f2c...
+
+**Validate first, pin what you did not write.** A recipe runs commands as root in the jail, so read what you are going to run:
+`--validate` renders and checks it with no jail and no connection to the daemon, and `--dry-run` shows what it would change. Then pin
+it. `--sha256 DIGEST` applies only a recipe with that digest and otherwise fails before anything is sent, printing both digests; a
+commit in the URL (`tree/COMMIT/...`, `book:NAME@COMMIT`) fixes the content as well. Without either, a branch or a plain URL follows
+the publisher, so an apply asks `Apply the recipe from URL (sha256 DIGEST, N steps) to jail NAME?`; a script passes `-y` on purpose.
+`--validate` and `--dry-run` never ask. `--sha256` is for URLs: with a path of your machine it is refused.
+
+Variables are unchanged: `--set`, `--set-file` and `--vars` read your command line and your files, never a URL, and a secret comes
+only from `--set-file`. The `recipes:` of `jailops-sync` keep taking a `path:` of the fleet repository, not a URL.
+
 ## 3. JailOps-managed files
 
 JailOps writes a few files inside a jail. They fall into three groups; a recipe that changes one of them meets the rule of its group.

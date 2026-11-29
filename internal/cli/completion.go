@@ -406,6 +406,7 @@ func configKeyOf(key string) (api.ConfigKey, bool) {
 // freeTextFlags are the flags that carry text the operator makes up, with why nothing can be completed: they complete
 // nothing and never the files of the directory. A key is a flag name (every command) or "command path --flag".
 var freeTextFlags = map[string]string{
+	"sha256":                           "the digest a recipe fetched from a URL must have, as jail apply printed it",
 	"snapshot":                         "the name of a snapshot of the jail, as jail snapshot list prints it",
 	"network-map":                      "an OLD=NEW pair: OLD is a name in the file, NEW a network of this host",
 	"volume-map":                       "an OLD=NEW pair: OLD is a name in the file, NEW a name that is new",

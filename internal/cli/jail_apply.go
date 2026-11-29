@@ -67,8 +67,9 @@ func (f recipeFlags) values() (recipe.Values, error) {
 	return v, nil
 }
 
-// loadRecipe renders a recipe file (a directory means DIR/recipe.yaml; "-" is standard input) with the variables, reads
-// the files beside it and checks the result with the validator of the daemon. Nothing is sent anywhere.
+// loadRecipe renders a recipe file of this machine (a directory means DIR/recipe.yaml; "-" is standard input) with the
+// variables, reads the files beside it and checks the result with the validator of the daemon. Nothing is sent anywhere.
+// A recipe from a URL goes through loadRemote.
 func (a *app) loadRecipe(file string, f recipeFlags) (*recipe.Loaded, error) {
 	v, err := f.values()
 	if err != nil {
@@ -98,6 +99,7 @@ func (a *app) jailApply(d *kindDesc[api.Jail]) *cobra.Command {
 	var file string
 	var rf recipeFlags
 	var validateOnly bool
+	var sha string
 	cmd := &cobra.Command{
 		Use:   "apply [NAME | -l KEY=VAL | --all] -f RECIPE [flags]",
 		Short: "Run a recipe in a running jail: packages, files, rc variables, services, commands",
@@ -147,6 +149,13 @@ a value of several lines) and from --vars FILE (lines NAME=VALUE; names the reci
 --set beats --vars beats the default. A secret is never given on the command line. --validate renders the recipe
 and checks it, with no jail and no connection to the daemon; NAME is not needed then.
 
+-f also takes an https URL: a recipe file, a directory (a trailing slash; recipe.yaml is appended), a GitHub
+tree or blob address (fetched from raw.githubusercontent.com) or book:NAME[@REF] for the Recipe Book. This client fetches
+the recipe and the files it names, never the daemon, and prints the URL, the number of files and 'recipe sha256 DIGEST'
+on standard error before anything runs. Look first with --validate; --sha256 DIGEST applies only that exact recipe, and
+without it (or a commit in the URL) the apply asks, and a script says -y. Variables still come from --set, --set-file
+and --vars of this machine.
+
 One jail is named. Several are selected by label with -l, or all of the project with --all. Recipes are for FreeBSD
 jails: a Linux jail that is named is refused, with no requirement and no step run, and a Linux jail is not part of a
 selection. The recipe is rendered once, and each jail is done on its own, one after the other, with one block of
@@ -156,6 +165,8 @@ non-zero if any jail failed. --dry-run and --validate work with a selection as w
 jailops jail apply web -f web/
 jailops jail apply db -f small-postgresql-server/ --vars db.vars --set-file db_password=app.password
 jailops jail apply -f web/ --set site=example.test --validate
+jailops jail apply web -f https://example.org/recipes/web/ --validate
+jailops jail apply web -f book:small-postgresql-server --vars db.vars --sha256 DIGEST
 jailops jail apply --all -f hardening/ --dry-run
 jailops jail apply -l tier=web -f web/ --set-file tls_key=site.key`,
 		Args:              cobra.MaximumNArgs(1),
@@ -166,9 +177,32 @@ jailops jail apply -l tier=web -f web/ --set-file tls_key=site.key`,
 		if file == "" {
 			return usagef("name the recipe: -f FILE")
 		}
-		l, err := a.loadRecipe(file, rf)
+		remote := isRecipeURL(file)
+		if sha != "" {
+			sha = strings.ToLower(sha)
+			switch {
+			case !remote:
+				return usagef("--sha256 pins a recipe fetched from a URL; a recipe of this machine is read by you")
+			case !sha256Re.MatchString(sha):
+				return usagef("--sha256: want the 64 hex digits printed as 'recipe sha256'")
+			}
+		}
+		var l *recipe.Loaded
+		var rr *remoteRecipe
+		var err error
+		if remote {
+			l, rr, err = a.loadRemote(cmd.Context(), file, rf)
+			if rr != nil {
+				fprintf(a.env.Stderr, "Recipe %s: %d files, %d bytes, recipe sha256 %s\n", rr.url, rr.files, rr.bytes, rr.digest)
+			}
+		} else {
+			l, err = a.loadRecipe(file, rf)
+		}
 		if err != nil {
 			return err
+		}
+		if sha != "" && sha != rr.digest {
+			return fmt.Errorf("the recipe fetched has another sha256 than --sha256, nothing was applied\n  fetched: %s\n  wanted:  %s", rr.digest, sha)
 		}
 		if validateOnly {
 			// nothing is sent: the recipe was rendered and checked here
@@ -204,6 +238,15 @@ jailops jail apply -l tier=web -f web/ --set-file tls_key=site.key`,
 				return nil
 			}
 		}
+		if rr != nil && sha == "" && !rr.pinned && !a.dryRun {
+			to := "jail " + names[0]
+			if len(names) > 1 {
+				to = fmt.Sprintf("%d jails", len(names))
+			}
+			if err := a.confirm(fmt.Sprintf("Apply the recipe from %s (sha256 %s, %d steps) to %s?", rr.url, rr.digest, len(l.Recipe.Steps), to)); err != nil {
+				return err
+			}
+		}
 		c, err := a.connect(cmd.Context())
 		if err != nil {
 			return err
@@ -226,7 +269,8 @@ jailops jail apply -l tier=web -f web/ --set-file tls_key=site.key`,
 		}
 		return nil
 	}
-	cmd.Flags().StringVarP(&file, "file", "f", "", "the recipe: a YAML file, a directory with recipe.yaml, or - for standard input")
+	cmd.Flags().StringVarP(&file, "file", "f", "", "the recipe: a YAML file, a directory with recipe.yaml, - for standard input, an https URL or book:NAME")
+	cmd.Flags().StringVar(&sha, "sha256", "", "apply a recipe fetched from a URL only when its digest is this (the 'recipe sha256' printed on standard error): no question is asked")
 	cmd.Flags().StringArrayVar(&rf.set, "set", nil, "a value of a variable: NAME=VALUE (one line; not for a secret), repeatable")
 	cmd.Flags().StringArrayVar(&rf.setFile, "set-file", nil, "a value of a variable from a file: NAME=FILE (several lines, or a secret), repeatable")
 	cmd.Flags().StringVar(&rf.vars, "vars", "", "a file of lines NAME=VALUE for the variables; names the recipe does not declare are ignored")

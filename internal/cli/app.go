@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"strings"
 	"time"
@@ -45,6 +46,8 @@ type Env struct {
 	TermSize func(out any) (rows, cols uint16, ok bool)
 	// ResizeSignal delivers a value whenever the window size may have changed.
 	ResizeSignal func() (<-chan struct{}, func())
+	// RecipeTransport carries the requests of jail apply -f URL; nil is Go's default transport. Tests trust their server with it.
+	RecipeTransport http.RoundTripper
 	// SDKOptions are added to every connection (tests use short backoffs).
 	SDKOptions []sdk.Option
 	// PollInterval is how often 'logs -f' asks for more (default one second).
