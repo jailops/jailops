@@ -3,6 +3,10 @@
 ## Unreleased
 
 - **`jailops shell`, `jailops exec` and the console no longer end a session after 30 minutes without traffic or 12 hours.** `limits.exec_idle` and `limits.exec_max` are off unless set (unset or `0`: no limit, like an ssh login); a positive duration is enforced as before and a negative one is a configuration error. A quiet long command such as `pg_dump | gzip` or `zfs send` is no longer killed; revoking the credential still ends a session. (#203)
+- **Tab in `jailops cp` completes jail names and the paths inside the jail.** A word is read by its own shape: `w<Tab>` offers `web:` (no space after the colon) next to the local files, `web:/usr/local/et<Tab>` lists the jail's own directory, and nothing after `NAME:` is ever a file of the machine you type on (bash used to complete the host's paths there). `NAME:/path` is unchanged. The server has a read-only listing for it, `GET /api/v1/jails/{name}/files/{path}?list=true` (extension `jail_files_list`, SDK `FileList`): same role as `?stat=true`, no jail lock, no audit entry, no symlink followed, at most 1000 entries. (#184)
+- **`jailops jail audit` no longer warns about a package repository you added.** The check `pkg.repositories` is a WARN only for an enabled repository that is neither signed (`signature_type: pubkey` or `fingerprints`) nor fetched over https; the special cases for FreeBSD's and the host's JailOps repository are gone.
+- **Completion stops after the last argument a command accepts.** `jailops jail show db <Tab>` no longer offers more names, and `-c/--columns` completes after a comma.
+- **`jailops firewall policy attachments` lists which policy is attached to which jail.** One row per jail and policy in the order pf renders them (the project's mandatory policies first), with the source (`project`, `jail` or `profile:NAME`), the position and the defaults the policy states; `--policy`, `--jail`, `-l`, `-c` and `--sort` select and order, `-o wide` adds the project, and a jail with no policy is named under the table. It is built from the existing reads: no new API route.
 
 ## 0.9.6 - 2026-11-25
 

@@ -494,6 +494,28 @@ status:
   used_by: null
   mandatory: false
 
+$ jailops firewall policy attachments -o json
+[
+  {
+    "project": "main",
+    "jail": "web",
+    "policy": "ssh",
+    "source": "jail",
+    "position": 1,
+    "default_in": "deny",
+    "default_out": ""
+  }
+]
+
+$ jailops firewall policy attachments -o yaml
+- project: main
+  jail: web
+  policy: ssh
+  source: jail
+  position: 1
+  default_in: deny
+  default_out: ""
+
 $ jailops network list -o json
 [
   {
@@ -1080,7 +1102,7 @@ $ jailops doctor -o json
   {
     "name": "extensions",
     "status": "ok",
-    "message": "all 63 known extensions present"
+    "message": "all 64 known extensions present"
   },
   {
     "name": "zfs",
@@ -1119,7 +1141,7 @@ $ jailops doctor -o yaml
   message: "1.0"
 - name: extensions
   status: ok
-  message: all 63 known extensions present
+  message: all 64 known extensions present
 - name: zfs
   status: ok
   message: pool tank
