@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"jailops.net/jailops/internal/reconcile"
 	"jailops.net/jailops/internal/render"
+	"jailops.net/jailops/internal/sys/ifconfig"
 	"jailops.net/jailops/internal/sys/pfctl"
 	"jailops.net/jailops/internal/sys/run"
 	"jailops.net/jailops/sdk/api"
@@ -504,5 +506,72 @@ func TestRulesThatWereNotLoadedAreLoadedAtTheNextPass(t *testing.T) {
 	applied(rulesAB)
 	if !strings.Contains(log.String(), "the firewall rules of a jail are in pf again") {
 		t.Fatalf("the recovery is not in the log: %s", log)
+	}
+}
+
+// firstRead gives at the first read of a pass the jails of old, as they were before a change, and des as it is stored at
+// every later read.
+type firstRead struct {
+	w     *world
+	old   []reconcile.JailDesired
+	reads int
+}
+
+func (f *firstRead) Desired(ctx context.Context) (reconcile.Desired, error) {
+	d, err := f.w.Desired(ctx)
+	f.reads++
+	if f.reads == 1 {
+		d.Jails = f.old
+	}
+	return d, err
+}
+
+// A start loaded the newer rules of a jail after the pass read the desired state: the loop does not put the old ones
+// back, and does not end the connections of the rules that are new.
+func TestTheRulesOfAJailStartedDuringThePassAreNotReplacedByOldOnes(t *testing.T) {
+	w := newWorld(t, reconcile.Config{})
+	j := startWeb(w, rulesA) // the start's own load: rulesA is what the jail has now
+	old := j
+	old.Ruleset = rulesAB
+	w.R = reconcile.New(reconcile.Config{}, reconcile.Env{Source: &firstRead{w: w, old: []reconcile.JailDesired{old}}, Sink: w, Actions: w, Net: w.Net, PF: w.PF,
+		Jails: w.Jails, Run: privateRunner(), Sysctl: sysctl, Clock: w.clock})
+	killed := len(w.PF.Killed)
+	w.R.Pass(bg)
+	if live, _ := w.PF.Read(bg, j.AnchorName); live != rulesA {
+		t.Fatalf("the old rules were loaded over the new ones: %q", live)
+	}
+	if len(w.PF.Killed) != killed {
+		t.Fatalf("connections of the new rules were ended: %v", w.PF.Killed[killed:])
+	}
+	if c := firewallCond(w, "web"); c.Status != api.ConditionTrue || !strings.HasPrefix(c.Message, "rules "+render.RulesID(rulesA)+" ") {
+		t.Fatalf("%+v", c)
+	}
+}
+
+// A jail restarted with another address after the pass read the desired state does not get the old gateway route on its
+// new link.
+func TestTheLinkOfAJailRestartedDuringThePassGetsNoOldStep(t *testing.T) {
+	w := newWorld(t, reconcile.Config{})
+	j := startWeb(w, rulesA)
+	host := j.Epairs[0]
+	steps, _ := render.AttachPlan(render.AttachInput{JailID: jailID, JailUUID: jailID, Index: 0,
+		IPv4: netip.MustParsePrefix("10.20.0.11/32"), Gateway4: netip.MustParseAddr("10.20.0.1")})
+	var hostSteps []render.Step
+	for _, s := range steps {
+		if s.Phase == render.PhaseHost {
+			hostSteps = append(hostSteps, s)
+		}
+	}
+	now := j
+	now.Attach = [][]render.Step{hostSteps}
+	w.des.Jails = []reconcile.JailDesired{now}
+	_ = w.Net.RouteDelete(bg, ifconfig.Route{Dest: "10.20.0.10/32", Interface: host}) // the restart: the old route is gone
+	w.R = reconcile.New(reconcile.Config{}, reconcile.Env{Source: &firstRead{w: w, old: []reconcile.JailDesired{j}}, Sink: w, Actions: w, Net: w.Net, PF: w.PF,
+		Jails: w.Jails, Run: privateRunner(), Sysctl: sysctl, Clock: w.clock, Routes: routeTable(w.Net)})
+	w.R.Pass(bg)
+	for _, r := range w.Net.Routes() {
+		if strings.Contains(r, "10.20.0.10/32") {
+			t.Fatalf("the old route came back on the new link: %q", w.Net.Routes())
+		}
 	}
 }

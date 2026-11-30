@@ -86,11 +86,21 @@ func (r *Reconciler) pipeCleanup(ctx context.Context, des Desired, rep *Report) 
 	if len(gone) == 0 {
 		return
 	}
+	// des was read at the start of the pass: a jail created or given a limit since then has made its pipes and loaded an
+	// anchor that sends into them, and neither is in des. The jails are read again before anything is deleted; when they
+	// cannot be, nothing is.
+	des, err = r.env.Source.Desired(ctx)
+	if err != nil {
+		return
+	}
+	for _, p := range des.Pipes {
+		want[p.Number] = true
+	}
 	// A pipe that a loaded anchor still names stays: a reload that failed keeps the old anchor, and the traffic it
 	// sends into a pipe that is gone is dropped.
 	named := r.pipesNamedByAnchors(ctx, des)
 	for _, n := range gone {
-		if named[n] {
+		if want[n] || named[n] {
 			continue
 		}
 		if _, err := r.env.Run.Run(ctx, run.Cmd{Name: "dnctl", Args: []string{"pipe", "delete", strconv.Itoa(n)}}); err != nil {

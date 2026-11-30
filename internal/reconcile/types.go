@@ -136,6 +136,24 @@ type Source interface {
 	Desired(ctx context.Context) (Desired, error)
 }
 
+// JailSource is a Source that renders one jail alone. The loop reads a jail again under its lock before it changes its
+// anchor or its link; a Source without it is read whole.
+type JailSource interface {
+	JailDesired(ctx context.Context, name string) (JailDesired, bool, error)
+}
+
+// NetworkSource is a Source that reads the networks alone. The loop reads a network again under its lock before it applies
+// it; a Source without it is read whole.
+type NetworkSource interface {
+	NetworksDesired(ctx context.Context) ([]NetworkDesired, error)
+}
+
+// WireGuardSource is a Source that reads the tunnels alone, without rendering every jail. The loop reads a tunnel again
+// under its lock before it changes anything of it; a Source without it is read whole.
+type WireGuardSource interface {
+	WireGuardDesired(ctx context.Context) ([]WireGuardDesired, error)
+}
+
 // Sink receives observed status. Implementations keep it in memory; it is
 // never written to the spec.
 type Sink interface {

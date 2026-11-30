@@ -352,6 +352,106 @@ func TestTheEpairOfAJailThatStartedDuringThePassStays(t *testing.T) {
 	}
 }
 
+// lateSource gives the desired state without the jail "web" at the first read of a pass, as if the jail was created
+// after the pass read it, and with it at every later read.
+type lateSource struct {
+	w     *world
+	reads int
+}
+
+func (l *lateSource) Desired(ctx context.Context) (reconcile.Desired, error) {
+	d, err := l.w.Desired(ctx)
+	l.reads++
+	if l.reads == 1 {
+		d.Jails = slices.DeleteFunc(slices.Clone(d.Jails), func(j reconcile.JailDesired) bool { return j.Name == "web" })
+	}
+	return d, err
+}
+
+// A jail created and started after the pass read the desired state is in none of it, and its epair is not taken for an
+// orphan: the jails are read again before an epair that belongs to none of them is destroyed.
+func TestTheEpairOfAJailCreatedDuringThePassStays(t *testing.T) {
+	w := newWorld(t, reconcile.Config{})
+	src := &lateSource{w: w}
+	w.R = reconcile.New(reconcile.Config{}, reconcile.Env{Source: src, Sink: w, Actions: w, Net: w.Net, PF: w.PF, Jails: staleJails{Jails: w.Jails, hide: "web"},
+		Run: privateRunner(), Sysctl: sysctl, Clock: w.clock})
+	w.des = reconcile.Desired{Networks: []reconcile.NetworkDesired{lan()}, Jails: []reconcile.JailDesired{jailDesired("web")}}
+	h, _ := epairOf(jailID, 0)
+	if _, _, err := w.Net.EpairCreate(bg, h[:len(h)-1]); err != nil {
+		t.Fatal(err)
+	}
+	_ = w.Net.SetDescription(bg, h, "jailops jail=p/web net=lan (host side)")
+	if err := w.Jails.Create(bg, "/etc/jailops/jails/web/jail.conf", "web"); err != nil {
+		t.Fatal(err)
+	}
+	if rep := w.R.Pass(bg); len(rep.Cleaned) != 0 {
+		t.Fatalf("the epair of a jail created during the pass was destroyed: %+v", rep.Cleaned)
+	}
+	if src.reads < 2 {
+		t.Fatalf("the jails were not read again (%d reads)", src.reads)
+	}
+	// an epair of no jail at all is still an orphan
+	orphan, _ := epairOf("33333333-3333-4333-8333-333333333333", 0)
+	if _, _, err := w.Net.EpairCreate(bg, orphan[:len(orphan)-1]); err != nil {
+		t.Fatal(err)
+	}
+	_ = w.Net.SetDescription(bg, orphan, "jailops jail=p/gone net=lan (host side)")
+	if rep := w.R.Pass(bg); len(rep.Cleaned) != 1 || rep.Cleaned[0] != orphan {
+		t.Fatalf("%+v", rep.Cleaned)
+	}
+}
+
+// natLan is lan with translation to the uplink e0.
+func natLan() reconcile.NetworkDesired {
+	n := lan()
+	n.Spec.Uplink = "e0"
+	n.Spec.IPv4.NAT = true
+	steps, err := render.NetworkPlan(render.NetworkInput{ID: netID, Name: "lan", Spec: n.Spec})
+	if err != nil {
+		panic(err)
+	}
+	anchor, err := render.PFNet("lan", n.Spec)
+	if err != nil {
+		panic(err)
+	}
+	n.Steps, n.Anchors = steps, map[string]string{render.NetAnchor("lan"): anchor}
+	return n
+}
+
+// oldNetSource gives lan without translation at the first read of a pass, as before an update turned it on, and the
+// network as it is stored at every later read.
+type oldNetSource struct {
+	w     *world
+	reads int
+}
+
+func (o *oldNetSource) Desired(ctx context.Context) (reconcile.Desired, error) {
+	d, err := o.w.Desired(ctx)
+	o.reads++
+	if o.reads == 1 {
+		d.Networks = []reconcile.NetworkDesired{lan()}
+	}
+	return d, err
+}
+
+// A network changed after the pass read the desired state (its new anchor loaded by the start of a jail) does not get
+// its old anchor back: the loop reads the network again under its lock.
+func TestANetworkChangedDuringThePassKeepsItsNewAnchor(t *testing.T) {
+	w := newWorld(t, reconcile.Config{})
+	n := natLan()
+	w.des = reconcile.Desired{Networks: []reconcile.NetworkDesired{n}}
+	an := render.NetAnchor("lan")
+	if err := w.PF.Load(bg, an, n.Anchors[an]); err != nil {
+		t.Fatal(err)
+	}
+	w.R = reconcile.New(reconcile.Config{}, reconcile.Env{Source: &oldNetSource{w: w}, Sink: w, Actions: w, Net: w.Net, PF: w.PF, Jails: w.Jails,
+		Run: privateRunner(), Sysctl: sysctl, Clock: w.clock})
+	w.R.Pass(bg)
+	if live, _ := w.PF.Read(bg, an); live != n.Anchors[an] {
+		t.Fatalf("the anchor of the network went back to the old one: %q", live)
+	}
+}
+
 func TestDriftAndAnchorHeal(t *testing.T) {
 	w := newWorld(t, reconcile.Config{})
 	j := jailDesired("web")

@@ -64,6 +64,7 @@ func (r *Reconciler) hostPass(ctx context.Context, h HostDesired, rep *Report) {
 		rel = append(rel, k)
 	}
 	sort.Strings(rel)
+	var now *HostDesired // the host as it is stored now, read once before anything is given back
 	for _, n := range rel {
 		if _, wanted := h.Sysctls[n]; wanted {
 			continue
@@ -72,6 +73,19 @@ func (r *Reconciler) hostPass(ctx context.Context, h HostDesired, rep *Report) {
 		ours := r.setSysctl[n]
 		r.mu.Unlock()
 		if !ours {
+			continue
+		}
+		// h was read at the start of the pass: a network made since then needs the value again (forwarding), and giving
+		// it back would cut its jails off until the next pass. The desired state is read again; when it cannot be,
+		// nothing is given back.
+		if now == nil {
+			d, err := r.env.Source.Desired(ctx)
+			if err != nil {
+				return
+			}
+			now = &d.Host
+		}
+		if _, wanted := now.Sysctls[n]; wanted {
 			continue
 		}
 		set(n, h.Release[n])

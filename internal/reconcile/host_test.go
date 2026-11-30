@@ -135,3 +135,46 @@ func TestAssertHostLoadsAndReports(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 }
+
+// hostFirstRead gives at the first read the host without a value it needs again by the time the pass would give it back
+// (a network made after the pass read the desired state), and want at every later read.
+type hostFirstRead struct {
+	want, old reconcile.HostDesired
+	reads     int
+}
+
+func (h *hostFirstRead) Desired(context.Context) (reconcile.Desired, error) {
+	h.reads++
+	if h.reads == 1 {
+		return reconcile.Desired{Host: h.old}, nil
+	}
+	return reconcile.Desired{Host: h.want}, nil
+}
+
+// A value that something needs again by the time the pass would give it back stays: the desired state is read again
+// before anything is given back.
+func TestHostPassDoesNotGiveBackWhatIsNeededAgain(t *testing.T) {
+	w := newWorld(t, reconcile.Config{})
+	vals := map[string]string{"net.inet.ip.forwarding": "0"}
+	f := run.NewFake()
+	f.Add(run.Rule{Name: "sysctl", Args: []string{run.RestArgs}, Fn: func(c run.Cmd) (run.Result, error) {
+		k, v, _ := strings.Cut(c.Args[0], "=")
+		vals[k] = v
+		return run.Result{}, nil
+	}})
+	rd := func(_ context.Context, n string) (string, error) { return vals[n], nil }
+	want := reconcile.HostDesired{Sysctls: map[string]string{"net.inet.ip.forwarding": "1"}, Release: map[string]string{"net.inet.ip.forwarding": "0"}}
+	src := &hostFirstRead{want: want}
+	r := reconcile.New(reconcile.Config{}, reconcile.Env{Source: src, Sink: w, Actions: w, Net: w.Net, PF: w.PF, Jails: w.Jails, Run: f, Sysctl: rd, Clock: w.clock})
+	src.reads = 1 // the first pass reads want: the daemon sets the value
+	r.Pass(bg)
+	if vals["net.inet.ip.forwarding"] != "1" {
+		t.Fatalf("%v", vals)
+	}
+	src.reads = 0
+	src.old = reconcile.HostDesired{Release: want.Release}
+	r.Pass(bg)
+	if vals["net.inet.ip.forwarding"] != "1" {
+		t.Fatal("a value a network needs again was given back")
+	}
+}

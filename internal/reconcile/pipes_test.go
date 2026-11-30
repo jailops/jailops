@@ -191,3 +191,34 @@ func TestPipeCleanupKeepsAPipeALoadedAnchorNames(t *testing.T) {
 		t.Fatalf("a pipe nobody names was kept: %v", dn.have)
 	}
 }
+
+// countingSource gives des without its pipes at the first read, as if a jail was given a limit after the pass read the
+// desired state, and des at every later read.
+type countingSource struct {
+	des   reconcile.Desired
+	reads int
+}
+
+func (c *countingSource) Desired(context.Context) (reconcile.Desired, error) {
+	c.reads++
+	if c.reads == 1 {
+		d := c.des
+		d.Pipes = nil
+		return d, nil
+	}
+	return c.des, nil
+}
+
+// A pipe made after the pass read the desired state (a jail started with a limit, or given one) is not deleted as unwanted:
+// the jails are read again first.
+func TestAPipeMadeDuringThePassIsNotDeleted(t *testing.T) {
+	dn := &dnRunner{have: map[int]bool{40010: true}}
+	src := &countingSource{des: reconcile.Desired{Pipes: []reconcile.PipeDesired{{Number: 40010, Rate: 0}}}}
+	r := reconcile.New(reconcile.Config{}, reconcile.Env{Source: src, Net: ifconfig.NewFake(ifconfig.Options{}), PF: pfctl.NewFake(),
+		Jails: jailos.NewFake(), Run: dn, Clock: &fakeClock{}})
+	t.Cleanup(r.Close)
+	r.Pass(bg)
+	if !dn.have[40010] {
+		t.Fatalf("a pipe a jail wants was deleted: %q", dn.calls)
+	}
+}

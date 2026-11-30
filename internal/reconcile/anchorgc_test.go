@@ -151,3 +151,40 @@ type failingSource struct{ err error }
 func (f *failingSource) Desired(context.Context) (reconcile.Desired, error) {
 	return reconcile.Desired{}, f.err
 }
+
+// hookRunner runs a function before each command it passes on.
+type hookRunner struct {
+	run.Runner
+	before func(run.Cmd)
+}
+
+func (h hookRunner) Run(ctx context.Context, c run.Cmd) (run.Result, error) {
+	h.before(c)
+	return h.Runner.Run(ctx, c)
+}
+
+// A jail made again under the name of a deleted one, and started after the pass looked at the store and the kernel,
+// loaded its anchor: the anchor is its own, not the stale one, and the pass does not flush it.
+func TestTheAnchorOfAJailStartedDuringThePassIsNotFlushed(t *testing.T) {
+	var listErr error
+	w, names, f := gcWorld(t, &listErr)
+	started := false
+	hr := hookRunner{Runner: f, before: func(c run.Cmd) {
+		// the anchors are listed after the pass read the running jails: the jail starts in between
+		if started && len(c.Args) == 4 && c.Args[3] == "Anchors" {
+			_ = w.Jails.Create(bg, "/etc/jailops/jails/p_old/jail.conf", "p_old")
+		}
+	}}
+	w.R = reconcile.New(reconcile.Config{}, reconcile.Env{Source: w, Sink: w, Actions: w, Net: w.Net, PF: w.PF, Jails: w.Jails, Run: hr, Sysctl: sysctl, Clock: w.clock})
+	w.R.Pass(bg)
+	w.clock.Advance(3 * time.Minute)
+	started = true
+	w.R.Pass(bg)
+	if !slices.Contains(loaded(w, names), "jailops/p/old") {
+		t.Fatal("the anchor of a jail that runs was flushed")
+	}
+	// the deleted project's anchors are still flushed
+	if slices.Contains(loaded(w, names), "jailops/gone/x") {
+		t.Fatal("a stale anchor was kept")
+	}
+}

@@ -173,3 +173,42 @@ func TestOrphansByName(t *testing.T) {
 		}
 	}
 }
+
+// staleWG gives the desired state with the tunnel disabled at the first read of a pass, as before an operation enabled it,
+// and as it is at every later read.
+type staleWG struct {
+	w     *world
+	reads int
+}
+
+func (s *staleWG) Desired(ctx context.Context) (reconcile.Desired, error) {
+	d, err := s.w.Desired(ctx)
+	s.reads++
+	if s.reads == 1 {
+		old := officeDesired()
+		old.Disabled = true
+		d.WireGuard = []reconcile.WireGuardDesired{old}
+	}
+	return d, err
+}
+
+// A tunnel that an operation enabled after the pass read the desired state is not taken down again: the loop reads it
+// again under its lock.
+func TestATunnelEnabledDuringThePassStaysUp(t *testing.T) {
+	w, wg := wgWorld(t)
+	if _, err := wg.WGKeys(bg, wireguard.KeysReq{Name: "office"}); err != nil {
+		t.Fatal(err)
+	}
+	w.des = reconcile.Desired{WireGuard: []reconcile.WireGuardDesired{officeDesired()}}
+	w.R.Pass(bg) // the operation's own apply
+	src := &staleWG{w: w}
+	w.R = reconcile.New(reconcile.Config{}, reconcile.Env{Source: src, Sink: w, Actions: w, Net: w.Net, PF: w.PF, Jails: w.Jails, Run: privateRunner(),
+		Sysctl: sysctl, Clock: w.clock, WG: wg})
+	w.R.Pass(bg)
+	if _, ok := wg.Iface("office"); !ok {
+		t.Fatal("the loop took down a tunnel that is enabled")
+	}
+	if src.reads < 2 {
+		t.Fatalf("the tunnel was not read again (%d reads)", src.reads)
+	}
+}

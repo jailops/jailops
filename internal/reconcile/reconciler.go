@@ -471,6 +471,21 @@ func (r *Reconciler) networkPass(ctx context.Context, n NetworkDesired, obs *Obs
 		return nil
 	}
 	defer unlock()
+	// n was read at the start of the pass: a network changed since then (its translation, its subnet) has its new anchor
+	// loaded by the start of a jail, and the old plan would put the old one back. It is read again under its lock; a
+	// network that cannot be read or is gone keeps what was reported before.
+	fresh, ok := r.networkNow(ctx, n.Name)
+	if !ok {
+		return nil
+	}
+	n = fresh
+	st.Allocated, st.Free = n.Allocated, n.Free
+	if n.Problem != "" {
+		return fail("Invalid", n.Problem)
+	}
+	nex := *ex
+	nex.Anchors = n.Anchors // the anchors of the network as read now, not the ones of the pass
+	ex = &nex
 	for _, step := range n.Steps {
 		if Satisfied(step, obs) {
 			continue
@@ -530,6 +545,12 @@ func (r *Reconciler) jailPass(ctx context.Context, j JailDesired, obs *Observed,
 			if err != nil {
 				break
 			}
+			// j was read at the start of the pass: a jail restarted since with another address must not get the old
+			// gateway or route on its new link. The step is applied only if the jail as read now under its lock has it.
+			if !r.jailHasStepNow(ctx, j.Name, idx, s) {
+				unlock()
+				continue
+			}
 			if err := ex.Exec(ctx, s, j.Name); err != nil {
 				drift = append(drift, fmt.Sprintf("%s: %v", s.Describe(), err))
 			} else {
@@ -576,12 +597,24 @@ func (r *Reconciler) jailPass(ctx context.Context, j JailDesired, obs *Observed,
 		if d := r.anchorDrift(ctx, j); d != "" {
 			unlock, err := r.env.Actions.TryLock("reconcile "+j.Name, "anchor/"+j.Name)
 			if err == nil {
-				if err := r.loadAnchor(ctx, j.AnchorName, j.Ruleset); err != nil {
-					drift = append(drift, fmt.Sprintf("firewall anchor %s: %v", j.AnchorName, err))
-				} else if d := r.verifyLoaded(ctx, j); d != "" {
-					drift = append(drift, d)
-				} else {
-					rep.Applied = append(rep.Applied, "pfctl -a "+j.AnchorName+" -f <rendered>")
+				// j was read at the start of the pass: a start since then loaded newer rules, and the old ones would
+				// replace them (and end the connections of the rules that are new). The jail is read again under the
+				// lock and its rules as they are now are what is compared and loaded; a jail that cannot be read is left.
+				fj, ok := r.jailNow(ctx, j.Name)
+				switch {
+				case !ok || fj.Problem != "" || fj.Ruleset == "" || fj.AnchorName != j.AnchorName:
+					fwDrift = append(fwDrift, fmt.Sprintf("firewall anchor %s: the jail changed during the pass, loaded at the next pass", j.AnchorName))
+				case r.anchorDrift(ctx, fj) == "":
+					j = fj
+				default:
+					j = fj
+					if err := r.loadAnchor(ctx, j.AnchorName, j.Ruleset); err != nil {
+						drift = append(drift, fmt.Sprintf("firewall anchor %s: %v", j.AnchorName, err))
+					} else if d := r.verifyLoaded(ctx, j); d != "" {
+						drift = append(drift, d)
+					} else {
+						rep.Applied = append(rep.Applied, "pfctl -a "+j.AnchorName+" -f <rendered>")
+					}
 				}
 				unlock()
 			} else {
@@ -720,6 +753,20 @@ func (r *Reconciler) wireguardPass(ctx context.Context, des Desired, rep *Report
 		if err != nil {
 			continue // an operation is changing it
 		}
+		// des was read at the start of the pass: an operation that enabled, disabled or changed the tunnel since then has
+		// applied it and released the lock. Acting on the old record would take the tunnel down again or put the old
+		// peers back until the next pass, so it is read again under the lock; a tunnel that cannot be read or is gone
+		// is left alone.
+		w, ok := r.wireguardNow(ctx, w.Name)
+		if !ok {
+			unlock()
+			continue
+		}
+		if w.Problem != "" {
+			rep.Failures[key] = w.Problem
+			unlock()
+			continue
+		}
 		if w.Disabled {
 			if err := r.env.WG.WGRemove(ctx, wireguard.RemoveReq{Name: w.Name, Iface: w.Iface}); err != nil {
 				rep.Failures[key] = err.Error()
@@ -753,6 +800,87 @@ func (r *Reconciler) wireguardPass(ctx context.Context, des Desired, rep *Report
 		}
 		unlock()
 	}
+}
+
+// jailNow reads one jail as it is stored now; false when it cannot be read or is gone.
+func (r *Reconciler) jailNow(ctx context.Context, name string) (JailDesired, bool) {
+	if js, ok := r.env.Source.(JailSource); ok {
+		j, found, err := js.JailDesired(ctx, name)
+		return j, err == nil && found
+	}
+	d, err := r.env.Source.Desired(ctx)
+	if err != nil {
+		return JailDesired{}, false
+	}
+	for _, j := range d.Jails {
+		if j.Name == name {
+			return j, true
+		}
+	}
+	return JailDesired{}, false
+}
+
+// jailHasStepNow says whether the jail as stored now has step s on its attachment idx.
+func (r *Reconciler) jailHasStepNow(ctx context.Context, name string, idx int, s render.Step) bool {
+	j, ok := r.jailNow(ctx, name)
+	if !ok || idx >= len(j.Attach) {
+		return false
+	}
+	want := s.Describe()
+	for _, f := range j.Attach[idx] {
+		if f.Describe() == want {
+			return true
+		}
+	}
+	return false
+}
+
+// networkNow reads one network as it is stored now; false when it cannot be read or is gone.
+func (r *Reconciler) networkNow(ctx context.Context, name string) (NetworkDesired, bool) {
+	var all []NetworkDesired
+	if ns, ok := r.env.Source.(NetworkSource); ok {
+		n, err := ns.NetworksDesired(ctx)
+		if err != nil {
+			return NetworkDesired{}, false
+		}
+		all = n
+	} else {
+		d, err := r.env.Source.Desired(ctx)
+		if err != nil {
+			return NetworkDesired{}, false
+		}
+		all = d.Networks
+	}
+	for _, n := range all {
+		if n.Name == name {
+			return n, true
+		}
+	}
+	return NetworkDesired{}, false
+}
+
+// wireguardNow reads one tunnel as it is stored now; false when it cannot be read or is gone.
+func (r *Reconciler) wireguardNow(ctx context.Context, name string) (WireGuardDesired, bool) {
+	var all []WireGuardDesired
+	if ws, ok := r.env.Source.(WireGuardSource); ok {
+		w, err := ws.WireGuardDesired(ctx)
+		if err != nil {
+			return WireGuardDesired{}, false
+		}
+		all = w
+	} else {
+		d, err := r.env.Source.Desired(ctx)
+		if err != nil {
+			return WireGuardDesired{}, false
+		}
+		all = d.WireGuard
+	}
+	for _, w := range all {
+		if w.Name == name {
+			return w, true
+		}
+	}
+	return WireGuardDesired{}, false
 }
 
 // verifyLoaded reads the anchor back (pfctl -a <anchor> -sr) after a load and
@@ -838,19 +966,29 @@ func normMembers(in []string) []string {
 func (r *Reconciler) orphanPass(ctx context.Context, des Desired, obs *Observed, ex *NetExec, netStatus map[string]*api.NetworkStatus, rep *Report) {
 	// An epair is a jail's when its name carries the jail's prefix (ipam.EpairNames); the description says only
 	// that it is JailOps's.
-	byBase := map[string]JailDesired{}
-	for _, j := range des.Jails {
-		if h, _, err := ipam.EpairNames(j.ID, 0); err == nil {
-			byBase[h[:len(h)-3]] = j
-		}
-	}
+	byBase := epairBases(des)
+	var fresh map[string]JailDesired // the jails as they are stored now, read once when an epair belongs to none of des
 	for _, name := range sortedIfaces(obs) {
 		i := obs.Ifaces[name]
 		if !ipam.IsEpairName(name) || !ours(i) || !strings.HasSuffix(name, "a") {
 			continue
 		}
+		base := name[:len(name)-3]
+		j, known := byBase[base]
+		if !known {
+			// The desired state was read before the pass looked at the interfaces: a jail created and started in between
+			// has an epair and is not in it. The jails are read again, once; when they cannot be, nothing is destroyed.
+			if fresh == nil {
+				d, err := r.env.Source.Desired(ctx)
+				if err != nil {
+					return
+				}
+				fresh = epairBases(d)
+			}
+			j, known = fresh[base]
+		}
 		unlock := func() {}
-		if j, known := byBase[name[:len(name)-3]]; known {
+		if known {
 			if _, up := obs.Running[j.Name]; up {
 				continue
 			}
@@ -885,6 +1023,17 @@ func (r *Reconciler) orphanPass(ctx context.Context, des Desired, obs *Observed,
 		rep.Cleaned = append(rep.Cleaned, name)
 		rep.Applied = append(rep.Applied, step.Describe())
 	}
+}
+
+// epairBases maps the base of the first epair name of every jail (ipam.EpairNames) to the jail.
+func epairBases(des Desired) map[string]JailDesired {
+	out := map[string]JailDesired{}
+	for _, j := range des.Jails {
+		if h, _, err := ipam.EpairNames(j.ID, 0); err == nil {
+			out[h[:len(h)-3]] = j
+		}
+	}
+	return out
 }
 
 // runsNow asks the kernel whether a jail runs now, not what the pass saw at its start. An answer that cannot be had counts

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"jailops.net/jailops/internal/render"
+	"jailops.net/jailops/internal/sys/jailos"
 	"jailops.net/jailops/internal/sys/pfctl"
 	"jailops.net/jailops/internal/sys/run"
 )
@@ -32,30 +33,7 @@ func (r *Reconciler) staleAnchorPass(ctx context.Context, des Desired, obs *Obse
 		r.log.Debug("reconcile: the anchors below jailops cannot be listed: none is flushed in this pass", "err", err)
 		return
 	}
-	keep := map[string]bool{}
-	for _, j := range des.Jails {
-		keep[render.JailAnchor(j.Name)] = true
-		if j.AnchorName != "" {
-			keep[j.AnchorName] = true
-		}
-		if j.Project != "" {
-			keep[render.ProjectAnchor(j.Project)] = true
-		}
-		for an := range j.ParentAnchors {
-			keep[an] = true
-		}
-	}
-	for _, n := range des.Networks {
-		keep[render.NetAnchor(n.Name)] = true
-		for an := range n.Anchors {
-			keep[an] = true
-		}
-	}
-	for _, w := range des.WireGuard {
-		if w.Anchor != "" {
-			keep[w.Anchor] = true
-		}
-	}
+	keep := ownedAnchors(des)
 	now := r.env.Clock.Now()
 	stale := map[string]bool{}
 	for _, an := range listed {
@@ -110,6 +88,57 @@ func (r *Reconciler) staleAnchorPass(ctx context.Context, des Desired, obs *Obse
 	}
 }
 
+// ownedAnchors are the anchors the objects of des own.
+func ownedAnchors(des Desired) map[string]bool {
+	keep := map[string]bool{}
+	for _, j := range des.Jails {
+		keep[render.JailAnchor(j.Name)] = true
+		if j.AnchorName != "" {
+			keep[j.AnchorName] = true
+		}
+		if j.Project != "" {
+			keep[render.ProjectAnchor(j.Project)] = true
+		}
+		for an := range j.ParentAnchors {
+			keep[an] = true
+		}
+	}
+	for _, n := range des.Networks {
+		keep[render.NetAnchor(n.Name)] = true
+		for an := range n.Anchors {
+			keep[an] = true
+		}
+	}
+	for _, w := range des.WireGuard {
+		if w.Anchor != "" {
+			keep[w.Anchor] = true
+		}
+	}
+	return keep
+}
+
+// ownedNow says whether an anchor belongs to something now, not when the pass read the desired state and the running
+// jails: a jail made again under the name of a deleted one and started since loaded its anchor, and its rules are not
+// stale. The stored objects and the kernel's jails are read again; when either cannot be read, the anchor counts as owned.
+func (r *Reconciler) ownedNow(ctx context.Context, an string) bool {
+	des, err := r.env.Source.Desired(ctx)
+	if err != nil || ownedAnchors(des)[an] {
+		return true
+	}
+	if r.env.Jails == nil {
+		return false
+	}
+	js, err := r.env.Jails.List(ctx)
+	if err != nil {
+		return true
+	}
+	o := &Observed{Running: map[string]jailos.Jail{}}
+	for _, j := range js {
+		o.Running[j.Name] = j
+	}
+	return runsUnder(an, o)
+}
+
 // flushStale ends the flows of a stale anchor's rules and flushes it, under the locks of what it belonged to.
 func (r *Reconciler) flushStale(ctx context.Context, an string) bool {
 	rest := strings.TrimPrefix(an, render.AnchorRoot+"/")
@@ -127,6 +156,9 @@ func (r *Reconciler) flushStale(ctx context.Context, an string) bool {
 		return false
 	}
 	defer unlock()
+	if r.ownedNow(ctx, an) {
+		return false
+	}
 	old, err := r.env.PF.Read(ctx, an)
 	if err != nil {
 		return false
