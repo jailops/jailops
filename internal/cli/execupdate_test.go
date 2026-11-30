@@ -335,6 +335,32 @@ func TestBackupRunVerifyRestoreProject(t *testing.T) {
 	tr.golden("backup_run")
 }
 
+// The state of the host is backed up and dumped by two commands of their own.
+func TestBackupState(t *testing.T) {
+	h := newHarness(t)
+	h.seed()
+	tr := h.transcript()
+	tr.do("", "backup", "state", "run") // no key yet: nothing leaves the host unencrypted
+	tr.ok("backup", "key", "create", "--recipient", "age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq")
+	tr.ok("backup", "state", "run")
+	tr.ok("backup", "list")
+	tr.ok("--dry-run", "backup", "state", "run")
+	tr.ok("backup", "state", "dump")
+	var dr api.BackupStateDumpRequest
+	if err := json.Unmarshal(h.lastBody("POST", "/api/v1/backup/state/dump"), &dr); err != nil || dr.Dir != "" {
+		t.Fatalf("dump request: %+v %v", dr, err)
+	}
+	tr.ok("backup", "state", "dump", "/var/backups/jailops")
+	if err := json.Unmarshal(h.lastBody("POST", "/api/v1/backup/state/dump"), &dr); err != nil || dr.Dir != "/var/backups/jailops" {
+		t.Fatalf("dump request: %+v %v", dr, err)
+	}
+	tr.ok("backup", "state", "dump", "-o", "name")
+	tr.ok("--dry-run", "backup", "state", "dump", "/srv/state")
+	tr.do("", "backup", "state", "dump", "relative/dir")
+	tr.do("", "backup", "state", "dump", "one", "two")
+	tr.golden("backup_state")
+}
+
 func TestJailConsole(t *testing.T) {
 	h := newHarness(t)
 	h.seed()

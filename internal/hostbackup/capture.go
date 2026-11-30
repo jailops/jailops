@@ -248,13 +248,16 @@ func (s *Service) BackupJail(ctx context.Context, j JailRecord, o CaptureOptions
 			}
 		}
 	}
+	if j.IsState {
+		return s.captureState(ctx, j, o, targets, remotes)
+	}
 	j, skipped := withoutSkipped(j)
 	sets, err := capturable(j)
 	if err != nil {
 		return nil, err
 	}
 	var bundle json.RawMessage
-	if !j.IsState && !j.IsVolume {
+	if !j.IsVolume {
 		b, err := backup.BuildBundle(j.Spec, j.Image, s.objectsFor(j.Project), j.SecretRefs)
 		if err != nil {
 			return nil, err
@@ -363,9 +366,6 @@ func (s *Service) BackupJail(ctx context.Context, j JailRecord, o CaptureOptions
 
 	meta := map[string]string{metaProject: j.Project, metaStorage: j.Spec.Storage,
 		metaContainer: j.Container, metaKind: "jail"}
-	if j.IsState {
-		meta[metaKind] = "state"
-	}
 	if j.IsVolume {
 		meta[metaKind] = "volume"
 		if j.Volume != nil {
@@ -379,6 +379,36 @@ func (s *Service) BackupJail(ctx context.Context, j JailRecord, o CaptureOptions
 	for i, t := range targets {
 		tr := s.upload(ctx, upload{j: j, o: o, key: key, remote: remotes[i], target: t, runID: runID, snap: snap, streams: streams,
 			bundle: bundle, meta: meta, warnings: warnings, multi: len(targets) > 1})
+		res.Targets = append(res.Targets, tr)
+	}
+	return res, res.Err()
+}
+
+// captureState backs up the state bundle of the host. The source assembles a consistent copy in a private directory of
+// the daemon, which reads it itself: there is no ZFS snapshot and no file agent, because the daemon owns the files.
+// The directory is removed when the upload is done, also when it failed.
+func (s *Service) captureState(ctx context.Context, j JailRecord, o CaptureOptions, targets []string, remotes []Remote) (*CaptureResult, error) {
+	if s.deps.State == nil {
+		return nil, api.Errorf(api.CodeUnsupported, "this daemon has no source for the state of the host")
+	}
+	if err := s.fail("capture.stage"); err != nil {
+		return nil, err
+	}
+	dir, cleanup, err := s.deps.State.Stage(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("assembling the state of the host: %w", err)
+	}
+	defer cleanup()
+	runID := o.RunID
+	if runID == "" {
+		runID = s.newID("run")
+	}
+	res := &CaptureResult{}
+	streams := []engine.Stream{{Name: "state", Root: dir, Props: map[string]string{propRel: rootRel, propKind: KindState}}}
+	meta := map[string]string{metaProject: j.Project, metaKind: KindState}
+	for i, t := range targets {
+		tr := s.upload(ctx, upload{j: j, o: o, key: s.currentKey(), remote: remotes[i], target: t, runID: runID, streams: streams,
+			meta: meta, multi: len(targets) > 1})
 		res.Targets = append(res.Targets, tr)
 	}
 	return res, res.Err()
@@ -585,8 +615,11 @@ func (s *Service) backupObject(j JailRecord, o CaptureOptions, target, zsnap str
 		chunks = res.Receipt.ChunkCount
 	}
 	kind := ""
-	if j.IsVolume {
+	switch {
+	case j.IsVolume:
 		kind = "volume"
+	case j.IsState:
+		kind = KindState
 	}
 	return api.Backup{
 		Metadata: api.ObjectMeta{Name: res.Snapshot, UUID: res.Snapshot, Project: j.Project, Host: s.cfg.HostUUID, Scope: api.ScopeHost,

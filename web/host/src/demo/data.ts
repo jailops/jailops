@@ -220,7 +220,7 @@ export function targets(): BackupTarget[] {
 export function backupPolicies(): BackupPolicy[] {
   return [
     { metadata: meta('nightly'), spec: { selector: { tier: 'frontend' }, targets: ['vault'], schedule: '15 2 * * *', retention: { last: 3, daily: 7, weekly: 4, monthly: 6 }, full_every: 14, verify_schedule: '0 5 * * 0', verify_mode: 'extract' } },
-    { metadata: meta('db-hourly'), spec: { selector: { role: 'db' }, targets: ['vault', 'local-usb'], schedule: '0 * * * *', retention: { hourly: 24, daily: 14 }, include_state: true, verify_schedule: '0 6 * * 1', verify_mode: 'deep' } },
+    { metadata: meta('db-hourly'), spec: { selector: { role: 'db' }, targets: ['vault', 'local-usb'], schedule: '0 * * * *', retention: { hourly: 24, daily: 14 }, verify_schedule: '0 6 * * 1', verify_mode: 'deep' } },
   ]
 }
 

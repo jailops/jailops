@@ -16,7 +16,7 @@ const (
 	KindContainer = "container" // holds spec.json and bundle.json
 	KindRoot      = "root"      // the root of the jail
 	KindVolume    = "volume"    // a volume: the only dataset of a volume record
-	KindState     = "state"     // the host state dataset (include_state)
+	KindState     = "state"     // the state bundle of the host
 )
 
 // Dataset is one ZFS dataset of a jail as the daemon knows it.
@@ -64,8 +64,8 @@ type JailRecord struct {
 	VolumeIDs map[string]string
 	// Unsupported says why the jail cannot be backed up: its backup fails with that, recorded as any failed run.
 	Unsupported string
-	// IsState marks the host state record (include_state): its datasets are
-	// all captured and it has no restore bundle.
+	// IsState marks the record of the state bundle of the host (StateSource): it has no datasets, no snapshot and no
+	// restore bundle; the capture reads the directory the source assembled.
 	IsState bool
 	// IsVolume marks the record of a volume. A volume is a backup unit of its own: Name and UUID are the volume's,
 	// Container is its dataset (the only one), Volume is its spec and there is no restore bundle. Whatever number
@@ -84,11 +84,20 @@ type VolumeSource interface {
 	Volumes(ctx context.Context) ([]JailRecord, error)
 }
 
-// StateSource returns the host state dataset as a record, for policies with
-// include_state. Optional.
+// StateSource assembles the state bundle of the host: its database, keys, certificates, configuration objects and
+// applied host specifications as one consistent copy. Optional: without it the host's state is not backed up.
 type StateSource interface {
-	StateRecord(ctx context.Context) (JailRecord, error)
+	// Stage writes the bundle into a new private directory and returns it. The capture reads the directory and calls
+	// cleanup when it is done, also when it failed; cleanup removes the directory.
+	Stage(ctx context.Context) (dir string, cleanup func(), err error)
 }
+
+// StatePolicy is the policy name recorded with the runs and the backups of the state bundle, which no project
+// policy asks for.
+const StatePolicy = "host-state"
+
+// StateJailName is the name the state bundle has as a backup unit; its UUID is the host's.
+const StateJailName = "host-state"
 
 // PolicySource gives the backup policies and targets of the host (the host's
 // configuration objects).

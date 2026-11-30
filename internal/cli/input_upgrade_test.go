@@ -38,6 +38,18 @@ spec:
 	if js.Image != "freebsd-15-1" || len(js.Expose) != 1 || js.Expose[0].HostPort != 8080 {
 		t.Errorf("jail: image %q expose %+v", js.Image, js.Expose)
 	}
+	// a backup policy with include_state: the state of the host is not a policy's business any more
+	pol, err := readDocs([]byte("apiVersion: jailops/v1\nkind: BackupPolicy\nmetadata: {name: nightly}\nspec:\n  selector: {all: \"\"}\n  targets: [vault]\n  schedule: \"0 2 * * *\"\n  include_state: true\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, ps, err := parseObject[api.BackupPolicySpec](pol[0], api.KindBackupPolicy, "")
+	if err != nil {
+		t.Fatalf("a policy with include_state: %v", err)
+	}
+	if ps.Schedule != "0 2 * * *" || len(ps.Targets) != 1 {
+		t.Errorf("policy: %+v", ps)
+	}
 	misspelt, _ := readDocs([]byte("image: freebsd-15-1\nimagee: x\n"))
 	if _, _, err := parseObject[api.JailSpec](misspelt[0], api.KindJail, "web"); err == nil {
 		t.Error("a misspelt key was accepted")

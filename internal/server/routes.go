@@ -424,6 +424,28 @@ func (s *Server) routeTable() []route {
 			c.async(op)
 			return nil
 		}},
+		route{method: "POST", pattern: "/api/v1/backup/state/run", h: func(c *rc) error {
+			op, err := svc.RunBackupState(c.r.Context())
+			if err != nil {
+				return err
+			}
+			c.async(op)
+			return nil
+		}},
+		route{method: "POST", pattern: "/api/v1/backup/state/dump", h: func(c *rc) error {
+			var in api.BackupStateDumpRequest
+			if err := c.decodeOptional(&in); err != nil {
+				return err
+			}
+			c.object = "/api/v1/backup/state"
+			c.detail = "dir=" + strconv.Quote(in.Dir)
+			op, err := svc.DumpBackupState(c.r.Context(), in)
+			if err != nil {
+				return err
+			}
+			c.async(op)
+			return nil
+		}},
 		route{method: "POST", pattern: "/api/v1/backups/{id}/verify", h: func(c *rc) error {
 			var in api.BackupVerifyRequest
 			if err := c.decodeOptional(&in); err != nil {

@@ -322,14 +322,28 @@ func Start(ctx context.Context, opts Options) (*Daemon, error) {
 		if m, ok := any(clients.Host).(hostbackup.DatasetMounter); ok && clients.Host != nil {
 			mounts = m // a stopped jail's datasets are mounted by the helper for the time of the backup
 		}
-		hb, err := buildHostBackups(cfg, hostUUID, clients.ZFS, log, opts, agents, mounts)
+		bundle := &stateBundle{db: db, dataDir: cfg.DataDir, stateDir: cfg.StateDir, mountBase: cfg.MountBase, release: opts.Version,
+			hostUUID: hostUUID, hostname: hostname, now: opts.Now, hostSpecs: hostSpecReader(clients.HostSystem)}
+		tlsDir := filepath.Join(cfg.DataDir, "tls")
+		for _, p := range []string{cfg.Listen.HTTPS.Cert, cfg.Listen.HTTPS.Key} {
+			if p != "" && !strings.HasPrefix(filepath.Clean(p), tlsDir+string(filepath.Separator)) {
+				bundle.operatorCert = true
+			}
+		}
+		if b := cfg.Backup; b != nil {
+			bundle.exclude = []string{firstNonEmpty(b.KeyPath, hostbackup.DefaultKeyPath), b.PassphraseFile, b.Node.CertFile, b.Node.KeyFile}
+		}
+		if opts.Config == nil {
+			bundle.configPath = firstNonEmpty(opts.ConfigPath, DefaultConfigPath)
+		}
+		hb, err := buildHostBackups(cfg, hostUUID, clients.ZFS, log, opts, agents, mounts, bundle)
 		if err != nil {
 			return nil, err
 		}
 		if hb != nil {
 			d.backups = hb
 			deps.Backups = hb.svc
-			deps.BackupAdmin = backupAdmin{hb.svc}
+			deps.BackupAdmin = hb.admin()
 		}
 	}
 	svc, err := service.New(deps)
@@ -382,6 +396,9 @@ func Start(ctx context.Context, opts Options) (*Daemon, error) {
 	}
 	if d.backups != nil {
 		d.loop(bg, "backup", func(context.Context) { d.backupLoop(admin) })
+		if b := cfg.Backup; b.StateDumpSchedule != "" {
+			d.loop(bg, "state-dump", func(context.Context) { d.stateDumpLoop(admin, d.backups.bundle, b.StateDumpSchedule, b.StateDumpDir) })
+		}
 	}
 	if cfg.Hub {
 		d.loop(bg, "hub-probe", d.probeLoop)
@@ -419,7 +436,9 @@ func (d *Daemon) backupLoop(ctx context.Context) {
 	}
 }
 
-func (h *hostBackups) admin() backupAdmin { return backupAdmin{h.svc} }
+func (h *hostBackups) admin() backupAdmin {
+	return backupAdmin{s: h.svc, bundle: h.bundle, dumpDir: h.dumpDir}
+}
 
 func (d *Daemon) go_(f func()) {
 	d.wg.Add(1)

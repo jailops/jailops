@@ -200,7 +200,7 @@ type LifecycleEvent struct {
 // backup backend, no sealed-secrets identity, the host modules or the certificate manager off): a client's doctor does
 // not call them missing. Service.Extensions withholds exactly these.
 var OptionalExtensions = []string{
-	"restore_preflight", "backup_key", "backup_run", "backup_verify",
+	"restore_preflight", "backup_key", "backup_run", "backup_verify", "backup_state",
 	"sealed_secrets", "host_identity", "host_firewall", "host_pending", "host_certificate",
 }
 
@@ -271,4 +271,5 @@ var Extensions = []string{
 	"jail_audit",
 	"jail_base",
 	"recipe_validate",
+	"backup_state",
 }

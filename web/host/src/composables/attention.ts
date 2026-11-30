@@ -44,7 +44,8 @@ export function attention(i: AttentionInput): Attention[] {
   }
   const latest = new Map<string, Backup>()
   for (const b of [...(i.backups ?? [])].sort((x, y) => (x.metadata.created_at ?? '').localeCompare(y.metadata.created_at ?? ''))) latest.set((b.spec.kind === 'volume' ? 'volume:' : 'jail:') + b.spec.jail, b)
-  for (const b of latest.values()) if (!b.status.failed && !b.status.verified) out.push({ key: 'bunver:' + (b.spec.kind === 'volume' ? 'volume:' : '') + b.spec.jail, tone: 'warn', text: s.overview.backupUnverified(b.spec.jail), to: '/backups' })
+  // the state of the host is not verified on a schedule: it is not a reason to look
+  for (const b of latest.values()) if (b.spec.kind !== 'state' && !b.status.failed && !b.status.verified) out.push({ key: 'bunver:' + (b.spec.kind === 'volume' ? 'volume:' : '') + b.spec.jail, tone: 'warn', text: s.overview.backupUnverified(b.spec.jail), to: '/backups' })
   const fails = (i.doctor?.checks ?? []).filter((c) => c.status === 'fail').length
   const warns = (i.doctor?.checks ?? []).filter((c) => c.status === 'warn').length
   if (fails) out.push({ key: 'doctor-fail', tone: 'danger', text: s.doctor.failing(fails), to: '/doctor' })

@@ -36,11 +36,14 @@ func (l *lateSvc) get() (*service.Service, error) {
 type hostBackups struct {
 	svc  *hostbackup.Service
 	late *lateSvc
+	// bundle assembles the state of the host; dumpDir is backup.state_dump_dir.
+	bundle  *stateBundle
+	dumpDir string
 }
 
 // buildHostBackups builds the host-side backup service from the configuration.
 // It is nil when the configuration has no backup section.
-func buildHostBackups(cfg Config, hostUUID string, z zfs.Client, log *slog.Logger, opts Options, agents hostbackup.Agents, mounts hostbackup.DatasetMounter) (*hostBackups, error) {
+func buildHostBackups(cfg Config, hostUUID string, z zfs.Client, log *slog.Logger, opts Options, agents hostbackup.Agents, mounts hostbackup.DatasetMounter, bundle *stateBundle) (*hostBackups, error) {
 	b := cfg.Backup
 	if b == nil {
 		return nil, nil
@@ -49,16 +52,7 @@ func buildHostBackups(cfg Config, hostUUID string, z zfs.Client, log *slog.Logge
 		return nil, fmt.Errorf("backup: no ZFS client")
 	}
 	late := &lateSvc{}
-	hc := hostbackup.Config{
-		KeyPath: b.KeyPath, PassphraseFile: b.PassphraseFile, RecoveryRecipients: b.RecoveryRecipients, AllowUnescrowed: b.AllowUnescrowed,
-		HostUUID: hostUUID, Concurrency: b.Concurrency, ScratchDir: b.ScratchDir, ScratchDataset: b.ScratchDataset, Log: log,
-		Notify: func(project, policy, jail string, err error) {
-			if s, e := late.get(); e == nil {
-				s.BackupResult(project, policy, jail, err)
-			}
-		},
-		Node: hostbackup.NodeConfig{Name: b.Node.Name, Address: b.Node.Address, Fingerprint: b.Node.Fingerprint, CertFile: b.Node.CertFile, KeyFile: b.Node.KeyFile},
-	}
+	hc := hostbackupConfig(b, hostUUID, log, late)
 	if opts.BackupTLS != nil {
 		hc.Node.TLS = opts.BackupTLS
 	}
@@ -70,16 +64,63 @@ func buildHostBackups(cfg Config, hostUUID string, z zfs.Client, log *slog.Logge
 	deps := hostbackup.Deps{
 		ZFS: z, Jails: ad, Volumes: ad, Objects: ad, Policies: ad, Host: ad, Catalog: cat,
 		Images: hostbackup.ImagegenImages{Manager: ad.imageManager}, Mounter: opts.BackupMounter, Agents: agents, Datasets: mounts,
+		State: bundle,
 	}
 	svc, err := hostbackup.New(hc, deps)
 	if err != nil {
 		return nil, err
 	}
-	return &hostBackups{svc: svc, late: late}, nil
+	return &hostBackups{svc: svc, late: late, bundle: bundle, dumpDir: b.StateDumpDir}, nil
+}
+
+// hostbackupConfig is the configuration of the host-side service from the backup section of jailopsd.yaml.
+func hostbackupConfig(b *BackupConf, hostUUID string, log *slog.Logger, late *lateSvc) hostbackup.Config {
+	return hostbackup.Config{
+		KeyPath: b.KeyPath, PassphraseFile: b.PassphraseFile, RecoveryRecipients: b.RecoveryRecipients, AllowUnescrowed: b.AllowUnescrowed,
+		HostUUID: hostUUID, StateSchedule: b.StateScheduleOrDefault(), Concurrency: b.Concurrency, ScratchDir: b.ScratchDir, ScratchDataset: b.ScratchDataset, Log: log,
+		Notify: func(project, policy, jail string, err error) {
+			if s, e := late.get(); e == nil {
+				s.BackupResult(project, policy, jail, err)
+			}
+		},
+		Node: hostbackup.NodeConfig{Name: b.Node.Name, Address: b.Node.Address, Fingerprint: b.Node.Fingerprint, CertFile: b.Node.CertFile, KeyFile: b.Node.KeyFile},
+	}
 }
 
 // backupAdmin adapts the host-side service to service.BackupAdmin.
-type backupAdmin struct{ s *hostbackup.Service }
+type backupAdmin struct {
+	s       *hostbackup.Service
+	bundle  *stateBundle
+	dumpDir string
+}
+
+// RunState backs up the state bundle of the host now.
+func (b backupAdmin) RunState(ctx context.Context) ([]api.BackupRun, error) {
+	runs, err := b.s.RunState(ctx)
+	out := make([]api.BackupRun, 0, len(runs))
+	for _, r := range runs {
+		out = append(out, runToAPI(r))
+	}
+	return out, err
+}
+
+// DumpState writes the state bundle to dir, or to backup.state_dump_dir when dir is empty.
+func (b backupAdmin) DumpState(ctx context.Context, dir string) (api.BackupStateDumped, error) {
+	if dir == "" {
+		dir = b.dumpDir
+	}
+	if dir == "" {
+		return api.BackupStateDumped{}, api.Errorf(api.CodeInvalid, "no directory is given and backup.state_dump_dir is not set")
+	}
+	if b.bundle == nil {
+		return api.BackupStateDumped{}, api.Errorf(api.CodeUnsupported, "this daemon cannot assemble the state of the host")
+	}
+	m, err := b.bundle.dump(ctx, dir)
+	if err != nil {
+		return api.BackupStateDumped{}, err
+	}
+	return api.BackupStateDumped{Dir: dir, Manifest: m}, nil
+}
 
 func (b backupAdmin) CreateKey(ctx context.Context, recipients []string) (api.BackupKeyCreated, error) {
 	r, err := b.s.CreateKey(ctx, hostbackup.CreateKeyOptions{Recipients: recipients})

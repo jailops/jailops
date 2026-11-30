@@ -43,7 +43,6 @@ jailops backup policy create
     --comment string
     --file/-f string
     --full-every int
-    --include-state bool
     --keep-daily int
     --keep-hourly int
     --keep-last int
@@ -67,7 +66,6 @@ jailops backup policy rename
 jailops backup policy set
     --comment string
     --full-every int
-    --include-state bool
     --keep-daily int
     --keep-hourly int
     --keep-last int
@@ -93,6 +91,9 @@ jailops backup restore
 jailops backup run
     --no-volumes bool
 jailops backup show
+jailops backup state
+jailops backup state dump
+jailops backup state run
 jailops backup target
 jailops backup target create
     --comment string

@@ -1,0 +1,48 @@
+$ jailops backup state run
+! plaintext_denied: this host holds no backup key; nothing leaves the host unencrypted
+! hint: Enable backup encryption, or set allow_plaintext on the target if that is intended. (jailops explain plaintext_denied)
+[exit 2]
+
+$ jailops backup key create --recipient age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq
+<recovery-key>
+! warning: the recovery key is shown only once and is stored nowhere; write it down now.
+
+$ jailops backup state run
+JAIL         TARGET   KIND     RESULT   SNAPSHOT                  SIZE   NEW   DETAIL
+host-state   -        backup   ok       <snapshot-id>   0 B    0 B   -
+
+$ jailops backup list
+BACKUP                    KIND    NAME         TARGET   SIZE   NEW   VERIFIED   AGE
+<snapshot-id>   state   host-state   -        0 B    0 B   no         3h
+
+$ jailops --dry-run backup state run
+dry-run: would back up the state of the host
+
+$ jailops backup state dump
+FILE          SIZE      SHA256
+jailops.db    4.0 KiB   000000000000
+seal.key      65 B      111111111111
+secrets.key   189 B     222222222222
+
+$ jailops backup state dump /var/backups/jailops
+FILE          SIZE      SHA256
+jailops.db    4.0 KiB   000000000000
+seal.key      65 B      111111111111
+secrets.key   189 B     222222222222
+
+$ jailops backup state dump -o name
+/var/backups/jailops
+
+$ jailops --dry-run backup state dump /srv/state
+dry-run: would dump the state of the host
+dir: /srv/state
+
+$ jailops backup state dump relative/dir
+! invalid: state dump: "relative/dir" must be a clean absolute path
+[exit 2]
+
+$ jailops backup state dump one two
+! usage: accepts at most 1 arg(s), received 2
+! hint: run 'jailops backup state dump --help' for usage
+[exit 2]
+

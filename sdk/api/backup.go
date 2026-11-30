@@ -50,8 +50,6 @@ type BackupPolicySpec struct {
 	// Schedule is a five-field cron expression.
 	Schedule  string          `json:"schedule"`
 	Retention RetentionPolicy `json:"retention"`
-	// IncludeState also backs up the host's state dataset.
-	IncludeState bool `json:"include_state,omitempty"`
 	// ExcludeVolumes leaves the volumes out. By default a policy also backs up the volumes the jails it selects
 	// attach, and the volumes whose own labels match the selector, each volume once however many jails attach it.
 	ExcludeVolumes bool `json:"exclude_volumes,omitempty"`
@@ -85,8 +83,10 @@ type Backup struct {
 
 // BackupSpec identifies what was backed up.
 type BackupSpec struct {
-	// Kind is "jail" (the default) or "volume". A volume is a backup of its own: Jail and JailUUID then name the
-	// volume and its UUID, and Volume holds what restore needs to make it again.
+	// Kind is "jail" (the default), "volume" or "state". A volume is a backup of its own: Jail and JailUUID then name the
+	// volume and its UUID, and Volume holds what restore needs to make it again. A state backup is the state bundle of
+	// the host (BackupStateRun): Jail is "host-state" and JailUUID is the host's UUID; it is not a jail and no restore
+	// accepts it.
 	Kind     string `json:"kind,omitempty"`
 	Jail     string `json:"jail"`
 	JailUUID string `json:"jail_uuid"`
@@ -281,6 +281,46 @@ type BackupRunRequest struct {
 	Policy string `json:"policy"`
 	// NoVolumes leaves the volumes out of this run.
 	NoVolumes bool `json:"no_volumes,omitempty"`
+}
+
+// StateFile is one file of the state bundle, as manifest.json lists it.
+type StateFile struct {
+	// Path is relative to the bundle directory, with slashes.
+	Path   string `json:"path"`
+	Size   int64  `json:"size"`
+	SHA256 string `json:"sha256"`
+}
+
+// StateManifest is manifest.json of the state bundle: the host's own state (its database, keys, certificates,
+// configuration objects and applied host specifications) as one consistent copy.
+type StateManifest struct {
+	// Format is the version of this manifest (1).
+	Format int `json:"format"`
+	// Release is the JailOps release that wrote the bundle and Schema the schema version of the database copy in it.
+	Release string `json:"release"`
+	Schema  int    `json:"schema"`
+	// HostUUID and Hostname identify the host the bundle came from.
+	HostUUID string    `json:"host_uuid"`
+	Hostname string    `json:"hostname,omitempty"`
+	Time     time.Time `json:"time"`
+	// Files lists every file of the bundle but the manifest itself, sorted by path.
+	Files []StateFile `json:"files"`
+	// Notes name what the bundle leaves out and could not be read (an applied host specification the helper did not
+	// answer, certificate files that are the operator's).
+	Notes []string `json:"notes,omitempty"`
+}
+
+// BackupStateDumpRequest is the body of POST /api/v1/backup/state/dump. Dir is the directory the daemon writes the
+// bundle to, on the host; empty uses backup.state_dump_dir of the configuration.
+type BackupStateDumpRequest struct {
+	Dir string `json:"dir,omitempty"`
+}
+
+// BackupStateDumped is the result of the operation POST /api/v1/backup/state/dump starts.
+type BackupStateDumped struct {
+	// Dir is the directory the files were written to.
+	Dir      string        `json:"dir"`
+	Manifest StateManifest `json:"manifest"`
 }
 
 // BackupVerifyRequest is the body of POST /api/v1/backups/{id}/verify. Depth is

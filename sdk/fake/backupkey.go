@@ -208,6 +208,67 @@ func (s *Server) handleBackupRun(w http.ResponseWriter, r *http.Request) {
 	s.respond(w, rp)
 }
 
+// handleBackupStateRun backs up the state of the host like the daemon: one backup of kind state, no project.
+func (s *Server) handleBackupStateRun(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	rp := func() reply {
+		op := s.startOp("", "backups.run", "Back up the state of the host", map[string][]string{"backups": {"/api/v1/backup/state"}}, func() (any, *api.Error) {
+			if s.bkStatus == "" {
+				return nil, api.Errorf(api.CodePlaintextDenied, "this host holds no backup key; nothing leaves the host unencrypted")
+			}
+			if s.bkStatus != "escrowed" {
+				return nil, api.Errorf(api.CodeKeyNotEscrowed, "the backup key is not escrowed")
+			}
+			now := s.now()
+			snap := now.Format("20060102150405") + "-" + randHex(4)
+			b := &api.Backup{Metadata: api.ObjectMeta{Name: snap},
+				Spec: api.BackupSpec{Kind: "state", Jail: "host-state", JailUUID: s.uuid, HostUUID: s.uuid, Policy: "host-state", Snapshot: snap, KeyDomain: s.bkDomain}}
+			s.backups.insert(b, true)
+			return []api.BackupRun{{ID: "run-" + snap, Kind: "backup", Policy: "host-state", Jail: "host-state", JailUUID: s.uuid, Started: now, Finished: now, OK: true, Snapshot: snap}}, nil
+		})
+		return reply{op: &op}
+	}()
+	s.mu.Unlock()
+	s.respond(w, rp)
+}
+
+// fakeStateDumpDir is backup.state_dump_dir of the fake.
+const fakeStateDumpDir = "/var/backups/jailops"
+
+// handleBackupStateDump answers like a daemon that wrote the bundle: the path rules of the directory apply, nothing is
+// written.
+func (s *Server) handleBackupStateDump(w http.ResponseWriter, r *http.Request) {
+	in, e := decodeOptional[api.BackupStateDumpRequest](r)
+	if e != nil {
+		writeErr(w, e)
+		return
+	}
+	s.mu.Lock()
+	rp := func() reply {
+		op := s.startOp("", "backups.run", "Dump the state of the host", map[string][]string{"backups": {"/api/v1/backup/state"}}, func() (any, *api.Error) {
+			dir := in.Dir
+			if dir == "" {
+				dir = fakeStateDumpDir
+			}
+			switch {
+			case !strings.HasPrefix(dir, "/") || strings.Contains(dir, "/../") || strings.HasSuffix(dir, "/..") || strings.HasSuffix(dir, "/"):
+				return nil, api.Errorf(api.CodeInvalid, "state dump: %q must be a clean absolute path", dir)
+			case strings.HasPrefix(dir+"/", "/var/db/jailops/"):
+				return nil, api.Errorf(api.CodeInvalid, "state dump: %s lies inside data_dir (/var/db/jailops): choose a directory outside it", dir)
+			}
+			m := api.StateManifest{Format: 1, Release: "fake", Schema: 1, HostUUID: s.uuid, Hostname: "fake", Time: s.now().UTC(), Files: []api.StateFile{
+				{Path: "jailops.db", Size: 4096, SHA256: strings.Repeat("0", 64)},
+				{Path: "seal.key", Size: 65, SHA256: strings.Repeat("1", 64)},
+				{Path: "secrets.key", Size: 189, SHA256: strings.Repeat("2", 64)},
+			}}
+			return api.BackupStateDumped{Dir: dir, Manifest: m}, nil
+		})
+		return reply{op: &op}
+	}()
+	s.mu.Unlock()
+	s.respond(w, rp)
+}
+
 func fakeSelects(sel, labels map[string]string) bool {
 	if len(sel) == 0 {
 		return false

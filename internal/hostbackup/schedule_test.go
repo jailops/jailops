@@ -2,7 +2,11 @@ package hostbackup
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -375,41 +379,159 @@ func TestRunNowUsesThePolicyOfTheProject(t *testing.T) {
 	}
 }
 
-type stateSource struct{ j JailRecord }
+// stateSource stages a directory of files and counts how often it was staged and cleaned up.
+type stateSource struct {
+	t       *testing.T
+	err     error
+	staged  int
+	cleaned int
+	dirs    []string
+}
 
-func (s stateSource) StateRecord(context.Context) (JailRecord, error) { return s.j, nil }
+func (s *stateSource) Stage(context.Context) (string, func(), error) {
+	if s.err != nil {
+		return "", nil, s.err
+	}
+	dir := filepath.Join(s.t.TempDir(), "bundle")
+	writeFile(s.t, dir, "jailops.db", "database")
+	writeFile(s.t, dir, "seal.key", "seal")
+	writeFile(s.t, dir, "state/objects/Network/lan.json", "{}")
+	writeFile(s.t, dir, "manifest.json", "{}")
+	s.staged++
+	s.dirs = append(s.dirs, dir)
+	return dir, func() { s.cleaned++; _ = os.RemoveAll(dir) }, nil
+}
 
-func TestIncludeStateBacksUpTheStateDataset(t *testing.T) {
+func TestTheStateOfTheHostIsBackedUpOnItsOwn(t *testing.T) {
 	r := newRig(t, rigOpts{remote: mustMem(t)})
-	mustCreate(t, r, "tank/jailops/state", map[string]string{"jailops:managed": "on"})
-	dir := r.w.m.liveDir("tank/jailops/state")
-	writeFile(t, dir, "objects/network/lan.json", "{}")
-	r.svc.deps.State = stateSource{JailRecord{Name: "state", UUID: "host-uuid-1-state", Container: "tank/jailops/state",
-		Datasets: []Dataset{{Name: "tank/jailops/state", Kind: KindState, Mountpoint: "/jo/state"}}}}
-	p := policy("web", map[string]string{"tier": "web"}, "0 2 * * *")
-	p.Spec.IncludeState = true
-	r.setPolicies(p)
-	r.jail("web1", "uuid-web1", map[string]string{"tier": "web"})
-	runs, err := r.svc.RunNow(bg, "alpha", "web")
-	if err != nil || len(runs) != 2 {
+	src := &stateSource{t: t}
+	r.svc.deps.State = src
+	runs, err := r.svc.RunState(bg)
+	if err != nil || len(runs) != 1 {
 		t.Fatalf("runs = %+v, %v", runs, err)
 	}
 	st := runs[0]
-	if st.Jail != "state" || !st.OK || runs[1].Jail != "web1" {
+	if !st.OK || st.Jail != StateJailName || st.JailUUID != "host-uuid-1" || st.Policy != StatePolicy || st.Project != "" || st.Snapshot == "" || st.Files != 4 {
 		t.Fatalf("state run = %+v", st)
 	}
-	bs, _ := r.svc.List(bg)
-	for _, b := range bs {
-		if b.Spec.Jail == "state" && (b.Spec.Bundle.ImageGeneration != "" || b.Spec.Snapshot == "") {
-			t.Fatalf("state backup = %+v", b.Spec)
-		}
+	if src.staged != 1 || src.cleaned != 1 {
+		t.Fatalf("staged %d, cleaned %d", src.staged, src.cleaned)
 	}
-	// the state record has no bundle, so it is not a restorable jail
-	for _, b := range bs {
-		if b.Spec.Jail == "state" {
-			_, err := r.svc.Preflight(bg, api.RestoreRequest{Backup: b.Metadata.Name, As: "x"})
-			_ = err
+	if _, err := os.Stat(src.dirs[0]); !os.IsNotExist(err) {
+		t.Fatalf("the staged directory is still there: %v", err)
+	}
+	bs, _ := r.svc.List(bg)
+	if len(bs) != 1 {
+		t.Fatalf("backups = %+v", bs)
+	}
+	b := bs[0]
+	if b.Spec.Kind != KindState || b.Spec.Jail != StateJailName || b.Spec.JailUUID != "host-uuid-1" || b.Metadata.Project != "" || b.Spec.ZFSSnapshot != "" || b.Spec.Bundle.ImageGeneration != "" {
+		t.Fatalf("state backup = %+v", b.Spec)
+	}
+	// the state is no jail: no restore accepts it
+	if _, err := r.svc.Preflight(bg, api.RestoreRequest{Backup: b.Metadata.Name, As: "x", Project: "alpha"}); !api.IsCode(err, api.CodeInvalid) {
+		t.Fatalf("preflight of a state backup: %v", err)
+	}
+	// it is read back deeply like any other backup
+	if run, err := r.svc.RunDrill(bg, b.Metadata.Name, "deep"); err != nil || !run.OK {
+		t.Fatalf("deep verification: %+v, %v", run, err)
+	}
+	// and the catalog rebuilt from the repository still calls it a state backup
+	if _, err := r.svc.Reindex(bg, ""); err != nil {
+		t.Fatal(err)
+	}
+	if bs, _ = r.svc.List(bg); len(bs) != 1 || bs[0].Spec.Kind != KindState {
+		t.Fatalf("after a reindex: %+v", bs)
+	}
+}
+
+func TestAFailedStateRunCleansUpAndSaysWhy(t *testing.T) {
+	r := newRig(t, rigOpts{remote: mustMem(t)})
+	src := &stateSource{t: t, err: errors.New("the database is locked")}
+	r.svc.deps.State = src
+	runs, err := r.svc.RunState(bg)
+	if err != nil || len(runs) != 1 || runs[0].OK || !strings.Contains(runs[0].Error, "database is locked") {
+		t.Fatalf("a failed staging: %+v, %v", runs, err)
+	}
+	if got := runsOf(t, r, RunBackup); len(got) != 1 || got[0].OK {
+		t.Fatalf("the failed run is in the catalog: %+v", got)
+	}
+	// a failure after the staging still removes the staged directory
+	src = &stateSource{t: t}
+	r.svc.deps.State = src
+	r.svc.fault = func(p string) error {
+		if p == "capture.engine" {
+			return errors.New("the engine failed")
 		}
+		return nil
+	}
+	runs, err = r.svc.RunState(bg)
+	r.svc.fault = nil
+	if err != nil || len(runs) != 1 || runs[0].OK {
+		t.Fatalf("a failed upload: %+v, %v", runs, err)
+	}
+	if src.staged != 1 || src.cleaned != 1 {
+		t.Fatalf("staged %d, cleaned %d", src.staged, src.cleaned)
+	}
+	// without a source the state cannot be backed up
+	r.svc.deps.State = nil
+	if _, err := r.svc.RunState(bg); !api.IsCode(err, api.CodeUnsupported) {
+		t.Fatalf("no source: %v", err)
+	}
+}
+
+func TestTheStateScheduleRunsWithoutAPolicy(t *testing.T) {
+	day := time.Date(2026, 10, 21, 0, 0, 0, 0, time.UTC)
+	r := newRig(t, rigOpts{remote: mustMem(t), cfg: func(c *Config) { c.JitterWindow = -1; c.StateSchedule = "0 3 * * *" }})
+	src := &stateSource{t: t}
+	r.svc.deps.State = src
+	r.clock.Set(day.Add(time.Hour))
+	r.svc.RunDue(bg) // initialises the schedule
+	r.clock.Set(day.Add(3 * time.Hour))
+	r.svc.RunDue(bg)
+	runs := runsOf(t, r, RunBackup)
+	if len(runs) != 1 || !runs[0].OK || !runs[0].Scheduled || runs[0].Policy != StatePolicy || runs[0].Jail != StateJailName {
+		t.Fatalf("scheduled state run: %+v", runs)
+	}
+	if next := r.svc.NextRun(RunBackup, StatePolicy, "host-uuid-1"); !next.Equal(day.Add(27 * time.Hour)) {
+		t.Fatalf("next = %v", next)
+	}
+	r.clock.Set(day.Add(10 * time.Hour))
+	r.svc.RunDue(bg)
+	if n := len(runsOf(t, r, RunBackup)); n != 1 {
+		t.Fatalf("ran again before its slot (%d)", n)
+	}
+	r.clock.Set(day.Add(27 * time.Hour))
+	r.svc.RunDue(bg)
+	if n := len(runsOf(t, r, RunBackup)); n != 2 || src.staged != 2 || src.cleaned != 2 {
+		t.Fatalf("second slot: %d runs, staged %d, cleaned %d", n, src.staged, src.cleaned)
+	}
+}
+
+func TestNoStateScheduleNoStateBackup(t *testing.T) {
+	day := time.Date(2026, 10, 21, 0, 0, 0, 0, time.UTC)
+	// schedule off
+	r := newRig(t, rigOpts{remote: mustMem(t), cfg: func(c *Config) { c.JitterWindow = -1 }})
+	r.svc.deps.State = &stateSource{t: t}
+	r.clock.Set(day)
+	r.svc.RunDue(bg)
+	r.clock.Set(day.Add(72 * time.Hour))
+	r.svc.RunDue(bg)
+	if n := len(runsOf(t, r, RunBackup)); n != 0 {
+		t.Fatalf("a state backup ran with the schedule off (%d)", n)
+	}
+	// a schedule without a source
+	r = newRig(t, rigOpts{remote: mustMem(t), cfg: func(c *Config) { c.JitterWindow = -1; c.StateSchedule = "0 3 * * *" }})
+	r.clock.Set(day)
+	r.svc.RunDue(bg)
+	r.clock.Set(day.Add(72 * time.Hour))
+	r.svc.RunDue(bg)
+	if n := len(runsOf(t, r, RunBackup)); n != 0 {
+		t.Fatalf("a state backup ran without a source (%d)", n)
+	}
+	// an invalid schedule is refused when the service is built
+	if _, err := New(Config{HostUUID: "h", StateSchedule: "every day"}, Deps{ZFS: r.w}); !api.IsCode(err, api.CodeInvalid) {
+		t.Fatalf("invalid schedule: %v", err)
 	}
 }
 

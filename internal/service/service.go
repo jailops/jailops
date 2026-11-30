@@ -612,7 +612,7 @@ func (s *Service) Extensions() []string {
 			if s.d.SecretsIdentity == nil {
 				continue
 			}
-		case "backup_key", "backup_run", "backup_verify":
+		case "backup_key", "backup_run", "backup_verify", "backup_state":
 			if s.d.BackupAdmin == nil {
 				continue
 			}

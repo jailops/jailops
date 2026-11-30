@@ -397,7 +397,9 @@ console's volume dialog has the same field, "Copy files from a directory of the 
 
 A JailOps backup of a jail contains its spec and restore bundle and its root, read from an atomic snapshot. **Not** in
 the backup: host
-mounts, images (they are rebuilt from pkgbase) and the host's state unless the policy sets `--include-state`.
+mounts and images (they are rebuilt from pkgbase). The host's own state (its database, keys, certificates and configuration
+objects) is not a policy's business: it is a backup unit of its own, `jailops backup state run`
+([backup-restore.md](backup-restore.md#the-hosts-own-state)).
 
 A **volume** is a backup of its own: a policy backs up the volumes of the jails it selects and the volumes whose labels match
 its selector, each once per run however many jails attach it, and a restore of a jail brings back the volumes the project

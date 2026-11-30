@@ -50,8 +50,6 @@ type BackupPolicySpec struct {
 	// Schedule is a five-field cron expression.
 	Schedule  string          `json:"schedule"`
 	Retention RetentionPolicy `json:"retention"`
-	// IncludeState also backs up the host's state dataset.
-	IncludeState bool `json:"include_state,omitempty"`
 	// ExcludeVolumes leaves the volumes out. By default a policy also backs up the volumes the jails it selects
 	// attach, and the volumes whose own labels match the selector, each volume once however many jails attach it.
 	ExcludeVolumes bool `json:"exclude_volumes,omitempty"`

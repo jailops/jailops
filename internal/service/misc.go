@@ -511,8 +511,10 @@ func (s *Service) ListBackups(ctx context.Context, labels map[string]string) ([]
 	}
 	l, err := s.d.Backups.List(ctx)
 	out := []api.Backup{}
+	global := ActorFrom(ctx).Global
 	for _, b := range l {
-		if (all || slices.Contains(projects, backupProject(b))) && MatchLabels(b.Metadata.Labels, labels) {
+		// the state of the host belongs to no project: a global identity sees it whichever project it works in
+		if (all || slices.Contains(projects, backupProject(b)) || (global && b.Spec.Kind == "state")) && MatchLabels(b.Metadata.Labels, labels) {
 			out = append(out, b)
 		}
 	}

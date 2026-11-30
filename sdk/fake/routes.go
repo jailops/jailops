@@ -34,6 +34,7 @@ func (s *Server) routes() {
 	s.setupProfiles()
 	s.policies.scoped, s.addrsets.scoped, s.bpolicies.scoped = true, true, true
 	s.backups.crossProject = true
+	s.backups.everyProject = func(b *api.Backup) bool { return b.Spec.Kind == "state" }
 	s.setupProjects()
 	s.setupStorage()
 	s.setupAccess()
@@ -117,6 +118,8 @@ func (s *Server) routes() {
 	m("POST /api/v1/backup/key/escrow", s.handleBackupKeyEscrow)
 	m("POST /api/v1/backup/key/import", s.handleBackupKeyImport)
 	m("POST /api/v1/backups/run", s.handleBackupRun)
+	m("POST /api/v1/backup/state/run", s.handleBackupStateRun)
+	m("POST /api/v1/backup/state/dump", s.handleBackupStateDump)
 	m("POST /api/v1/backups/{id}/verify", s.handleBackupVerify)
 	m("GET /api/v1/jails/{name}/state", s.jailState)
 	m("GET /api/v1/jails/{name}/reach", s.jailReach)
