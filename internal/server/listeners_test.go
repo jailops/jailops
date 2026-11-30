@@ -158,14 +158,25 @@ func TestHubForwarding(t *testing.T) {
 	if _, err := hub.Admin.Host("nope").Info(ctx); !api.IsCode(err, api.CodeNotFound) {
 		t.Fatalf("%v", err)
 	}
+	// r2 is the same address with a pin that differs from the real one in its
+	// first digit, and the remote's host uuid, so the pin is the only thing
+	// that can stop the forward. It is created after r1 has connected.
+	fp := remote.D.Fingerprint()
+	wrong := "0" + fp[1:]
+	if fp[0] == '0' {
+		wrong = "1" + fp[1:]
+	}
 	if _, err := hub.Admin.Remotes().Create(ctx, api.Remote{Metadata: api.ObjectMeta{Name: "r2"},
-		Spec: api.RemoteSpec{Address: remote.D.HTTPSAddr(), Fingerprint: "00" + remote.D.Fingerprint()[2:]}}); err != nil {
+		Spec: api.RemoteSpec{Address: remote.D.HTTPSAddr(), Fingerprint: wrong, HostUUID: remote.D.Service().HostUUID()}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := hub.Admin.Host("r2").Jails().Get(ctx, "web"); err == nil {
-		t.Fatal("forwarded to a host whose certificate does not match the pin")
+	if _, err := hub.Admin.Host("r2").Project(dtest.SeedProject).Jails().Get(ctx, "web"); !api.IsCode(err, api.CodeBusy) {
+		t.Fatalf("forwarded to a host whose certificate does not match the pin: %v", err)
 	}
-	r2, _ := hub.Admin.Remotes().Get(ctx, "r2")
+	r2, err := hub.Admin.Remotes().Get(ctx, "r2")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if r2.Status.Online {
 		t.Fatal("a wrong pin shows online")
 	}
