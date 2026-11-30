@@ -29,7 +29,7 @@ What an administrator who runs JailOps on many hosts can rely on when a new rele
 ## What is not promised before 1.0
 
 The wording of the command line and the API can change in a release: a flag is renamed, a command is replaced, a field is
-removed. The changes are in [CHANGELOG.md](../CHANGELOG.md), `jailops doctor` names what needs an action, and a stored shape
+removed. The changes are on the [release page](https://github.com/jailops/jailops/releases) of each release (generated from the merged pull requests; a change that needs an action from the operator says so in its pull request), `jailops doctor` names what needs an action, and a stored shape
 that a change touches is converted as above. From 1.0 the API and the command line keep their shape; what is frozen is in
 [api.md](api.md).
 
@@ -57,7 +57,7 @@ migrated and that has no copy is refused by the older binary (`version_skew`), b
   nothing, that the database reaches the current schema, that every key of the daemon's configuration in that release is
   still known, and that every key of the helper's configuration is known or retired.
 - **Newer than the binary** is a test of its own for the database and for an object.
-- **Every release has its fixture:** a test fails when a release of `CHANGELOG.md` from 0.8.0 on has none, and
+- **Every release has its fixture:** a test fails when a release tag from 0.8.0 on, older than `version.txt`, has none, and
   `just release-pr` adds the fixture of the newest tag to the release pull request when master does not have it
   (`scripts/make-upgrade-fixture.sh` makes it from the tag), so no step of its own is left to do.
 

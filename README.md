@@ -74,7 +74,7 @@ binaries from the GitHub releases page. The client package ships bash, zsh and f
 | The design contract | [docs/design.md](docs/design.md) |
 | The wire protocol | [sdk/PROTOCOL.md](sdk/PROTOCOL.md) |
 
-Questions, bugs and contributions: the issue tracker of the repository; the website, [jailops.net](https://jailops.net),
+What changed in a release: its [release page](https://github.com/jailops/jailops/releases). Questions, bugs and contributions: the issue tracker of the repository; the website, [jailops.net](https://jailops.net),
 has the same material as a guided tour.
 
 ## Acknowledgements

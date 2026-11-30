@@ -189,11 +189,9 @@ nfpms:
 checksum:
   name_template: checksums.txt
 
+# The release notes are the pull requests merged since the previous tag, as GitHub generates them.
 changelog:
-  use: github
-  sort: asc
-  filters:
-    exclude: ['^docs:', '^test:', '^ci:']
+  use: github-native
 
 release:
   github:

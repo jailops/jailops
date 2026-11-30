@@ -157,15 +157,16 @@ ci: fmt test build-freebsd
 # ── Release ──────────────────────────────────────────────────────────────
 #
 # Two commands and one merge:
-#   1. just release-pr 0.2.0   -> branch release/v0.2.0 with version.txt, the CHANGELOG.md section and, when master lacks it,
+#   1. just release-pr 0.2.0   -> branch release/v0.2.0 with version.txt and, when master lacks it,
 #                                the upgrade fixture of the release before, and a PR (review, full CI)
 #   2. merge the PR
 #   3. just release 0.2.0      -> waits for CI on master, checks the full run on the tree, signs and pushes the tag, waits for
 #                                the GitHub release, starts the jailops-packages update check and merges its bump PR when it
 #                                has built (the packages are published by that merge).
-# The very first release has nothing to PR: version.txt and CHANGELOG.md already say VERSION, go straight to step 3.
+# The very first release has nothing to PR: version.txt already says VERSION, go straight to step 3.
 
-# Step 1: open the release PR (version bump and changelog section).
+# Step 1: open the release PR (the version bump). The release notes are the pull requests merged since the last tag: the
+# GitHub release lists them.
 release-pr VERSION:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -189,12 +190,6 @@ release-pr VERSION:
         { echo "x release/v{{VERSION}} already on origin: open the PR with: gh pr create --head release/v{{VERSION}} --title \"Release v{{VERSION}}\" (or delete it: git push -d origin release/v{{VERSION}})"; exit 1; }
     git show-ref --verify -q "refs/heads/release/v{{VERSION}}" && \
         { echo "x local branch release/v{{VERSION}} left over from a failed run: git checkout master && git branch -D release/v{{VERSION}}"; exit 1; }
-    # what can be checked before anything is touched is checked here: the Unreleased notes on master
-    # (read into a variable and grep a here-string: `git show | grep -q` fails under pipefail, grep quits first and git gets SIGPIPE)
-    master_cl=$(git show origin/master:CHANGELOG.md)
-    grep -Eq '^## \[?Unreleased\]?' <<<"$master_cl" || { echo "x CHANGELOG.md on master has no Unreleased section"; exit 1; }
-    [ -n "$(awk '/^## \[?Unreleased\]?/{f=1;next} /^## /{f=0} f' <<<"$master_cl" | tr -d '[:space:]')" ] || \
-        { echo "x the Unreleased section of CHANGELOG.md on master is empty: write the notes first"; exit 1; }
     # a failure from here on leaves nothing behind: the branch's changes (version.txt, a fixture) are thrown away with it
     trap 'git checkout -f master 2>/dev/null; git clean -fdq internal/store/testdata/upgrade 2>/dev/null; git branch -D "release/v{{VERSION}}" 2>/dev/null || true' EXIT
     git checkout -b "release/v{{VERSION}}" origin/master
@@ -207,19 +202,12 @@ release-pr VERSION:
         scripts/make-upgrade-fixture.sh "$need_fixture"
         git add "internal/store/testdata/upgrade/$need_fixture"
     fi
-    # CHANGELOG.md: the Unreleased entries move under the new version, a new empty Unreleased stays on top
-    grep -Eq '^## \[?Unreleased\]?' CHANGELOG.md || { echo "x CHANGELOG.md has no Unreleased section"; exit 1; }
-    body=$(awk '/^## \[?Unreleased\]?/{f=1;next} /^## /{f=0} f' CHANGELOG.md | tr -d '[:space:]')
-    [ -n "$body" ] || { echo "x the Unreleased section of CHANGELOG.md is empty: write the notes first"; exit 1; }
-    awk -v v="{{VERSION}}" -v d="$(date -u +%Y-%m-%d)" '
-      /^## \[?Unreleased\]?/ && !done { print; print ""; if ($0 ~ /\[/) print "## [" v "] - " d; else print "## " v " - " d; done=1; next }
-      { print }' CHANGELOG.md > CHANGELOG.md.new && mv CHANGELOG.md.new CHANGELOG.md
-    git add version.txt CHANGELOG.md
+    git add version.txt
     git commit -m "Release v{{VERSION}}"
     git push -u origin "release/v{{VERSION}}"
     trap - EXIT
     gh pr create --title "Release v{{VERSION}}" \
-        --body "Bumps version.txt to {{VERSION}} and moves the Unreleased changelog entries under it${need_fixture:+, with the upgrade fixture of $need_fixture}. After merge: \`just release {{VERSION}}\` tags master and CI publishes the release." \
+        --body "Bumps version.txt to {{VERSION}} ${need_fixture:+, with the upgrade fixture of $need_fixture}. After merge: \`just release {{VERSION}}\` tags master and CI publishes the release." \
         || { echo "x branch pushed but PR creation failed: finish with: gh pr create --head release/v{{VERSION}} --title \"Release v{{VERSION}}\""; exit 1; }
     echo "release PR opened: merge it, then run: just release {{VERSION}}"
 
@@ -234,8 +222,6 @@ release VERSION:
     git fetch --tags origin  # catch remote-only tags the local repo has not seen
     [ "$(tr -d '[:space:]' < version.txt)" = "{{VERSION}}" ] || \
         { echo "x version.txt is '$(cat version.txt)': merge the release PR first"; exit 1; }
-    grep -Eq '^## \[?{{VERSION}}\]?( |$)' CHANGELOG.md || \
-        { echo "x CHANGELOG.md has no section for {{VERSION}}"; exit 1; }
     git rev-parse "v{{VERSION}}" >/dev/null 2>&1 && { echo "x tag v{{VERSION}} already exists"; exit 1; }
     # The whole suite already ran on master: the release does not run it again, it needs it green on exactly this commit.
     sha=$(git rev-parse HEAD)

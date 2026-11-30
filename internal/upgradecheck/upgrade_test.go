@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -653,28 +654,26 @@ func TestAnObjectNewerThanTheBinaryIsRefused(t *testing.T) {
 	}
 }
 
-var numbered = regexp.MustCompile(`(?m)^## \[?(\d+\.\d+\.\d+)\]?`)
-
-// Every release in the changelog since 0.8.0, except the newest one (it is tagged after its release pull request is
-// merged, and its fixture is made then), has a fixture: adding one is one command at release time.
+// Every release tag from v0.8.0 on that is older than the version in version.txt has a fixture: the release pull request of
+// the next release adds the fixture of the tag before it, and adding one is one command (scripts/make-upgrade-fixture.sh). The
+// newest tag is the version of master after its release and is not asked for yet. Without tags (a shallow clone) there is
+// nothing to check.
 func TestEveryReleaseHasAFixture(t *testing.T) {
-	b, err := os.ReadFile("../../CHANGELOG.md")
+	out, err := exec.Command("git", "tag", "--list", "v[0-9]*.[0-9]*.[0-9]*").Output()
+	if err != nil {
+		t.Skipf("no git tags to read: %v", err)
+	}
+	cur, err := os.ReadFile("../../version.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var rel []string
-	for _, m := range numbered.FindAllStringSubmatch(string(b), -1) {
-		rel = append(rel, "v"+m[1])
-	}
-	if len(rel) == 0 {
-		t.Fatal("no release in CHANGELOG.md")
-	}
+	current := "v" + strings.TrimSpace(string(cur))
 	have := map[string]bool{}
 	for _, v := range versions(t) {
 		have[v] = true
 	}
-	for _, v := range rel[1:] {
-		if semver(v) >= semver("v0.8.0") && !have[v] {
+	for _, v := range strings.Fields(string(out)) {
+		if semver(v) >= semver("v0.8.0") && semver(v) < semver(current) && !have[v] {
 			t.Errorf("release %s has no upgrade fixture: run scripts/make-upgrade-fixture.sh %s and commit internal/store/testdata/upgrade/%s", v, v, v)
 		}
 	}

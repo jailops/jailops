@@ -92,8 +92,8 @@ are one service and are upgraded together.
    it does not know and treats an enum value it does not know as "other"**: an unknown status is not final, and an unknown
    error code is an internal error (exit status 7). `TestClientReadsAnswersOfALaterServer` and
    `TestClientReadsUnknownEnumValues` check that for the client library.
-4. **Removal.** A feature that goes in the next major release is announced under "Removal planned" in the
-   [changelog](../CHANGELOG.md), and its route answers with the header `Deprecation: true`. It is removed in the next
+4. **Removal.** A feature that goes in the next major release is announced in the pull request that deprecates it, on the
+   [release page](https://github.com/jailops/jailops/releases) of a release, and its route answers with the header `Deprecation: true`. It is removed in the next
    major release and not before.
 5. **Extensions.** The list of an extension is append-only. An extension of the second list in [api.md](api.md#which-extensions-carry-the-1x-promise)
    may break with a new extension name; it moves to the first list in a minor release once it has a golden of its wire and a call
