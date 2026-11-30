@@ -174,6 +174,7 @@ var notRunnable = map[string]string{
 	"backup key import --file -":                "reads the key from standard input",
 	"backup key import --file old-host-backup.key --passphrase-file pass.txt":                       "reads files of the host",
 	"backup key import --identity-file recovery-identity.txt":                                       "reads a file of the host",
+	"jail apply web -f https://example.org/recipes/web/ --validate":                                 "fetches a recipe from the network",
 	"apply -f - --project web":                                                                      "reads a file on standard input",
 	"firewall validate -f - --offline":                                                              "reads a file on standard input",
 	"host certificate upload --cert fullchain.pem --key privkey.pem":                                "reads a certificate of the host",

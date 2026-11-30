@@ -469,6 +469,7 @@ jailops jail apply
     --selector/-l stringArray
     --set stringArray
     --set-file stringArray
+    --sha256 string
     --validate bool
     --vars string
 jailops jail audit

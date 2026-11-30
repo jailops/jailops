@@ -48,6 +48,8 @@ type harness struct {
 	stdin io.Reader
 	// timeout bounds one command; zero is 30 seconds
 	timeout time.Duration
+	// recipeRT carries the requests of jail apply -f URL; nil is the default transport
+	recipeRT http.RoundTripper
 }
 
 func newHarness(t *testing.T, opts ...fake.Option) *harness {
@@ -108,14 +110,15 @@ func (h *harness) environ(stdin string, out, errb *bytes.Buffer) *cli.Env {
 	e := &cli.Env{
 		Stdin:  strings.NewReader(stdin),
 		Stdout: out, Stderr: errb,
-		Getenv:       func(k string) string { return h.env[k] },
-		IsTTY:        func(any) bool { return h.tty },
-		Now:          func() time.Time { return clock.Add(3 * time.Hour) },
-		Version:      "1.2.3",
-		HomeDir:      func() string { return h.dir },
-		SystemConfig: filepath.Join(h.dir, "system.yaml"),
-		ProbeCert:    h.probe,
-		SDKOptions:   []sdk.Option{sdk.WithBackoff(time.Millisecond, 5*time.Millisecond)},
+		Getenv:          func(k string) string { return h.env[k] },
+		IsTTY:           func(any) bool { return h.tty },
+		Now:             func() time.Time { return clock.Add(3 * time.Hour) },
+		Version:         "1.2.3",
+		HomeDir:         func() string { return h.dir },
+		SystemConfig:    filepath.Join(h.dir, "system.yaml"),
+		ProbeCert:       h.probe,
+		SDKOptions:      []sdk.Option{sdk.WithBackoff(time.Millisecond, 5*time.Millisecond)},
+		RecipeTransport: h.recipeRT,
 	}
 	if h.secrets != nil {
 		e.ReadSecret = func(string) (string, error) {
