@@ -26,6 +26,10 @@ type BackupAdmin interface {
 	ImportKey(ctx context.Context, in api.BackupKeyImport) (api.BackupKeyImported, error)
 	RunPolicy(ctx context.Context, project, policy string, noVolumes bool) ([]api.BackupRun, error)
 	Verify(ctx context.Context, backupID, depth string) (api.BackupRun, error)
+	// RunState backs up the state bundle of the host now; DumpState writes the same bundle to a directory of the host
+	// (dir empty: backup.state_dump_dir).
+	RunState(ctx context.Context) ([]api.BackupRun, error)
+	DumpState(ctx context.Context, dir string) (api.BackupStateDumped, error)
 }
 
 func (s *Service) backupAdmin() (BackupAdmin, error) {
@@ -111,6 +115,41 @@ func (s *Service) RunBackups(ctx context.Context, req api.BackupRunRequest) (api
 		Run: func(ctx context.Context, h *OpHandle) (any, error) {
 			runs, err := a.RunPolicy(ctx, project, req.Policy, req.NoVolumes)
 			return runs, err
+		}})
+}
+
+// RunBackupState backs up the host's own state (database, keys, certificates, configuration objects) to the backup
+// node now, as an operation. The state is a unit of the host, not of a project: a global administrator only.
+func (s *Service) RunBackupState(ctx context.Context) (api.Operation, error) {
+	if err := requireGlobal(ctx, "backing up the host's state"); err != nil {
+		return api.Operation{}, err
+	}
+	a, err := s.backupAdmin()
+	if err != nil {
+		return api.Operation{}, err
+	}
+	return s.Submit(ctx, OpSpec{Action: api.OpBackupRun, Description: "Back up the state of the host",
+		Resources: map[string][]string{"backups": {"/api/v1/backup/state"}},
+		Run: func(ctx context.Context, h *OpHandle) (any, error) {
+			runs, err := a.RunState(ctx)
+			return runs, err
+		}})
+}
+
+// DumpBackupState writes the host's state to a directory of the host for an external tool to copy, as an operation (a
+// large database takes longer than a client waits). A global administrator only: the files hold the keys of the host.
+func (s *Service) DumpBackupState(ctx context.Context, in api.BackupStateDumpRequest) (api.Operation, error) {
+	if err := requireGlobal(ctx, "dumping the host's state"); err != nil {
+		return api.Operation{}, err
+	}
+	a, err := s.backupAdmin()
+	if err != nil {
+		return api.Operation{}, err
+	}
+	return s.Submit(ctx, OpSpec{Action: api.OpBackupRun, Description: "Dump the state of the host",
+		Resources: map[string][]string{"backups": {"/api/v1/backup/state"}},
+		Run: func(ctx context.Context, h *OpHandle) (any, error) {
+			return a.DumpState(ctx, in.Dir)
 		}})
 }
 

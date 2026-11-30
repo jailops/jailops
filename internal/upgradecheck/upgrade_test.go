@@ -782,6 +782,23 @@ func TestUpgradeRewritesTheNamesOfThisRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// a backup policy written before the state of the host had a schedule of its own
+	polDir := filepath.Join(dir, "state", "objects", "BackupPolicy")
+	if err := os.MkdirAll(polDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	const polUUID = "00000000-0000-4000-8000-0000000000f2"
+	pol := map[string]any{
+		"apiVersion": api.APIVersion, "kind": "BackupPolicy",
+		"metadata": map[string]any{"name": "nightly", "uuid": polUUID, "project": "shop", "scope": "fleet", "generation": 1,
+			"created_at": "2026-01-02T03:04:05Z", "updated_at": "2026-01-02T03:04:05Z"},
+		"spec": map[string]any{"selector": map[string]any{"all": ""}, "targets": []any{"vault"}, "schedule": "0 2 * * *", "include_state": true,
+			"retention": map[string]any{"last": 3}},
+	}
+	if err := os.WriteFile(filepath.Join(polDir, polUUID+".json"), mustMarshal(t, pol), 0o640); err != nil {
+		t.Fatal(err)
+	}
+
 	// the histories of updates and image upgrades written with the old names
 	stateDir := filepath.Join(dir, "state")
 	if err := os.MkdirAll(filepath.Join(stateDir, "updates"), 0o750); err != nil {
@@ -835,6 +852,20 @@ func TestUpgradeRewritesTheNamesOfThisRelease(t *testing.T) {
 		"volumes.data.mount": "/srv/data", "update.mode": "notify", "zfs_delegation": "true", "boot.stop_timeout_seconds": "60"}
 	if !reflect.DeepEqual(ps.Config, wantCfg) {
 		t.Errorf("the profile keys after the conversion: %v, want %v", ps.Config, wantCfg)
+	}
+	// the policy keeps everything but the flag the release dropped, and fits its current type exactly
+	po, err := s.Get(api.KindBackupPolicy, polUUID)
+	if err != nil {
+		t.Fatalf("the backup policy is lost: %v", err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(po.Spec))
+	dec.DisallowUnknownFields()
+	var bps api.BackupPolicySpec
+	if err := dec.Decode(&bps); err != nil {
+		t.Fatalf("the backup policy does not fit its type: %v (%s)", err, po.Spec)
+	}
+	if bps.Schedule != "0 2 * * *" || len(bps.Targets) != 1 || bps.Retention.Last != 3 || bps.Selector["all"] != "" {
+		t.Errorf("the backup policy after the conversion: %+v", bps)
 	}
 	if err := s.Close(); err != nil {
 		t.Fatal(err)

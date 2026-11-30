@@ -136,6 +136,7 @@ func TestEveryFlagAndArgumentIsClassified(t *testing.T) {
 // secret pasted from elsewhere), so there is nothing to complete: they say so in one line (ActiveHelp).
 var typedArguments = map[string]string{
 	"backup policy create":        "the name of a new policy",
+	"backup state dump":           "a directory of the host, as the daemon sees it",
 	"backup target create":        "the name of a new target",
 	"cert create":                 "the name of a new certificate",
 	"create":                      "the name of a new jail",

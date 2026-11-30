@@ -374,6 +374,8 @@ var Perms = classifyAll([]Entry{
 	r("POST", "/api/v1/backup/key/escrow", ad),
 	r("POST", "/api/v1/backup/key/import", ad),
 	r("POST", "/api/v1/backups/run", ad),
+	r("POST", "/api/v1/backup/state/run", ad),
+	r("POST", "/api/v1/backup/state/dump", ad),
 	r("POST", "/api/v1/backups/{id}/verify", op),
 
 	// Hub: remotes.

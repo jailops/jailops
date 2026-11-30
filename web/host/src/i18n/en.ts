@@ -1785,6 +1785,7 @@ export const en = {
     volumesExcluded: 'volumes excluded',
     kindJail: 'jail',
     kindVolume: 'volume',
+    kindState: 'host state',
     keyTab: 'Backup key',
     depth: 'Verify depth',
     lastRunsHint: 'The newest backup of each jail, as recorded by the node.',

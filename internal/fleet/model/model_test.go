@@ -102,6 +102,14 @@ func TestDecodeSpecReadsTheShapesOfEarlierReleases(t *testing.T) {
 	if _, err := DecodeSpec(api.KindJail, map[string]any{"image": "freebsd-15-1@stable", "proxy": []any{map[string]any{"name": "p", "listen": ":80", "jail_port": 80}}}); err != nil {
 		t.Errorf("a jail with an alias and a proxy device: %v", err)
 	}
+	// a backup policy of a fleet file with include_state: the host's state has a schedule of its own now
+	spec, notes, err = DecodeSpecNotes(api.KindBackupPolicy, map[string]any{"selector": map[string]any{"all": ""}, "targets": []any{"vault"}, "schedule": "0 2 * * *", "include_state": true})
+	if err != nil {
+		t.Fatalf("a policy with include_state: %v", err)
+	}
+	if ps := spec.(api.BackupPolicySpec); ps.Schedule != "0 2 * * *" || len(notes) != 1 || !strings.Contains(notes[0], "include_state") {
+		t.Errorf("the policy %+v, notes %q", ps, notes)
+	}
 	// what never was valid stays an error
 	if _, err := DecodeSpec(api.KindNetwork, map[string]any{"ipv6": map[string]any{"ndp_prox": true}}); err == nil {
 		t.Error("a misspelt key was accepted")

@@ -132,6 +132,8 @@ POST /api/v1/backup-targets/{name}/rename
 POST /api/v1/backup/key
 POST /api/v1/backup/key/escrow
 POST /api/v1/backup/key/import
+POST /api/v1/backup/state/dump
+POST /api/v1/backup/state/run
 POST /api/v1/backups/run
 POST /api/v1/backups/{id}/verify
 POST /api/v1/certificates

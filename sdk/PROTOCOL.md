@@ -140,6 +140,8 @@ non-JSON error body (a proxy, a crash) is mapped from the status: 400 invalid, 4
 | `POST /api/v1/host/pending/confirm` | `HostPendingAction` (optional) | sync `HostPending`: the change stays and its timer stops. `id`, when given, must name the pending change (`precondition_failed` otherwise); `not_found` when nothing waits (the message says how the last one ended). Global admin; audited (detail `pending=<id> confirmed`) |
 | `POST /api/v1/host/pending/revert` | `HostPendingAction` (optional) | sync `HostPending`: the snapshot of the pending change goes back now and is loaded. As above. Global admin; audited |
 | `POST /api/v1/backups/run` | `BackupRunRequest` (`policy`) | async, result `[]BackupRun`; global admin (`backup_run`) |
+| `POST /api/v1/backup/state/run` | | async, result `[]BackupRun` (policy `host-state`): the state bundle of the host (database, keys, certificates, configuration objects) encrypted with the host key and uploaded to the node. The backup has `spec.kind` `state`, no project, `spec.jail` `host-state`, the host's UUID as `spec.jail_uuid`; a global identity lists it, a project identity never sees it, and no restore accepts it (`invalid`). Global admin (`backup_state`) |
+| `POST /api/v1/backup/state/dump` | `BackupStateDumpRequest` (`dir`, optional) | async, result `BackupStateDumped` (`dir`, `manifest`): the bundle written to a directory of the host, `backup.state_dump_dir` when `dir` is empty. the operation fails with `invalid` for a directory that is relative, inside `data_dir`, `state_dir` or `mount_base`, a link, a file, not owned by the daemon's user, accessible by everyone or writable by its group, and for no directory at all. The files hold secrets in clear. Global admin; audited (detail `dir=`) (`backup_state`) |
 | `POST /api/v1/backups/<id>/verify` | `BackupVerifyRequest` (`depth` deep, extract, full) | async, result `BackupRun` (`backup_verify`) |
 | `GET /api/v1/operations`, `/<id>`, `DELETE /<id>` | | `[]Operation`, `Operation`; DELETE cancels |
 | `GET /api/v1/operations/<id>/wait?timeout=<s>` | | sync `Operation`, returned when final or after the timeout (the client re-polls) |
@@ -351,6 +353,7 @@ lists the name, and otherwise reports `unsupported`.
 | `backup_key` | `GET`/`POST /api/v1/backup/key`, `POST /api/v1/backup/key/escrow`, `POST /api/v1/backup/key/import` | see Routes; advertised when the daemon has a `backup:` configuration |
 | `backup_run` | `POST /api/v1/backups/run` | async, result `[]BackupRun` |
 | `backup_verify` | `POST /api/v1/backups/<n>/verify` | async, result `BackupRun` |
+| `backup_state` | `POST /api/v1/backup/state/run`, `POST /api/v1/backup/state/dump` | the host's own state, backed up to the node and dumped to a directory; see Routes; advertised when the daemon has a `backup:` configuration |
 | `jail_expose` | `POST /jails/{name}/expose` and `/unexpose` (`ExposeRequest`, `UnexposeRequest`, `ExposeResult`): let the Internet reach ports of a jail; `spec.expose` replaces `spec.proxy` | see Routes |
 | `config_keys`, `jail_config`, `profiles`, `jail_devices` | config registry, config operation, profiles, devices (`nic` names, MTU and rate limits, `devfs`) | see Routes |
 | `jail_exec` | `POST /api/v1/jails/<n>/exec` | see Exec |

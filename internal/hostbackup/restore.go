@@ -129,6 +129,10 @@ func (s *Service) preflight(ctx context.Context, req api.RestoreRequest) (api.Re
 	if err != nil {
 		return api.RestorePreflight{}, nil, err
 	}
+	if b.Spec.Kind == KindState {
+		return api.RestorePreflight{}, nil, api.Errorf(api.CodeInvalid, "backup %s is the state of a host, not a jail or a volume", req.Backup).
+			WithHint("put its files back by hand, with the daemon stopped: docs/operations.md, \"Restoring the host's state\"")
+	}
 	rp := &restorePlan{b: b, target: b.Spec.Jail, project: b.Metadata.Project, storage: b.Spec.Bundle.Spec.Storage}
 	if req.As != "" {
 		rp.target = req.As
@@ -799,10 +803,14 @@ func (s *Service) Reindex(ctx context.Context, target string) (int, error) {
 	return len(seen), nil
 }
 
-// kindOfMeta is the Kind of a backup object: "volume" for a volume backup, empty for a jail.
+// kindOfMeta is the Kind of a backup object: "volume" for a volume backup, "state" for the state bundle of a host,
+// empty for a jail.
 func kindOfMeta(meta map[string]string) string {
-	if meta[metaKind] == "volume" {
+	switch meta[metaKind] {
+	case "volume":
 		return "volume"
+	case KindState:
+		return KindState
 	}
 	return ""
 }

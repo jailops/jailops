@@ -152,3 +152,8 @@ devd:
 #   concurrency: 2
 #   scratch_dir: ""               # where restore tests restore
 #   scratch_dataset: ""
+#   state_schedule: "0 3 * * *"   # backs up the host's own state (database, keys, certificates, objects) to the node; "off", "" or a bare key stops it; UTC
+#   state_dump_dir: ""            # where `jailops backup state dump` writes that state for your own tool (borgmatic) to copy:
+#                                 # absolute, outside /var/db/jailops, owned by the daemon user, not group-writable or world accessible; holds the host's keys in clear
+#                                 # (install -d -o jailops -g jailops -m 0700 /var/backups/jailops)
+#   state_dump_schedule: ""       # cron expression of a scheduled dump to state_dump_dir; empty: only the command dumps

@@ -657,3 +657,53 @@ func TestMigrationCopiesTheDatabaseBeforeItRuns(t *testing.T) {
 		t.Error("a new database was copied")
 	}
 }
+
+func TestBackupCopyHasNoSessionsAndKeepsTheRest(t *testing.T) {
+	s, _ := newStore(t, Options{})
+	mkUser(t, s, "u1", "alice")
+	if _, err := s.Sessions.Create(ctx, h("sid"), "u1", "csrf", "::1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Audit.Append(ctx, AuditEntry{Actor: "alice", Method: "POST", Route: "/x", Result: "ok"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Meta.Set(ctx, "host_uuid", "the-host"); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "bk")
+	dst := filepath.Join(dir, "copy.db")
+	if err := s.BackupCopy(ctx, dst); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := s.Sessions.Count(ctx); n != 1 {
+		t.Fatalf("the live database lost its sessions (%d)", n)
+	}
+	ents, _ := os.ReadDir(dir)
+	if len(ents) != 1 {
+		t.Fatalf("the copy is one file, found %d entries", len(ents))
+	}
+	if st, _ := os.Stat(dst); st.Mode().Perm() != 0o600 {
+		t.Fatalf("mode %v", st.Mode())
+	}
+	v, probs, err := OpenReadOnlyCheck(ctx, dst)
+	if err != nil || v != SchemaVersion() || len(probs) != 0 {
+		t.Fatalf("%d %v %v", v, probs, err)
+	}
+	c, err := Open(dst, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if n, _ := c.Sessions.Count(ctx); n != 0 {
+		t.Fatalf("the copy holds %d sessions", n)
+	}
+	if u, err := c.Users.GetByName(ctx, "alice"); err != nil || u.ID != "u1" {
+		t.Fatalf("user: %v", err)
+	}
+	if v, err := c.Meta.Get(ctx, "host_uuid"); err != nil || v != "the-host" {
+		t.Fatalf("host uuid: %q %v", v, err)
+	}
+	if err := s.BackupCopy(ctx, dst); !api.IsCode(err, api.CodeAlreadyExists) {
+		t.Fatalf("overwrite allowed: %v", err)
+	}
+}

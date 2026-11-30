@@ -269,18 +269,26 @@ func (s *Store) IntegrityCheck(ctx context.Context) ([]string, error) {
 // VacuumInto writes a consistent compacted copy of the database to path,
 // which must not exist. The copy has mode 0600.
 func (s *Store) VacuumInto(ctx context.Context, path string) error {
-	if _, err := os.Stat(path); err == nil {
-		return api.Errorf(api.CodeAlreadyExists, "backup target %s already exists", path)
-	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 		return err
 	}
+	// The file is created here, exclusively: SQLite accepts an empty file as the target. A second writer of the same
+	// path is refused, never overwritten, and only the file this call made is removed when the copy fails.
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return api.Errorf(api.CodeAlreadyExists, "backup target %s already exists", path)
+		}
+		return err
+	}
+	f.Close()
 	// Run on a connection of its own that only reads the database: in WAL mode a reader sees a consistent snapshot
 	// while the writer goes on, so the copy of a large database does not hold up every write of the daemon (on the
 	// writer it took about 7 ms per MiB of database). The readers of the pool are query_only, which SQLite does not
 	// allow VACUUM INTO on, and the writer is the connection that must stay free.
 	c, err := sql.Open("sqlite", dsn(s.path, ""))
 	if err != nil {
+		os.Remove(path)
 		return err
 	}
 	defer c.Close()
@@ -290,6 +298,29 @@ func (s *Store) VacuumInto(ctx context.Context, path string) error {
 		return err
 	}
 	return os.Chmod(path, 0o600)
+}
+
+// BackupCopy writes a consistent copy of the database to path, which must not exist, for a backup of the host's own
+// state: VacuumInto without the sessions. A session is a login of a person at this host and is worth nothing on
+// another; the copy has mode 0600 and no write-ahead log beside it.
+func (s *Store) BackupCopy(ctx context.Context, path string) error {
+	if err := s.VacuumInto(ctx, path); err != nil {
+		return err
+	}
+	// secure_delete: the pages of the deleted sessions are overwritten, not left in the free list of the copy
+	esc := strings.NewReplacer("%", "%25", "?", "%3f", "#", "%23").Replace(filepath.ToSlash(path))
+	c, err := sql.Open("sqlite", "file:"+esc+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(DELETE)&_pragma=secure_delete(ON)")
+	if err != nil {
+		os.Remove(path)
+		return err
+	}
+	defer c.Close()
+	c.SetMaxOpenConns(1)
+	if _, err := c.ExecContext(ctx, "DELETE FROM sessions"); err != nil {
+		os.Remove(path)
+		return err
+	}
+	return nil
 }
 
 // OpenReadOnlyCheck opens a database file (for example a VacuumInto copy),

@@ -23,6 +23,8 @@ import (
 //   - 1.0: a jail's update.strategy and update.window are gone (`strategy: manual` is `mode: manual`), boot.stop_timeout is
 //     boot.stop_timeout_seconds, and the by and at of an expose entry are gone (the audit log names who and when);
 //   - 1.0: the keys of a profile's config are the paths of the spec (ConfigKeyRenamed);
+//   - 0.9.7: a backup policy's include_state is gone: the host's state is backed up on its own schedule
+//     (backup.state_schedule of jailopsd.yaml), not by a policy, so the flag is dropped;
 //   - 0.9.3: a jail's layout is gone (every jail is one root of its own): `layout` is dropped. That a jail has the
 //     old root layout, its datasets say (ConditionUnsupportedLayout). The generation of a rollout is dropped too.
 //
@@ -74,6 +76,11 @@ func UpgradeFields(kind Kind, spec map[string]any) []string {
 			notes = append(notes, "ipv6.mode none is read as no ipv6 block")
 		default:
 			notes = append(notes, fmt.Sprintf("ipv6.mode %v is dropped (a routed network is the default)", mode))
+		}
+	case KindBackupPolicy:
+		if _, has := spec["include_state"]; has {
+			delete(spec, "include_state")
+			notes = append(notes, "include_state is dropped (the host's state is backed up by backup.state_schedule, not by a policy)")
 		}
 	case KindWireGuard:
 		if v, has := spec["down"]; has {

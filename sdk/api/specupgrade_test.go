@@ -39,6 +39,10 @@ func TestUpgradeSpecRewritesTheShapesOfEarlierReleases(t *testing.T) {
 		{"jail proxy device with the same port and an expose already", KindJail,
 			`{"expose":[{"proto":"tcp","ports":["22"]}],"proxy":[{"name":"dns","listen":":53","jail_port":53,"proto":"udp"}]}`,
 			`{"expose":[{"proto":"tcp","ports":["22"]},{"proto":"udp","ports":["53"],"families":["4"],"comment":"migrated from proxy dns"}]}`, 1},
+		{"policy include_state", KindBackupPolicy, `{"selector":{"all":""},"targets":["vault"],"schedule":"0 3 * * *","include_state":true}`,
+			`{"selector":{"all":""},"targets":["vault"],"schedule":"0 3 * * *"}`, 1},
+		{"policy include_state false", KindBackupPolicy, `{"targets":["vault"],"schedule":"0 3 * * *","include_state":false}`, `{"targets":["vault"],"schedule":"0 3 * * *"}`, 1},
+		{"a current policy", KindBackupPolicy, `{"targets":["vault"],"schedule":"0 3 * * *","exclude_volumes":true}`, `{"targets":["vault"],"schedule":"0 3 * * *","exclude_volumes":true}`, 0},
 		{"a current network", KindNetwork, `{"ipv6":{"ndp_proxy":true,"subnet":"2001:db8::/64"}}`, `{"ipv6":{"ndp_proxy":true,"subnet":"2001:db8::/64"}}`, 0},
 		{"a current jail", KindJail, `{"image":"freebsd-15-1#g2","expose":[{"proto":"tcp","ports":["80"]}]}`, `{"image":"freebsd-15-1#g2","expose":[{"proto":"tcp","ports":["80"]}]}`, 0},
 	}

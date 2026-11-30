@@ -90,7 +90,7 @@ A policy selects jails **by label**, so label the jails first:
 
 A jail's backup holds its spec and its whole root, read from an atomic snapshot. A run skips a jail with an unsupported root
 layout of JailOps 0.9.2 and names it, and its older backups are refused at restore ([upgrade.md](upgrade.md#jails-with-an-unsupported-root-layout)).
-An empty selector matches no jail. `--include-state` also backs up the host's state dataset.
+An empty selector matches no jail.
 
 **Volumes.** A policy also backs up the volumes of the jails it selects, and the volumes whose own labels match the selector.
 A volume is a backup of its own, taken from its own snapshot, so a volume that three jails attach is copied **once** per run,
@@ -101,6 +101,52 @@ is reported (`locked`) and backed up by the next run after `jailops volume unloc
 the backup key, like everything else. The node applies retention,
 garbage collection (with a grace period, minimum 12 hours) and quarantine of corrupt chunks on its own schedule
 (`jailops-backupd gc`, `verify`, `retention`, `quarantine list`, `quarantine add`, `escrow list`, `escrow delete`).
+
+### The host's own state
+
+The jails' data is in the backups above. What the jails stand on is the host's own state: the database (users, tokens, TOTP
+secrets, the audit log, the host's UUID), `seal.key`, `secrets.key` (the age identity that opens every `sealed:age:` value), the
+TLS material (`tls/`: the generated or uploaded certificate, the ACME account), the configuration objects (projects, networks,
+storage, policies, backup targets, pinned certificates) and the small records beside them. The daemon assembles all of it as
+one consistent **state bundle**: the database as a `VACUUM INTO` copy without its sessions, the files as they lie, a reference copy
+of `jailopsd.yaml`, the host firewall and identity specifications the helper applied (when it answers), and `manifest.json`: the
+format, the release, the database schema, the host's UUID and every file with its size and sha256.
+
+The bundle has two consumers. Both are for a global administrator.
+
+    jailops backup state run                      # encrypt with the host key and upload to backup.node, now
+    jailops backup state dump                     # write it to backup.state_dump_dir, for a tool of your own
+    jailops backup state dump /var/backups/jailops
+
+- **To the node.** `backup.state_schedule` (default `0 3 * * *`, UTC; `off`, an empty value or a bare key stops it; see
+  [configuration.md](configuration.md)) runs it daily with the jitter of the policies, and `backup state run` runs it now. It is a backup unit of its own, no policy's and no
+  project's: `backup list` shows it with the kind `state` and the name `host-state` to a global identity, whichever project it
+  works in, and `backup verify` reads it back. The same engine, key, escrow, retention and node as the jails; `backup restore`
+  refuses it, because it is not a jail.
+- **To a directory.** `backup state dump [DIR]` makes the daemon write the bundle on the host, to `DIR` or to
+  `backup.state_dump_dir`, and `backup.state_dump_schedule` does it on a cron expression. The command is an operation: it
+  waits for the dump, and `--no-wait` does not. The directory is absolute, outside `data_dir`, `state_dir` and `mount_base`,
+  a real directory (never a link) owned by the daemon's user that nobody else can enter or write (mode 0700, or 0750 to let
+  a group read); a missing one is made with mode 0700. Every write and removal goes through that directory, so a link planted
+  inside it cannot take the dump anywhere else. The files are replaced one by one by a rename (a `*.dumping` file exists for a
+  moment), `manifest.json` last: one rolling copy and no history, which is the tool's to keep. Only files that an earlier
+  manifest of ours listed are ever removed. Point borgmatic, restic or rsync at the directory, and run
+  `jailops backup state dump` as its `before_backup` hook rather than on a second schedule: a copy taken while a dump runs can
+  mix two states, `manifest.json` has the hashes to tell, and the next copy is whole. Dumps and the backup to the node run one
+  at a time. A failed scheduled dump is an error in the log and a warning in `jailops doctor` (`backup.recent`, policy
+  `state-dump`). Create the directory for the daemon's user: `install -d -o jailops -g jailops -m 0700 /var/backups/jailops`.
+
+**What is not in it.** `backup.key` (it encrypts the bundle: keep it as section 4 says), its passphrase file, the client certificate
+of the backup node, the objects of volumes backed by a dataset (each comes back with its volume backup, and a stored object would make that restore refuse the name; the objects of volumes of a host directory are in), the operation journal, the helper's own files (`priv.conf`, the snapshots of host files and the pending change
+of host management), the rendered pf anchors and anything else that belongs to this machine alone. The WireGuard keys of the
+tunnels are in the helper's directory and not in the bundle: re-key a tunnel on a new host (`jailops wireguard rotate-keys`).
+Certificate files named by `listen.https.cert` and `key` are yours, and the manifest says so in its notes.
+
+**The bundle holds secrets in clear.** The files are mode 0600 in directories of mode 0700, owned by the daemon's user, as
+`data_dir` itself is. Whoever reads the dump directory holds the keys of the host: let only your backup tool read it, and
+encrypt what it copies. The copy that goes to the node is encrypted with the host key before it leaves.
+
+How to put a bundle back on a new host by hand is in [operations.md](operations.md#restoring-the-hosts-state-by-hand).
 
 ## 6. Verify
 

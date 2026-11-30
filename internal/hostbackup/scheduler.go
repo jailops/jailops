@@ -67,22 +67,16 @@ func (s *Service) nextFire(expr string, base time.Time, jail, policy string) (ti
 	return spec.NextWithJitter(base, s.cfg.Location, jail+"/"+policy, w)
 }
 
-// stateJail returns the host state record when a policy asks for it.
-func (s *Service) stateJail(ctx context.Context) (JailRecord, bool) {
+// stateJail is the record of the state bundle of the host, which is a backup unit of its own: it belongs to no
+// project and to no policy. It reports false when the daemon has no source for it.
+func (s *Service) stateJail() (JailRecord, bool) {
 	if s.deps.State == nil {
 		return JailRecord{}, false
 	}
-	j, err := s.deps.State.StateRecord(ctx)
-	if err != nil {
-		s.cfg.Log.Error("backup: reading the state dataset record failed", "err", err)
-		return JailRecord{}, false
-	}
-	j.IsState = true
-	return j, true
+	return JailRecord{Name: StateJailName, UUID: s.cfg.HostUUID, IsState: true}, true
 }
 
-// members returns the jails a policy applies to, plus the state record when
-// include_state is set, plus the volumes (see volumeMembers).
+// members returns the jails a policy applies to, plus the volumes (see volumeMembers).
 func (s *Service) members(ctx context.Context, p api.BackupPolicy, jails []JailRecord, noVolumes bool) []JailRecord {
 	var out []JailRecord
 	var chosen []JailRecord
@@ -90,11 +84,6 @@ func (s *Service) members(ctx context.Context, p api.BackupPolicy, jails []JailR
 		if selects(p, j) {
 			out = append(out, j)
 			chosen = append(chosen, j)
-		}
-	}
-	if p.Spec.IncludeState {
-		if st, ok := s.stateJail(ctx); ok {
-			out = append(out, st)
 		}
 	}
 	if !p.Spec.ExcludeVolumes && !noVolumes {
@@ -149,52 +138,58 @@ func lastStart(runs []Run, kind, policy, jailUUID string) time.Time {
 // dueJobs evaluates every policy and returns the jobs that are due at now,
 // oldest due time first. It creates and refreshes the schedule state.
 func (s *Service) dueJobs(ctx context.Context, now time.Time) ([]job, error) {
-	if s.deps.Policies == nil || s.deps.Jails == nil {
-		return nil, nil
+	var policies []api.BackupPolicy
+	var jails []JailRecord
+	var runs []Run
+	var err error
+	if s.deps.Policies != nil && s.deps.Jails != nil {
+		if policies, err = s.deps.Policies.BackupPolicies(ctx); err != nil {
+			return nil, err
+		}
+		if jails, err = s.deps.Jails.Jails(ctx); err != nil {
+			return nil, err
+		}
 	}
-	policies, err := s.deps.Policies.BackupPolicies(ctx)
-	if err != nil {
-		return nil, err
-	}
-	jails, err := s.deps.Jails.Jails(ctx)
-	if err != nil {
-		return nil, err
-	}
-	runs, err := s.deps.Catalog.Runs(ctx)
-	if err != nil {
+	if runs, err = s.deps.Catalog.Runs(ctx); err != nil {
 		return nil, err
 	}
 	var due []job
 	seen := map[string]bool{}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// consider keeps the schedule state of one (kind, policy, jail) and adds the job when it is due
+	consider := func(p api.BackupPolicy, j JailRecord, kind, expr string) {
+		key := jobKey(kind, p.Metadata.Name, j.UUID)
+		seen[key] = true
+		st := s.sched[key]
+		if st == nil || st.spec != expr {
+			base := lastStart(runs, kind, p.Metadata.Name, j.UUID)
+			if base.IsZero() || (st != nil && st.spec != expr) {
+				base = now
+			}
+			next, ok := s.nextFire(expr, base, j.UUID, p.Metadata.Name)
+			if !ok {
+				return
+			}
+			inflight := st != nil && st.inflight
+			st = &jobState{spec: expr, next: next, inflight: inflight}
+			s.sched[key] = st
+		}
+		if !st.inflight && !now.Before(st.next) {
+			due = append(due, job{key: key, kind: kind, policy: p, jail: j, due: st.next})
+		}
+	}
 	for _, p := range policies {
 		for _, j := range s.members(ctx, p, jails, false) {
 			for _, k := range []struct{ kind, expr string }{{RunBackup, p.Spec.Schedule}, {RunDrill, p.Spec.VerifySchedule}} {
-				if k.expr == "" {
-					continue
-				}
-				key := jobKey(k.kind, p.Metadata.Name, j.UUID)
-				seen[key] = true
-				st := s.sched[key]
-				if st == nil || st.spec != k.expr {
-					base := lastStart(runs, k.kind, p.Metadata.Name, j.UUID)
-					if base.IsZero() || (st != nil && st.spec != k.expr) {
-						base = now
-					}
-					next, ok := s.nextFire(k.expr, base, j.UUID, p.Metadata.Name)
-					if !ok {
-						continue
-					}
-					inflight := st != nil && st.inflight
-					st = &jobState{spec: k.expr, next: next, inflight: inflight}
-					s.sched[key] = st
-				}
-				if !st.inflight && !now.Before(st.next) {
-					due = append(due, job{key: key, kind: k.kind, policy: p, jail: j, due: st.next})
+				if k.expr != "" {
+					consider(p, j, k.kind, k.expr)
 				}
 			}
 		}
+	}
+	if st, ok := s.stateJail(); ok && s.cfg.StateSchedule != "" {
+		consider(api.BackupPolicy{Metadata: api.ObjectMeta{Name: StatePolicy}}, st, RunBackup, s.cfg.StateSchedule)
 	}
 	for key, st := range s.sched {
 		if !seen[key] && !st.inflight {
@@ -391,8 +386,7 @@ func (s *Service) policyByName(ctx context.Context, project, name string) (api.B
 	return api.BackupPolicy{}, api.Errorf(api.CodeNotFound, "backup policy %q does not exist in project %q", name, project)
 }
 
-// RunNow runs the policy of the project immediately for every jail it selects (and the state
-// dataset when include_state is set), outside the schedule, with at most
+// RunNow runs the policy of the project immediately for every jail it selects, outside the schedule, with at most
 // Config.Concurrency jobs at once and one per jail. It returns one Run per
 // jail and target; a failed job is a Run with OK false, not an error.
 func (s *Service) RunNow(ctx context.Context, project, policy string) ([]Run, error) {

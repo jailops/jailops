@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"jailops.net/jailops/internal/repo/keys"
+	"jailops.net/jailops/internal/schedule"
 	"jailops.net/jailops/sdk/api"
 )
 
@@ -66,6 +67,10 @@ type Config struct {
 	// of a jail's backups.
 	HostUUID string
 	Node     NodeConfig
+
+	// StateSchedule is the five-field cron expression of the backup of the host's own state (StateSource); empty
+	// turns it off. It runs with the jitter of the policies.
+	StateSchedule string
 
 	// Notify, when set, is told the end of every scheduled run of a policy (err nil: it worked), so that a failure is
 	// more than a line of the log.
@@ -200,6 +205,11 @@ func (c Config) passphrase() (string, error) {
 func (c Config) Validate() error {
 	if c.HostUUID == "" {
 		return api.Errorf(api.CodeInvalid, "hostbackup: Config.HostUUID is required")
+	}
+	if c.StateSchedule != "" {
+		if _, err := schedule.Parse(c.StateSchedule); err != nil {
+			return api.Errorf(api.CodeInvalid, "hostbackup: the state schedule: %v", err)
+		}
 	}
 	if c.Node.Address != "" && c.Node.TLS == nil && c.Node.Fingerprint == "" {
 		return api.Errorf(api.CodeInvalid, "hostbackup: the node needs a pinned certificate fingerprint")

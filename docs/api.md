@@ -76,6 +76,15 @@ new volume (the operation's result is the `Volume`; `as` names it, a volume is n
 and is never stored or logged); with a jail backup it first restores the volumes the project lacks from their newest backup, or
 restores the jail with no volume attachments with `no_volumes`.
 
+**The state of the host** (extension `backup_state`): the database, the seal key, the age identity of the sealed secrets, the TLS
+material, the configuration objects, a reference copy of `jailopsd.yaml` and the host specifications the helper applied are a backup
+unit of their own, no policy's. `POST /api/v1/backup/state/run` answers an operation whose result is `[]BackupRun` (policy `host-state`);
+the backup has `spec.kind` `state`, no project, `spec.jail` `host-state` and the host's UUID as `spec.jail_uuid`, and no restore accepts
+it. A global identity sees it in `GET /api/v1/backups` whichever project it works in. `POST /api/v1/backup/state/dump`
+(`BackupStateDumpRequest`: `dir`, empty for `backup.state_dump_dir`) writes the same bundle to a directory of the host: an operation whose result is
+`BackupStateDumped` (`dir`, `manifest`: `StateManifest` with `format`, `release`, `schema`, `host_uuid`, `hostname`, `time`, `files`
+with `path`, `size` and `sha256`, and `notes`). Both are admin and global. SDK: `c.Backups().RunState`, `DumpState`.
+
 **Networks and storage** (`GET /api/v1/networks`, `GET /api/v1/storage`) list what the selected project is granted. A global
 administrator asks for every one with `?all_projects=true` (SDK: `sdk.AllProjects()`; anyone else gets `forbidden`), and `status.granted_to` of
 each object names the projects that hold it, as far as the caller may see them.
@@ -206,7 +215,7 @@ version, until they move to the first list.
 | Promise | Extensions |
 |---|---|
 | 1.x | `operations`, `etag`, `events`, `jails`, `jail_snapshots`, `jail_rollback_scopes`, `jail_copy`, `jail_config`, `config_keys`, `jail_devices`, `jail_exec`, `jail_console`, `jail_shell`, `jail_shell_setup`, `jail_usage`, `jail_logs`, `jail_expose`, `jail_reach`, `jail_apply`, `profiles`, `rename`, `images_pkgbase`, `image_generations`, `image_upgrade`, `networks_vnet`, `network_ipam_range`, `interface_descriptions`, `storage`, `volumes`, `projects`, `project_quotas`, `firewall_anchors`, `firewall_test`, `firewall_applied`, `updates`, `trust_tokens`, `sessions`, `audit_log`, `doctor`, `resources`, `logs_unified` |
-| Not yet | `backup_policies`, `backup_key`, `backup_run`, `backup_verify`, `restore_preflight` (backups: the preflight is a restore request with dry_run), `fleet_projects` (several hosts), `sealed_secrets`, `host_identity`, `host_firewall`, `host_pending`, `host_certificate`, `setup`, `boot_plan`, `wireguard`, `log_forward` (the host itself, appliance mode), `jail_export` (export and import of jails), `jail_files` (copying files), `jail_files_list` (the directory listing for completion), `volume_from_dir` (a volume from a host directory), `top` (live usage), `jail_audit` (the audit of a jail), `jail_base` (the base packages of a jail), `recipe_validate` (checking a rendered recipe without a jail) |
+| Not yet | `backup_policies`, `backup_key`, `backup_run`, `backup_verify`, `backup_state` (the host's own state: backed up to the node and dumped to a directory), `restore_preflight` (backups: the preflight is a restore request with dry_run), `fleet_projects` (several hosts), `sealed_secrets`, `host_identity`, `host_firewall`, `host_pending`, `host_certificate`, `setup`, `boot_plan`, `wireguard`, `log_forward` (the host itself, appliance mode), `jail_export` (export and import of jails), `jail_files` (copying files), `jail_files_list` (the directory listing for completion), `volume_from_dir` (a volume from a host directory), `top` (live usage), `jail_audit` (the audit of a jail), `jail_base` (the base packages of a jail), `recipe_validate` (checking a rendered recipe without a jail) |
 
 ## Naming
 

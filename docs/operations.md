@@ -81,10 +81,11 @@ The host key is `backup.key` (default under `/var/db/jailops`); the recovery key
 `jailops backup key create`; the escrow is the key wrapped to your age recipients and stored on the node
 (`jailops backup key escrow`). `jailops backup key status` tells which of them this host has.
 
-- **The key file is gone, the recovery key or an escrow identity is kept:** the backups are not lost, but **loading a
-  recovery key or an escrowed key into a host is not built**: the library has it, no API route or command calls it
-  ([backup-restore.md](backup-restore.md#7-restore)). Until it is, the only working path is a copy of `backup.key` (and
-  its `backup.passphrase_file`, if the key is wrapped) kept with your own tools. Keep one.
+- **The key file is gone, the recovery key or an escrow identity is kept:** the backups are not lost.
+  `jailops backup key import` loads the recovery key, a copy of `backup.key` or the escrow into the host, checks it against
+  the key domain the node recorded and rebuilds the catalog ([backup-restore.md](backup-restore.md#restore-on-a-new-host)).
+  Keep a copy of `backup.key` (and its `backup.passphrase_file`, if the key is wrapped) with your own tools as well: the
+  host's state bundle is encrypted with it.
 - **The key file, the recovery key and every escrow identity are gone:** the backups cannot be read by anyone, JailOps
   included. Start again: a new key needs a new repository, because `jailops backup key create` refuses to replace a key
   and a node binds itself to one key domain.
@@ -97,17 +98,65 @@ The host key is `backup.key` (default under `/var/db/jailops`); the recovery key
 UNVERIFIED end to end: no restore onto a second machine has been run by the test suite. What the code does:
 
 1. Install the packages and run `jailops-setup` ([install.md](install.md)), which also starts both services.
-2. Put back what is not in a JailOps backup, from your own copies: `backup.key` (and its passphrase file),
-   `secrets.key` (sealed secrets), the backup client certificate or a new one enrolled with `jailops-backupd hosts enroll`.
+2. Put back what is not in a JailOps backup: `backup.key` (and its passphrase file) or `jailops backup key import` with the
+   recovery key, and the backup client certificate or a new one enrolled with `jailops-backupd hosts enroll`.
 3. Point `backup:` of `jailopsd.yaml` at the same node and restart `jailopsd`. With an empty catalog and the key present,
    the daemon rebuilds its catalog from the repository at start.
-4. Create the projects, networks and storages again (`jailops-sync` from your repository, if you keep one); a restore is
-   admitted like a new jail and needs them granted.
+4. Put the host's state back from a bundle ([below](#restoring-the-hosts-state-by-hand)): its database (users, tokens, the
+   host's UUID), `seal.key`, `secrets.key` (the sealed secrets of the jails), the TLS material and the configuration objects.
+   Without a bundle, create the projects, networks and storages again (`jailops-sync` from your repository, if you keep
+   one), seal the secrets again to the new host's age recipient (`jailops-sync secrets`, [design.md](design.md) 18.8), and expect new users and a new
+   fingerprint; a restore is admitted like a new jail and needs them granted.
 5. Restore each jail; the preflight lists what is missing:
 
        jailops backup list --project shop
        jailops backup restore --project shop BACKUP --as web --dry-run
        jailops backup restore --project shop BACKUP --as web -y
+
+### Restoring the host's state by hand
+
+The state bundle ([backup-restore.md](backup-restore.md#the-hosts-own-state)) is a directory of plain files that
+`jailops backup state dump` wrote and your own tool copied. A command that fetches the bundle from the node and puts it back is
+not built: the copy on the node is encrypted and only the dump directory can be restored by hand today, so keep one with a tool
+of yours. The bundle holds the host's keys in clear: handle the copy as you handle `backup.key`.
+
+1. Install the packages on the new machine, with the same pool name as the old one, and run `jailops-setup`. Stop both
+   services: `service jailopsd stop; service jailops_priv stop`.
+2. Put the bundle in a directory of the new host, for example `/root/state-bundle`, and check it. `manifest.json` lists every
+   file with its sha256 (`sha256 -r FILE`); the `release` and `schema` say what wrote the database. The new host must run
+   the same release or a newer one: a database newer than the binary is refused (`version_skew`) and the older binary
+   cannot use it.
+3. Move what the new host made on its own aside (the paths are the defaults of `data_dir` and `state_dir`):
+
+       cd /var/db/jailops
+       mkdir replaced && mv jailops.db jailops.db-wal jailops.db-shm seal.key secrets.key tls replaced/ 2>/dev/null
+       mkdir replaced/state && mv state/objects state/updates state/image-upgrades state/shell \
+           state/migrated-forwards.json state/host-dir-lost.json replaced/state/ 2>/dev/null
+
+4. Copy the files in and give them to the daemon's user, with the modes the daemon keeps:
+
+       B=/root/state-bundle
+       cp -p $B/jailops.db $B/seal.key $B/secrets.key /var/db/jailops/
+       cp -Rp $B/tls /var/db/jailops/tls
+       cp -Rp $B/state/. /var/db/jailops/state/
+       chown -R jailops:jailops /var/db/jailops/jailops.db /var/db/jailops/seal.key /var/db/jailops/secrets.key \
+           /var/db/jailops/tls /var/db/jailops/state
+       chmod 600 /var/db/jailops/jailops.db /var/db/jailops/seal.key /var/db/jailops/secrets.key
+
+   The bundle has no objects of volumes backed by a dataset: those volumes come back with their volume backups (a stored
+   object would make that restore refuse the name), and the jail restore of step 7 brings them back before the jail. The
+   objects of host-directory volumes are in.
+5. `jailopsd.yaml` in the bundle is a reference: the new machine may have another pool, interfaces and listeners, so compare it
+   with `/usr/local/etc/jailops/jailopsd.yaml` and change what differs by hand. `host/firewall.json` and `host/identity.json`,
+   when present, are the host firewall and identity specifications the old host had applied: apply them with the usual
+   confirmation ([appliance.md](appliance.md)) if the new machine should have them.
+6. Start `service jailops_priv start; service jailopsd start`. The migrations of a newer release run as for any upgrade. The
+   host now has the old UUID, the old users (with their TOTP), tokens, audit log, objects, the sealed-secrets identity and the
+   old TLS fingerprint, so hubs, fleet entries and pinned clients see the same host. **The old host must not run again:** two
+   hosts with one identity are not supported.
+7. A Network whose uplink interface does not exist on the new hardware, a Storage whose dataset is missing and a log forwarding
+   whose files are missing are reported by `jailops doctor`. The WireGuard keys are not in the bundle: re-key the tunnels
+   (`jailops wireguard rotate-keys NAME`). Then restore the jails and their volumes as in the steps above.
 
 ## A firewall change that locks you out
 
@@ -147,7 +196,7 @@ against a bad change, not against losing the pool or the host. Write down, per s
 - **RTO**, how long until it serves again: measure it with a drill, not an estimate. `jailops backup verify --project P
   BACKUP --depth full` restores the backup as a hidden jail, boots it without network and checks it from the inside;
   time it (`time jailops backup verify ...`) and compare with the target. A real restore onto a second machine
-  (`jailops backup restore --as NAME`) measures the whole path, including what is not in the backup (step 2 above).
+  (`jailops backup restore --as NAME`) measures the whole path, including what is not in a jail's backup (steps 2 and 4 above).
   Policies run the drill on a schedule with `--verify-schedule` and `--verify-mode full`.
 
 A target the drill does not meet is a finding: shorten the schedule, keep the key copies where the restoring host gets

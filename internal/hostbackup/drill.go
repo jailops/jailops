@@ -355,6 +355,10 @@ func (s *Service) runDrill(ctx context.Context, backupID string, depth backup.De
 			s.deps.Observer.RunFinished(context.WithoutCancel(ctx), run)
 		}
 	}()
+	if b.Spec.Kind == KindState && depth == backup.DepthFull {
+		depth = backup.DepthExtract // the state of a host is no jail: there is nothing to start
+		run.Depth = string(depth)
+	}
 	key := s.currentKey()
 	if key == nil || key.DomainID() != b.Spec.KeyDomain {
 		return run, api.Errorf(api.CodeForbidden, "this host does not hold the key of backup %s (key domain %s)", b.Spec.Snapshot, b.Spec.KeyDomain)

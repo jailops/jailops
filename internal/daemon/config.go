@@ -19,6 +19,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 	"jailops.net/jailops/internal/priv"
+	"jailops.net/jailops/internal/schedule"
 	"jailops.net/jailops/sdk/api"
 )
 
@@ -178,6 +179,31 @@ type BackupConf struct {
 	// ScratchDir and ScratchDataset are where restore tests restore.
 	ScratchDir     string `yaml:"scratch_dir"`
 	ScratchDataset string `yaml:"scratch_dataset"`
+	// StateSchedule is the cron expression of the backup of the host's own state to the node (the database, the keys,
+	// the certificates, the configuration objects). Unset it is daily at 03:00 UTC; `off`, an empty string or a bare
+	// `state_schedule:` turns it off.
+	StateSchedule yaml.Node `yaml:"state_schedule"`
+	// StateDumpDir is where `jailops backup state dump` writes the same state for an external tool to copy. It must
+	// be absolute, outside data_dir and state_dir, and not accessible by everyone.
+	StateDumpDir string `yaml:"state_dump_dir"`
+	// StateDumpSchedule is the cron expression of the dump to StateDumpDir; unset or empty is no scheduled dump.
+	StateDumpSchedule string `yaml:"state_dump_schedule"`
+}
+
+// DefaultStateSchedule is backup.state_schedule when the key is not set.
+const DefaultStateSchedule = "0 3 * * *"
+
+// StateScheduleOrDefault is the cron expression of the state backup, empty when it is off: DefaultStateSchedule when the
+// key is not in the file, empty for `off`, "" and a null value, the expression otherwise.
+func (b *BackupConf) StateScheduleOrDefault() string {
+	n := b.StateSchedule
+	switch {
+	case n.Kind == 0:
+		return DefaultStateSchedule
+	case n.Tag == "!!null" || n.Value == "" || n.Value == "off":
+		return ""
+	}
+	return n.Value
 }
 
 // BackupNode names the node and pins its certificate.
@@ -522,6 +548,22 @@ func (c Config) finish() (Config, error) {
 		}
 		if b.Concurrency < 0 || b.Concurrency > 32 {
 			return c, fmt.Errorf("config: backup.concurrency must be between 0 and 32")
+		}
+		for name, expr := range map[string]string{"state_schedule": b.StateScheduleOrDefault(), "state_dump_schedule": b.StateDumpSchedule} {
+			if expr == "" {
+				continue
+			}
+			if _, err := schedule.Parse(expr); err != nil {
+				return c, fmt.Errorf("config: backup.%s: %v", name, err)
+			}
+		}
+		if b.StateDumpDir != "" {
+			if err := checkDumpDir(b.StateDumpDir, c.DataDir, c.StateDir, c.MountBase); err != nil {
+				return c, fmt.Errorf("config: backup.state_dump_dir: %v", err)
+			}
+		}
+		if b.StateDumpSchedule != "" && b.StateDumpDir == "" {
+			return c, fmt.Errorf("config: backup.state_dump_schedule needs backup.state_dump_dir")
 		}
 	}
 	var seenMod []string

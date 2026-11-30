@@ -32,7 +32,9 @@ const deleting = ref<Backup | null>(null)
 
 // a volume is a backup of its own, so a jail and a volume of the same name are two groups
 const isVolume = (b: Backup) => b.spec.kind === 'volume'
-const groupKey = (b: Backup) => (isVolume(b) ? 'volume:' : 'jail:') + b.spec.jail
+// the state of the host is neither: it is backed up on its own, and no restore takes it
+const isState = (b: Backup) => b.spec.kind === 'state'
+const groupKey = (b: Backup) => (isVolume(b) ? 'volume:' : isState(b) ? 'state:' : 'jail:') + b.spec.jail
 const byJail = computed(() => {
   const m = new Map<string, Backup[]>()
   for (const b of l.data.value?.backups ?? []) {
@@ -62,8 +64,8 @@ const sel = (m: Record<string, string> | undefined) => Object.entries(m ?? {}).m
     <LoadState :loading="l.loading.value" :error="l.error.value" :has-data="!!l.data.value" @retry="l.reload">
       <div v-if="tab === 'snapshots'" class="stack">
         <p v-if="!byJail.length" class="empty panel">{{ s.backups.noBackups }}</p>
-        <section v-for="[key, list] in byJail" :key="key" class="panel" :data-jail="list[0].spec.jail" :data-kind="isVolume(list[0]) ? 'volume' : 'jail'">
-          <header><h2 class="mono">{{ list[0].spec.jail }}</h2><span v-if="isVolume(list[0])" class="pill info" data-test="volume-backup">{{ s.backups.kindVolume }}</span><span class="faint">{{ s.backups.count(list.length) }}</span></header>
+        <section v-for="[key, list] in byJail" :key="key" class="panel" :data-jail="list[0].spec.jail" :data-kind="isVolume(list[0]) ? 'volume' : isState(list[0]) ? 'state' : 'jail'">
+          <header><h2 class="mono">{{ list[0].spec.jail }}</h2><span v-if="isVolume(list[0])" class="pill info" data-test="volume-backup">{{ s.backups.kindVolume }}</span><span v-if="isState(list[0])" class="pill info" data-test="state-backup">{{ s.backups.kindState }}</span><span class="faint">{{ s.backups.count(list.length) }}</span></header>
           <div class="table-wrap">
             <table class="rtable">
               <thead><tr><th>{{ s.backups.snapshot }}</th><th class="num">{{ s.backups.size }}</th><th class="num">{{ s.backups.newBytes }}</th><th>{{ s.backups.state }}</th><th><span class="sr-only">{{ s.app.actions }}</span></th></tr></thead>
@@ -82,7 +84,7 @@ const sel = (m: Record<string, string> | undefined) => Object.entries(m ?? {}).m
                   </td>
                   <td class="actions">
                     <div class="row-actions">
-                    <button v-if="can('restore')" class="btn btn-sm" type="button" :disabled="b.status.failed" @click="restoring = b">{{ s.backups.restore }}</button>
+                    <button v-if="can('restore') && !isState(b)" class="btn btn-sm" type="button" :disabled="b.status.failed" @click="restoring = b">{{ s.backups.restore }}</button>
                     <select v-if="hasExt('backup_verify')" v-model="depth" class="depth" :aria-label="s.backups.depth"><option value="deep">{{ s.backups.depths.deep }}</option><option value="extract">{{ s.backups.depths.extract }}</option><option value="full">{{ s.backups.depths.full }}</option></select><button v-if="hasExt('backup_verify')" class="btn btn-sm" type="button" @click="verify(b)">{{ s.backups.verify }}</button>
                     <button v-if="!b.status.pending_deletion" class="btn btn-sm btn-danger" type="button" :disabled="b.status.protected" @click="deleting = b">{{ s.backups.requestDelete }}</button>
                     </div>
@@ -100,7 +102,7 @@ const sel = (m: Record<string, string> | undefined) => Object.entries(m ?? {}).m
         <div v-else class="table-wrap"><table class="rtable">
           <thead><tr><th>{{ s.backups.name }}</th><th>{{ s.backups.kind }}</th><th>{{ s.backups.policy }}</th><th>{{ s.backups.lastBackup }}</th><th>{{ s.backups.state }}</th></tr></thead>
           <tbody><tr v-for="r in runs" :key="r.key">
-            <td class="mono" :data-label="s.backups.name">{{ r.jail }}</td><td :data-label="s.backups.kind">{{ r.volume ? s.backups.kindVolume : s.backups.kindJail }}</td><td class="mono" :data-label="s.backups.policy">{{ r.last.spec.policy || '-' }}</td><td :data-label="s.backups.lastBackup"><TimeStamp :ts="r.last.metadata.created_at" /> <span class="faint">{{ bytes(r.last.status.new_bytes) }}</span></td>
+            <td class="mono" :data-label="s.backups.name">{{ r.jail }}</td><td :data-label="s.backups.kind">{{ r.volume ? s.backups.kindVolume : r.last.spec.kind === 'state' ? s.backups.kindState : s.backups.kindJail }}</td><td class="mono" :data-label="s.backups.policy">{{ r.last.spec.policy || '-' }}</td><td :data-label="s.backups.lastBackup"><TimeStamp :ts="r.last.metadata.created_at" /> <span class="faint">{{ bytes(r.last.status.new_bytes) }}</span></td>
             <td :data-label="s.backups.state"><span class="pill" :class="r.last.status.failed ? 'danger' : r.last.status.verified ? 'ok' : 'warn'">{{ r.last.status.failed ? s.backups.failed : r.last.status.verified ? s.backups.verified : s.backups.unverified }}</span></td>
           </tr></tbody></table></div>
       </div>

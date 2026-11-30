@@ -37,6 +37,8 @@ type kind[T any] struct {
 	// crossProject kinds are host-wide but carry a project in their metadata
 	// (backups); ?project= narrows their lists.
 	crossProject bool
+	// everyProject names the objects a ?project= filter does not hide (the state of the host belongs to no project)
+	everyProject func(o *T) bool
 	// visible hides objects from a caller (not_found); nil shows all.
 	visible func(rc *reqInfo, obj *T) bool
 	// listed narrows a list (not a get): the networks and storage of the selected project, unless ?all=true.
@@ -172,7 +174,7 @@ func (k *kind[T]) list(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if k.crossProject {
-			if q := r.URL.Query().Get("project"); q != "" && projectOr(m.Project) != q {
+			if q := r.URL.Query().Get("project"); q != "" && projectOr(m.Project) != q && (k.everyProject == nil || !k.everyProject(o)) {
 				continue
 			}
 		}

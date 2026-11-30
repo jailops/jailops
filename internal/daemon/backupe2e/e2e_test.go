@@ -70,6 +70,12 @@ func setup(t *testing.T) (*dtest.Env, *dirMounter, *nodetest.Env, string) {
 
 func setupAt(t *testing.T) (*dtest.Env, *dirMounter, *nodetest.Env, string) {
 	t.Helper()
+	return setupWith(t, nil)
+}
+
+// setupWith is setupAt with a change of the backup section of the configuration.
+func setupWith(t *testing.T, edit func(*daemon.Config)) (*dtest.Env, *dirMounter, *nodetest.Env, string) {
+	t.Helper()
 	env := nodetest.NewEnv(t, nodetest.Options{})
 	h := env.Host(t, "host-1")
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -92,6 +98,9 @@ func setupAt(t *testing.T) (*dtest.Env, *dirMounter, *nodetest.Env, string) {
 				Node:               daemon.BackupNode{Address: srv.Listener.Addr().String(), Fingerprint: strings.Repeat("0", 64), CertFile: "/x/cert.pem", KeyFile: "/x/key.pem"},
 				RecoveryRecipients: []string{id.Recipient().String()},
 				Concurrency:        2,
+			}
+			if edit != nil {
+				edit(c)
 			}
 		}})
 	e.Seed()

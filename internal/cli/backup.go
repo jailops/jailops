@@ -101,7 +101,7 @@ jailops backup target create usb --kind directory --path /mnt/backup`,
 			var selector, targets []string
 			var schedule, vsched, vmode string
 			var last, hourly, daily, weekly, monthly, yearly, fullEvery int
-			var includeState, excludeVolumes bool
+			var excludeVolumes bool
 			var comment string
 			f := cmd.Flags()
 			f.StringVar(&comment, "comment", "", "what the policy is for")
@@ -114,7 +114,6 @@ jailops backup target create usb --kind directory --path /mnt/backup`,
 			f.IntVar(&weekly, "keep-weekly", 0, "keep N weekly backups")
 			f.IntVar(&monthly, "keep-monthly", 0, "keep N monthly backups")
 			f.IntVar(&yearly, "keep-yearly", 0, "keep N yearly backups")
-			f.BoolVar(&includeState, "include-state", false, "also back up the host's state dataset")
 			f.BoolVar(&excludeVolumes, "no-volumes", false, "leave the volumes out (by default the volumes of the selected jails are backed up too, once each)")
 			f.IntVar(&fullEvery, "full-every", 0, "force a full read every N days")
 			f.StringVar(&vsched, "verify-schedule", "", "cron expression for restore tests")
@@ -138,12 +137,12 @@ jailops backup target create usb --kind directory --path /mnt/backup`,
 				return api.BackupPolicy{Metadata: api.ObjectMeta{Name: name}, Spec: api.BackupPolicySpec{
 					Comment:  comment,
 					Selector: sel, Targets: targets, Schedule: schedule,
-					Retention:    api.RetentionPolicy{Last: last, Hourly: hourly, Daily: daily, Weekly: weekly, Monthly: monthly, Yearly: yearly},
-					IncludeState: includeState, ExcludeVolumes: excludeVolumes, FullEvery: fullEvery, VerifySchedule: vsched, VerifyMode: vmode,
+					Retention:      api.RetentionPolicy{Last: last, Hourly: hourly, Daily: daily, Weekly: weekly, Monthly: monthly, Yearly: yearly},
+					ExcludeVolumes: excludeVolumes, FullEvery: fullEvery, VerifySchedule: vsched, VerifyMode: vmode,
 				}}, nil
 			}
 		})
-	bc.AddCommand(a.backupKeyCmd(), tc, pc, a.backupList(), a.backupShow(), a.backupRun(), a.backupRestore(), a.backupVerify(), a.backupDelete())
+	bc.AddCommand(a.backupKeyCmd(), a.backupStateCmd(), tc, pc, a.backupList(), a.backupShow(), a.backupRun(), a.backupRestore(), a.backupVerify(), a.backupDelete())
 	return bc
 }
 
@@ -158,10 +157,11 @@ func (a *app) completeBackups() func(*cobra.Command, []string, string) ([]string
 	})
 }
 
-// backupKind is "volume" for a volume backup and "jail" for a jail backup.
+// backupKind is "volume" for a volume backup, "state" for the state of the host and "jail" for a jail backup.
 func backupKind(b api.Backup) string {
-	if b.Spec.Kind == "volume" {
-		return "volume"
+	switch b.Spec.Kind {
+	case "volume", "state":
+		return b.Spec.Kind
 	}
 	return "jail"
 }
@@ -344,6 +344,105 @@ is 1 when a run failed. Needs the admin role and a server with a backup backend
 	}
 	cmd.Flags().BoolVar(&noVolumes, "no-volumes", false, "leave the volumes out of this run")
 	return cmd
+}
+
+// backupStateCmd is `backup state`: the host's own state, which is no jail and no volume.
+func (a *app) backupStateCmd() *cobra.Command {
+	sc := group("state", "Back up the host's own state: database, keys, certificates, configuration objects",
+		`The state of the host is what its jails stand on: the database (users, tokens, audit log, the host's identity),
+the seal key, the age identity of the sealed secrets, the TLS material, the configuration objects (projects, networks,
+storage, policies), a reference copy of jailopsd.yaml and the host firewall and identity specifications the helper
+applied. The daemon assembles it as one consistent copy. 'backup state run' encrypts it with the backup key and uploads
+it to the backup node, as the daily schedule (backup.state_schedule) does. 'backup state dump' writes the same copy to a
+directory of the host, for a tool of your own (a borgmatic job, rsync) to copy.
+
+The copy holds the keys of the host in clear, as the data directory does: the directory is mode 0700 and the files are
+0600, owned by the daemon's user. It never holds the backup key, the operation journal or the helper's own files. A
+global administrator only. Putting a bundle back by hand is in docs/operations.md.`,
+		"jailops backup state run\njailops backup state dump\njailops backup state dump /var/backups/jailops")
+	run := &cobra.Command{
+		Use:   "run",
+		Short: "Back up the host's state to the backup node now",
+		Long: `Back up the state of the host to the backup node now, outside its schedule, and wait for it to finish. The backup
+is listed by 'backup list' with the kind state; it is no jail and 'backup restore' refuses it. The exit status is 1 when the
+run failed. Needs the admin role, global, and a server with a backup backend (extension backup_state).`,
+		Example: "jailops backup state run\njailops backup state run --no-wait",
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if ok, err := a.dry("back up the state of the host", nil); ok || err != nil {
+				return err
+			}
+			c, err := a.connect(cmd.Context())
+			if err != nil {
+				return err
+			}
+			h, err := handle(c.Backups().RunState(cmd.Context()))
+			if err != nil {
+				return err
+			}
+			if !a.waiting() {
+				return a.finishOp(cmd.Context(), h, "state", "host", "started", nil)
+			}
+			v, _, err := a.await(cmd.Context(), h)
+			if err != nil {
+				return err
+			}
+			runs, _ := v.([]api.BackupRun)
+			return a.emitRuns(runs)
+		},
+	}
+	dump := &cobra.Command{
+		Use:   "dump [DIR]",
+		Short: "Write the host's state to a directory of the host",
+		Long: `Write the state of the host to DIR on the host, as the daemon (the directory is the daemon's, not this machine's). DIR
+defaults to backup.state_dump_dir of jailopsd.yaml. It must be absolute, outside the data directory and the jails' mount base, a
+directory of the daemon's user that nobody else can enter or write (not a link); a missing one is made with mode 0700. The
+files are replaced one by one by a rename (a *.dumping file exists for a moment), manifest.json last:
+one rolling copy, never a history. manifest.json lists every file with its size and sha256, the release, the database
+schema and the host's UUID, so that a copy taken while a dump runs can be checked.
+
+The files hold the keys of the host in clear: let only your own backup tool read the directory. Needs the admin role,
+global, and a server with a backup backend (extension backup_state). backup.state_dump_schedule writes it on a schedule.`,
+		Example: "jailops backup state dump\njailops backup state dump /var/backups/jailops\njailops backup state dump --no-wait",
+		Args:    cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			dir := ""
+			if len(args) == 1 {
+				dir = args[0]
+			}
+			if ok, err := a.dry("dump the state of the host", map[string]string{"dir": dir}); ok || err != nil {
+				return err
+			}
+			c, err := a.connect(cmd.Context())
+			if err != nil {
+				return err
+			}
+			h, err := handle(c.Backups().DumpState(cmd.Context(), dir))
+			if err != nil {
+				return err
+			}
+			if !a.waiting() {
+				return a.finishOp(cmd.Context(), h, "state", "host", "started", nil)
+			}
+			v, _, err := a.await(cmd.Context(), h)
+			if err != nil {
+				return err
+			}
+			out, _ := v.(api.BackupStateDumped)
+			for _, n := range out.Manifest.Notes {
+				fprintln(a.env.Stderr, "note: "+n)
+			}
+			return a.emit(out, nil, func() ([]string, [][]string) {
+				rows := [][]string{}
+				for _, f := range out.Manifest.Files {
+					rows = append(rows, []string{f.Path, humanBytes(f.Size), f.SHA256[:min(len(f.SHA256), 12)]})
+				}
+				return []string{"FILE", "SIZE", "SHA256"}, rows
+			}, func() []string { return []string{out.Dir} })
+		},
+	}
+	sc.AddCommand(run, dump)
+	return sc
 }
 
 func (a *app) backupVerify() *cobra.Command {

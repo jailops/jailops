@@ -72,12 +72,13 @@ migrated and that has no copy is refused by the older binary (`version_skew`), b
 | Shape | Where | Converted by | Test |
 |---|---|---|---|
 | Database | `data/jailops.db` | forward-only migrations (`internal/store/migrations`), a copy first, newer refused | `internal/store`, `internal/upgradecheck` |
-| Objects of the store | `state/objects/<Kind>/<uuid>.json` | `apiVersion` migrations, and at load: IPv6 `mode` is `ndp_proxy`, a tunnel's `down` is `disabled`, image aliases are dropped, redirect rules of policies and proxy keys of profiles become exposures of the jails (kept in `migrated-forwards.json` until the service has written them) | `internal/state`, `internal/upgradecheck` |
+| Objects of the store | `state/objects/<Kind>/<uuid>.json` | `apiVersion` migrations, and at load: IPv6 `mode` is `ndp_proxy`, a tunnel's `down` is `disabled`, a backup policy's `include_state` is dropped (the host's state has its own schedule), image aliases are dropped, redirect rules of policies and proxy keys of profiles become exposures of the jails (kept in `migrated-forwards.json` until the service has written them) | `internal/state`, `internal/upgradecheck` |
 | Records of jails | `spec.json` and `bundle.json` in the jail's dataset | at read: proxy devices are expose entries, an image alias is dropped | `internal/lifecycle`, `internal/upgradecheck` |
 | Daemon configuration | `jailopsd.yaml` | unknown keys are refused; every key of every release from 0.8.0 on is known | `internal/upgradecheck` |
 | Helper configuration | `priv.conf`, flags of `jailops-priv` | retired keys are read as their replacement (`retiredKeys`) | `cmd/jailops-priv` |
 | Backup node configuration | `backupd.yaml` | unknown keys are refused; the file each release ships is read | `internal/upgradecheck` |
 | Fleet repository, YAML given to the CLI | files of an administrator | read as the current shapes (`api.UpgradeSpec`), reported by `jailops-sync validate` | `sdk/api`, `internal/fleet`, `internal/cli` |
+| State bundle of the host | `jailops backup state dump`, the `host-state` backup | `manifest.json` carries the format, the release and the database schema; the database inside is migrated forward at the first start like any other, one newer than the binary is refused (`version_skew`) | `internal/daemon` |
 
 Not covered by a fixture: the generations of an image and the user properties of datasets (they need ZFS: the nightly run
 on a real machine and the end-to-end script exercise them through the fleet they make), the chunk repositories of backup

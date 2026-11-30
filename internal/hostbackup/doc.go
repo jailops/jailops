@@ -32,9 +32,12 @@
 //     and the root are captured. A volume is no part of a jail's capture: it is
 //     a record of its own (IsVolume, from Deps.Volumes) with one dataset, backed
 //     up as its own unit, so a volume that many jails attach is copied once.
+//   - The state of the host (state.go, capture.go). Config.StateSchedule backs up the state bundle that Deps.State
+//     assembles: a unit of its own that no policy asks for, read by the daemon from a private directory it owns,
+//     encrypted and uploaded like any other backup (kind state, never restorable as a jail).
 //   - Policies and schedule (scheduler.go). Service.Run evaluates api.BackupPolicy
 //     objects (label selector, targets, cron schedule with deterministic jitter,
-//     include_state, full_every, verify_schedule and verify_mode), runs due jobs
+//     full_every, verify_schedule and verify_mode), runs due jobs
 //     with bounded concurrency and one job per jail, retries with exponential
 //     backoff, treats a node in maintenance as a deferral, and records every run
 //     in the Catalog. A policy also backs up the volumes the jails it selects
@@ -79,7 +82,7 @@
 //     firewall objects and the registry; Adopt writes spec.json and bundle.json
 //     and registers the jail. Images is ImagegenImages over the image managers
 //     (one per storage). Catalog is OpenFileCatalog in the state directory (or an
-//     SQLite implementation). Optional: Hooks, State (include_state), Drill (full
+//     SQLite implementation). Optional: Hooks, State (the state bundle of the host, state.go), Drill (full
 //     restore tests), Observer (events, metrics).
 //  3. Call New(cfg, deps) and pass the result as the daemon service's Backups
 //     dependency: *Service satisfies service.Backups (List, Get, Delete,
