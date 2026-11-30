@@ -41,6 +41,19 @@ bad()  {
 	# the first failure writes down what pf holds, once: a run in CI cannot be looked at afterwards
 	if [ "${dumped:-0}" = 0 ]; then
 		dumped=1
+		# the jails of the phase first and whole: the list of every anchor below is cut, and theirs come last in it
+		for pn in ${FOCUS:-}; do
+			fp=${pn%%:*} fn=${pn#*:}
+			echo "---- jail $fp/$fn: its anchor, its link, its status (FirewallApplied and drift), what firewall test makes of it"
+			pfctl -a "jailops/$fp/$fn" -sr 2>&1
+			ifconfig -a | grep -q "jail=$fp/$fn " || echo "the host end of the link of $fp/$fn is missing"
+			$J jail show "$fn" --project "$fp" -o yaml </dev/null 2>&1 | sed -n '/^status:/,$p'
+			$J firewall test --from internet --to "jail:$fn" --port 8080 --project "$fp" </dev/null 2>&1
+			# the loads of its anchor, the requests about it that failed, and what the daemon warned about
+			grep -F "jailops/$fp/$fn\"" /var/log/messages 2>/dev/null | grep -E '"op":"pf.load"|"level":"(WARN|ERROR)"' | tail -n 20
+			grep -E 'jailopsd\[[0-9]+\]: .*(reconcile|busy|level=(WARN|ERROR))' /var/log/messages 2>/dev/null | tail -n 20
+		done
+		[ -z "${FOCUS:-}" ] || { echo "---- operations that have not finished"; $J op list --active </dev/null 2>&1; }
 		echo "---- pf at the first failure"
 		pfctl -si 2>&1 | head -3; kldstat -m pf 2>&1 | tail -2; sysctl net.pf 2>&1 | head -8
 		pfctl -sr 2>&1 | head -40
@@ -190,6 +203,14 @@ settle() {
 	done
 	[ "$cur" = "$PRE" ] && printf 'note: the anchors did not change after the action (%ss)\n' "$t" || printf 'note: anchors converged after %ss\n' "$t"
 	PRE=$cur
+}
+# applied PROJECT JAIL...: wait until pf has the rules the policies of the jails render now (their FirewallApplied
+# condition, for these rules: jailops firewall wait). A changed anchor is not enough when two jails change at once: one of
+# them may have loaded and the other not. A miss is a FAIL with the reconciler's own reason.
+applied() {
+	ap=$1; shift
+	if out=$($J firewall wait "$@" --project "$ap" --timeout 90s </dev/null 2>&1); then PRE=$(snapshot); return 0; fi
+	bad "pf has the rules of $*: $out"
 }
 
 
@@ -1045,6 +1066,7 @@ say "phase 11b: an allow rule with an external source opens the uplink for a jai
 # The host's own ruleset blocks what arrives on the uplink and names no rule (a default-deny host): that is the host's door. The
 # jails' anchors must open what their policies admit without a rule of the host's for the jails. pfrdr is the machine on the uplink
 # again, now with IPv6 and a route to the jails' networks (an IPv4 network without NAT and an IPv6 network the upstream routes).
+FOCUS="pfa:u4 pfa:u6"
 PRE=$(snapshot)
 ifconfig pfupa inet6 2001:db8:f::1/64 || die "IPv6 address on pfupa"
 jexec pfrdr ifconfig pfupb inet6 2001:db8:f::2/64 || die "IPv6 address in pfrdr"
@@ -1068,7 +1090,7 @@ for n in u4:$U4 u6:$U6; do for port in 8080 8081; do jx pfa "${n%%:*}" daemon -f
 # the host blocks inbound traffic on the uplink by default, as a default-deny pf.conf does (the ICMPv6 line stays: neighbour discovery)
 # (the two lines go before the anchor line, after whatever options and normalisation the host's pf.conf has: pf wants the rules in order)
 awk '/^anchor/ && !done { print "block drop in on pfupa all"; print "pass quick inet6 proto ipv6-icmp all keep state (if-bound)"; done = 1 } { print }' /etc/pf.conf | pfctl -f - >/dev/null 2>&1 || die "load the main ruleset with a default block on the uplink"
-settle 10
+applied pfa u4 u6
 ext() { jexec pfrdr nc -z -w2 "$1" "$2"; }
 expect deny "no rule: a jail with default_in allow is closed from the uplink (IPv4 without NAT)" ext "$U4" 8080
 expect deny "no rule: a jail with default_in allow is closed from the uplink (IPv6 routed)" ext "$U6" 8080
@@ -1078,7 +1100,7 @@ rules:
   - {name: tcp-8080, action: allow, direction: in, proto: tcp, from: ['any'], ports: ['8080']}"
 $J config set u4 firewall.policies up-open --project pfa </dev/null >/dev/null || die "attach up-open to u4"
 $J config set u6 firewall.policies up-open --project pfa </dev/null >/dev/null || die "attach up-open to u6"
-settle
+applied pfa u4 u6
 upl_has() { pfctl -a "jailops/pfa/$1" -sr 2>/dev/null | grep -q "$2"; }
 expect allow "the anchor of u4 carries the pass rule on the uplink" upl_has u4 "pass in quick on pfupa inet proto tcp from any to $U4 port = [a-z0-9-]* .*label"
 expect allow "the anchor of u6 carries the pass rule on the uplink" upl_has u6 "pass in quick on pfupa inet6 proto tcp from any to $U6 port = [a-z0-9-]* .*label"
@@ -1096,7 +1118,7 @@ policy pfa up-open "default_in: allow
 default_out: allow
 rules:
   - {name: from-a-only, action: allow, direction: in, proto: tcp, from: ['jail:a'], ports: ['8080']}"
-settle
+applied pfa u4 u6
 # The anchors of the two jails are loaded one after the other, seconds apart on a slow host, so a quiet second is not
 # the end of the load: wait until the kernel no longer holds the pass rule of the earlier policy. A denied probe is
 # never repeated (one answer through a rule that must deny is a leak), so it must not run against the old rules.
@@ -1109,14 +1131,14 @@ policy pfa up-open "default_in: allow
 default_out: allow
 rules:
   - {name: from-uplink-net, action: allow, direction: in, proto: tcp, from: ['198.51.100.0/24', '2001:db8:f::/64'], ports: ['8080']}"
-settle
+applied pfa u4 u6
 expect allow "a rule from the prefix of the uplink opens u4 for a client in it" ext "$U4" 8080
 expect allow "a rule from the prefix of the uplink opens u6 for a client in it" ext "$U6" 8080
 policy pfa up-open "default_in: allow
 default_out: allow
 rules:
   - {name: from-elsewhere, action: allow, direction: in, proto: tcp, from: ['192.0.2.0/24', '2001:db8:ee::/48'], ports: ['8080']}"
-settle
+applied pfa u4 u6
 expect deny "a rule from another prefix does not admit a client outside it (u4)" ext "$U4" 8080
 expect deny "a rule from another prefix does not admit a client outside it (u6)" ext "$U6" 8080
 expect allow "firewall show u4 names the source a rule is limited to" sh -c "$J firewall show u4 --project pfa </dev/null | grep -E '^Internet +4 +tcp +8080 +192\.0\.2\.0/24 +open'"
@@ -1125,14 +1147,14 @@ policy pfa up-open "default_in: allow
 default_out: allow
 rules:
   - {name: no-source, action: allow, direction: in, proto: tcp, ports: ['8080']}"
-settle
+applied pfa u4 u6
 expect deny "a rule without a source is for the link only and does not open the uplink (u4)" ext "$U4" 8080
 expect deny "a rule without a source is for the link only and does not open the uplink (u6)" ext "$U6" 8080
 policy pfa up-open "default_in: allow
 default_out: allow
 rules:
   - {name: from-anywhere, action: allow, direction: in, proto: tcp, from: ['any'], ports: ['8080']}"
-settle
+applied pfa u4 u6
 expect allow "firewall show u4: the Internet reaches tcp 8080 from any source" sh -c "$J firewall show u4 --project pfa </dev/null | grep -E '^Internet +4 +tcp +8080 +any +open +policy up-open rule 1'"
 expect allow "firewall show u6: the Internet reaches tcp 8080 from any source" sh -c "$J firewall show u6 --project pfa </dev/null | grep -E '^Internet +6 +tcp +8080 +any +open +policy up-open rule 1'"
 expect allow "firewall exposed lists u4 and u6 with the rule that opens them" sh -c "$J firewall exposed --project pfa </dev/null | grep -E '^u4 +tcp +8080 +v4 ' && $J firewall exposed --project pfa </dev/null | grep -E '^u6 +tcp +8080 +v6 '"
@@ -1142,12 +1164,12 @@ expect allow "the traffic agrees with the view (u6 8080 from the uplink)" ext "$
 # jailops expose is the one door: the same two jails, no rule in any policy, the Internet reaches what was exposed
 policy pfa up-open "default_in: allow
 default_out: allow"
-settle
+applied pfa u4 u6
 expect deny "no exposure: u6 is closed from the uplink" ext "$U6" 8080
 expect deny "no exposure: u4 is closed from the uplink" ext "$U4" 8080
 $J expose u6 8080 --project pfa </dev/null >/dev/null || die "expose u6 8080"
 $J expose u4 8080 --project pfa </dev/null >/dev/null || die "expose u4 8080"
-settle
+applied pfa u4 u6
 expect allow "expose opens u6 over IPv6 on the port named" ext "$U6" 8080
 expect allow "expose opens u4 on the port named (an IPv4 network without NAT)" ext "$U4" 8080
 expect deny "a port that was not exposed stays closed (u6 8081)" ext "$U6" 8081
@@ -1159,15 +1181,16 @@ expect allow "the same exposure again changes nothing and says so" sh -c "$J exp
 expect allow "unexpose of a port of a range says which range holds it" sh -c "$J expose u6 9000-9010 --family 6 --project pfa </dev/null >/dev/null 2>&1 && $J unexpose u6 9005 --project pfa </dev/null 2>&1 | grep -q 'inside the exposed range 9000-9010'"
 $J unexpose u6 9000-9010 --project pfa </dev/null >/dev/null 2>&1
 $J unexpose u6 8080 --project pfa </dev/null >/dev/null || die "unexpose u6 8080"
-settle
+applied pfa u4 u6
 expect deny "unexpose closes u6 again" ext "$U6" 8080
 expect allow "the exposure of u4 is untouched by the unexpose of u6" ext "$U4" 8080
 $J unexpose u4 --project pfa </dev/null >/dev/null || die "unexpose u4"
-settle
+applied pfa u4 u6
 expect deny "unexpose without ports closes u4 as well" ext "$U4" 8080
 pfctl -f /etc/pf.conf >/dev/null 2>&1
 jail -r pfrdr >/dev/null 2>&1
 ifconfig pfupa destroy >/dev/null 2>&1
+FOCUS=
 
 say "phase 11b: the NDP proxy of a network answers for its whole range, for a jail that starts after it too, and for nothing else"
 # A network with the NDP proxy answers the router's neighbor solicitations for the range of the network whether a jail runs
@@ -1342,7 +1365,7 @@ rules:
   - {name: transfer-ports, action: allow, direction: in, proto: tcp, ports: ['9300-9999']}"
 $J config set d firewall.policies xfer --project pfa </dev/null >/dev/null || die "attach xfer to d"
 $J config set a firewall.policies web,xfer --project pfa </dev/null >/dev/null || die "attach xfer to a"
-settle
+applied pfa d a
 # A loaded host is slower than an idle one, so what an unlimited transfer must show is not a fast time but that nothing shapes
 # it: it ends under 4 s, below the 4 s from which a limited one is accepted (it takes six), the unlimited transfer is measured
 # against the limited one of the same run further down, and no anchor of the project holds a pipe while these run.
