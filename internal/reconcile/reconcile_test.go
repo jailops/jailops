@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -304,6 +305,50 @@ func TestOrphanEpairCleanup(t *testing.T) {
 	ifs, _ = w.Net.List(ctx)
 	if _, ok := find(ifs, keep); !ok {
 		t.Error("the epair of a running jail was destroyed")
+	}
+}
+
+// staleJails lists the running jails as they were before a start: the pass looked at them a moment before the jail came
+// up, and the start has ended (its lock is free) by the time the pass looks at the epairs.
+type staleJails struct {
+	jailos.Jails
+	hide string
+}
+
+func (s staleJails) List(ctx context.Context) ([]jailos.Jail, error) {
+	js, err := s.Jails.List(ctx)
+	return slices.DeleteFunc(js, func(j jailos.Jail) bool { return j.Name == s.hide }), err
+}
+
+// The epair of a jail that started while a pass ran is not taken for the leftover of a stopped jail: destroying it left
+// the jail without its link, and its anchor could no longer be loaded (it names the link), until the jail restarted.
+func TestTheEpairOfAJailThatStartedDuringThePassStays(t *testing.T) {
+	w := newWorld(t, reconcile.Config{})
+	w.R = reconcile.New(reconcile.Config{}, reconcile.Env{Source: w, Sink: w, Actions: w, Net: w.Net, PF: w.PF, Jails: staleJails{Jails: w.Jails, hide: "web"},
+		Run: privateRunner(), Sysctl: sysctl, Clock: w.clock})
+	w.des = reconcile.Desired{Networks: []reconcile.NetworkDesired{lan()}, Jails: []reconcile.JailDesired{jailDesired("web")}}
+	w.R.Pass(bg)
+	h, _ := epairOf(jailID, 0)
+	if _, _, err := w.Net.EpairCreate(bg, h[:len(h)-1]); err != nil {
+		t.Fatal(err)
+	}
+	_ = w.Net.SetDescription(bg, h, "jailops jail=p/web net=lan (host side)")
+	if err := w.Jails.Create(bg, "/etc/jailops/jails/web/jail.conf", "web"); err != nil {
+		t.Fatal(err)
+	}
+	if rep := w.R.Pass(bg); len(rep.Cleaned) != 0 {
+		t.Fatalf("the epair of a running jail was destroyed: %+v", rep.Cleaned)
+	}
+	ifs, _ := w.Net.List(bg)
+	if _, ok := find(ifs, h); !ok {
+		t.Fatal("the epair of a running jail is gone")
+	}
+	// once the jail is stopped, the epair is a leftover
+	if err := w.Jails.Remove(bg, "/etc/jailops/jails/web/jail.conf", "web"); err != nil {
+		t.Fatal(err)
+	}
+	if rep := w.R.Pass(bg); len(rep.Cleaned) != 1 || rep.Cleaned[0] != h {
+		t.Fatalf("%+v", rep.Cleaned)
 	}
 }
 

@@ -3,10 +3,13 @@ package reconcile_test
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"jailops.net/jailops/internal/reconcile"
 	"jailops.net/jailops/internal/render"
@@ -421,5 +424,85 @@ func TestFirewallAppliedIsUnknownWhenPFCannotBeAsked(t *testing.T) {
 		if got.Reason != c.reason || got.Status != c.status {
 			t.Fatalf("%s: %+v", c.name, got)
 		}
+	}
+}
+
+// lockedLog is a log the test reads while the reconciler writes it.
+type lockedLog struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *lockedLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+func (l *lockedLog) String() string { l.mu.Lock(); defer l.mu.Unlock(); return l.b.String() }
+
+// The rules of a running jail that did not go into pf at one pass go in at the next one, whether an operation held the
+// jail or pf refused the load, and FirewallApplied says why meanwhile. Rules that stay out for a minute are named in the
+// log with the reason, once, and the log says when they are in again.
+func TestRulesThatWereNotLoadedAreLoadedAtTheNextPass(t *testing.T) {
+	w := newWorld(t, reconcile.Config{})
+	fl := &failingLoad{Client: w.PF}
+	log := &lockedLog{}
+	w.R = reconcile.New(reconcile.Config{}, reconcile.Env{Source: w, Sink: w, Actions: w, Net: w.Net, PF: fl, Jails: w.Jails, Run: privateRunner(),
+		Sysctl: sysctl, Clock: w.clock, Log: slog.New(slog.NewTextHandler(log, nil))})
+	j := startWeb(w, rulesAB)
+	if c := firewallCond(w, "web"); c.Status != api.ConditionTrue {
+		t.Fatalf("%+v", c)
+	}
+	applied := func(rules string) {
+		t.Helper()
+		if live, _ := w.PF.Read(bg, j.AnchorName); live != rules {
+			t.Fatalf("pf holds %q, want %q", live, rules)
+		}
+		if c := firewallCond(w, "web"); c.Status != api.ConditionTrue || !strings.HasPrefix(c.Message, "rules "+render.RulesID(rules)+" ") {
+			t.Fatalf("%+v", c)
+		}
+	}
+	notLoaded := func(why string) {
+		t.Helper()
+		if c := firewallCond(w, "web"); c.Status != api.ConditionFalse || c.Reason != "NotLoaded" || !strings.Contains(c.Message, why) {
+			t.Fatalf("%+v", c)
+		}
+	}
+
+	// an operation holds the jail: its rules stay as they are, and the next pass loads the new ones
+	j.Ruleset = rulesA
+	w.des.Jails = []reconcile.JailDesired{j}
+	unlock, err := w.TryLock("an operation", "anchor/web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.R.Pass(bg)
+	notLoaded("busy")
+	unlock()
+	w.R.Pass(bg)
+	applied(rulesA)
+
+	// pf refuses the load for minutes: the condition and, after a minute, the log say so; the first pass after loads
+	j.Ruleset = rulesAB
+	w.des.Jails = []reconcile.JailDesired{j}
+	fl.fail = true
+	w.R.Pass(bg)
+	notLoaded("pfctl: busy")
+	if strings.Contains(log.String(), "not in pf") {
+		t.Fatalf("a load that failed once was logged: %s", log)
+	}
+	for range 3 {
+		w.clock.Advance(time.Minute)
+		w.R.Pass(bg)
+	}
+	notLoaded("pfctl: busy")
+	if n := strings.Count(log.String(), "the firewall rules of a jail are not in pf"); n != 1 || !strings.Contains(log.String(), "pfctl: busy") {
+		t.Fatalf("want one line with the reason, got %d: %s", n, log)
+	}
+	fl.fail = false
+	w.R.Pass(bg)
+	applied(rulesAB)
+	if !strings.Contains(log.String(), "the firewall rules of a jail are in pf again") {
+		t.Fatalf("the recovery is not in the log: %s", log)
 	}
 }

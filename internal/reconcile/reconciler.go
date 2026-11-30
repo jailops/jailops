@@ -136,7 +136,14 @@ type Reconciler struct {
 type fwState struct {
 	reason string
 	since  time.Time
+	// warned is set once the log has said that the jail's rules are not in pf: said once, and once more when they are
+	warned bool
 }
+
+// notLoadedWarn is how long the rules of a running jail may stay out of pf before the log says so with the reason. An
+// operation that holds the jail for a moment, or a load that the next pass repeats, is not worth a line; a jail whose
+// rules stay out for longer is (its condition says it too, but nobody reads the conditions of every jail).
+const notLoadedWarn = time.Minute
 
 // New builds a Reconciler.
 func New(cfg Config, env Env) *Reconciler {
@@ -621,9 +628,17 @@ func (r *Reconciler) firewallApplied(j JailDesired, fwDrift, pending []string, n
 	defer r.mu.Unlock()
 	st := r.fwSince[j.Name]
 	if st.reason != reason || st.since.IsZero() {
-		st = fwState{reason: reason, since: now}
-		r.fwSince[j.Name] = st
+		if st.warned && ok {
+			r.log.Info("reconcile: the firewall rules of a jail are in pf again", "jail", j.Name, "anchor", j.AnchorName, "after", now.Sub(st.since).Round(time.Second))
+		}
+		st = fwState{reason: reason, since: now, warned: st.warned && !ok}
 	}
+	if (reason == "NotLoaded" || reason == "StatesPending") && !st.warned && now.Sub(st.since) >= notLoadedWarn {
+		r.log.Warn("reconcile: the firewall rules of a jail are not in pf", "jail", j.Name, "anchor", j.AnchorName, "reason", reason, "message", msg,
+			"for", now.Sub(st.since).Round(time.Second))
+		st.warned = true
+	}
+	r.fwSince[j.Name] = st
 	c := cond(CondFirewallApplied, ok, reason, msg, st.since)
 	if unverified {
 		c.Status = api.ConditionUnknown
@@ -834,15 +849,25 @@ func (r *Reconciler) orphanPass(ctx context.Context, des Desired, obs *Observed,
 		if !ipam.IsEpairName(name) || !ours(i) || !strings.HasSuffix(name, "a") {
 			continue
 		}
-		j, known := byBase[name[:len(name)-3]]
-		orphan := !known
-		if known {
-			if _, up := obs.Running[j.Name]; !up && !r.env.Actions.IsLocked("jail/"+j.Name) {
-				orphan = true // left over from a stopped jail
+		unlock := func() {}
+		if j, known := byBase[name[:len(name)-3]]; known {
+			if _, up := obs.Running[j.Name]; up {
+				continue
 			}
-		}
-		if !orphan {
-			continue
+			// Left over from a stopped jail, if it is still stopped. What the pass saw is older than this moment: a start
+			// that began after the pass looked at the running jails and has ended since holds no lock any more, and its
+			// jail runs with this epair. Destroying it would leave the jail without its link and its anchor without an
+			// interface (the helper refuses rules on it) until the jail restarts. So the jail's lock is taken, which keeps
+			// a start out, and the kernel is asked again under it.
+			u, err := r.env.Actions.TryLock("reconcile "+j.Name, "jail/"+j.Name)
+			if err != nil {
+				continue // an operation is starting or stopping the jail
+			}
+			if r.runsNow(ctx, j.Name) {
+				u()
+				continue
+			}
+			unlock = u
 		}
 		rep.Orphans = append(rep.Orphans, name)
 		if nw := netOfDesc(i.Description); nw != "" {
@@ -851,13 +876,25 @@ func (r *Reconciler) orphanPass(ctx context.Context, des Desired, obs *Observed,
 			}
 		}
 		step := render.Step{Op: render.OpEpairDestroy, Phase: render.PhaseHost, Iface: name}
-		if err := ex.Exec(ctx, step, ""); err != nil {
+		err := ex.Exec(ctx, step, "")
+		unlock()
+		if err != nil {
 			rep.Failures["interface/"+name] = err.Error()
 			continue
 		}
 		rep.Cleaned = append(rep.Cleaned, name)
 		rep.Applied = append(rep.Applied, step.Describe())
 	}
+}
+
+// runsNow asks the kernel whether a jail runs now, not what the pass saw at its start. An answer that cannot be had counts
+// as running: an epair is destroyed only for a jail that is known to be stopped.
+func (r *Reconciler) runsNow(ctx context.Context, name string) bool {
+	if r.env.Jails == nil {
+		return false
+	}
+	_, up, err := r.env.Jails.Get(ctx, name)
+	return up || err != nil
 }
 
 // netOfDesc names the network the host end of a jail's epair was made for: its description is
