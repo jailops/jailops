@@ -78,6 +78,12 @@ should not use outside a test.
 
 ## 5. Targets, policies and runs
 
+The key comes first. A policy is refused (`invalid`, with the hint to run `jailops backup key create`, or `backup key import` on a host
+that lost its key) while the host has none, and `jailops apply -f` of a `BackupPolicy` is refused the same way: the key is a secret
+and not a declarative object, so create or import it before you apply policy files. A target needs no key (a host that lost its key
+adds the node first and imports the key from the escrow). A policy that already exists on a host without a key still lists and
+deletes, and `jailops doctor` says once (`backup.key`) that the key is missing; the daily state backup does not run until it is there.
+
 A policy selects jails **by label**, so label the jails first:
 
     jailops label web --project shop backup=yes

@@ -54,6 +54,14 @@ func (s *Server) routes() {
 		return nil
 	}
 
+	s.bpolicies.validate = func(*api.BackupPolicy, *api.BackupPolicy) *api.Error {
+		if s.bkStatus == "" {
+			return api.Errorf(api.CodeInvalid, "this host has no backup key; a backup policy needs it to encrypt before anything leaves the host").
+				WithHint("run 'jailops backup key create' first (it prints the recovery key once); on a host that lost its key, 'jailops backup key import'")
+		}
+		return nil
+	}
+
 	m := muxer(func(pattern string, h http.HandlerFunc) {
 		s.patterns = append(s.patterns, pattern)
 		s.mux.HandleFunc(pattern, h)

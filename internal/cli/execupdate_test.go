@@ -314,9 +314,8 @@ func TestBackupRunVerifyRestoreProject(t *testing.T) {
 	tr := h.transcript()
 	tr.ok("create", "web", "--image", "freebsd-15", "--network", "lan", "--storage", "default", "--label", "env=prod")
 	tr.ok("backup", "target", "create", "usb", "--kind", "pool", "--path", "tank/backup")
-	tr.ok("backup", "policy", "create", "nightly", "--selector", "env=prod", "--target", "usb", "--schedule", "0 2 * * *")
-	tr.do("", "backup", "run", "nightly") // no key yet: nothing leaves the host unencrypted
 	tr.ok("backup", "key", "create", "--recipient", "age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq")
+	tr.ok("backup", "policy", "create", "nightly", "--selector", "env=prod", "--target", "usb", "--schedule", "0 2 * * *")
 	tr.ok("backup", "run", "nightly")
 	out := tr.ok("backup", "list", "-o", "name")
 	id := strings.Fields(out)[0]

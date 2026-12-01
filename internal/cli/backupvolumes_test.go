@@ -120,3 +120,17 @@ func TestBackupRestoreNoVolumesDropsEveryAttachment(t *testing.T) {
 		t.Fatalf("--no-volumes left the attachment of a volume the project has:\n%s", j)
 	}
 }
+
+// A policy is refused before the host has a backup key, and the error says what to run first.
+func TestBackupPolicyNeedsTheKeyFirst(t *testing.T) {
+	h := newHarness(t)
+	h.seed()
+	tr := h.transcript()
+	tr.ok("backup", "target", "create", "vault", "--kind", "node", "--url", "https://b.example:8443", "--fingerprint", "abcd")
+	_, errs, code := tr.do("", "backup", "policy", "create", "nightly", "--selector", "env=prod", "--target", "vault", "--schedule", "0 2 * * *")
+	if code == 0 || !strings.Contains(errs, "no backup key") || !strings.Contains(errs, "jailops backup key create") || !strings.Contains(errs, "backup key import") {
+		t.Fatalf("exit %d: %s", code, errs)
+	}
+	tr.ok("backup", "key", "create", "--recipient", "age1xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx")
+	tr.ok("backup", "policy", "create", "nightly", "--selector", "env=prod", "--target", "vault", "--schedule", "0 2 * * *")
+}

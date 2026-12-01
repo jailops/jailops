@@ -17,10 +17,12 @@ func TestBackupKeyRunVerifyAndRestoreProjectAgainstFake(t *testing.T) {
 		t.Fatalf("%+v %v", st, err)
 	}
 	// No key, no backup.
-	if _, err := c.Backups().Policies().Create(ctx, api.BackupPolicy{Metadata: api.ObjectMeta{Name: "p"}, Spec: api.BackupPolicySpec{
-		Selector: map[string]string{"all": ""}, Targets: []string{"t"}, Schedule: "0 3 * * *"}}); err != nil {
-		t.Fatal(err)
+	pol := api.BackupPolicy{Metadata: api.ObjectMeta{Name: "p", Project: "web"}, Spec: api.BackupPolicySpec{
+		Selector: map[string]string{"all": ""}, Targets: []string{"t"}, Schedule: "0 3 * * *"}}
+	if _, err := c.Backups().Policies().Create(ctx, pol); !api.IsCode(err, api.CodeInvalid) {
+		t.Fatalf("a policy without a key: %v", err)
 	}
+	srv.SeedBackupPolicy(pol) // one that was stored before the rule
 	op, err := bk.Run(ctx, "p")
 	if err != nil {
 		t.Fatal(err)

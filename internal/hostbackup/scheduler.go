@@ -155,6 +155,7 @@ func (s *Service) dueJobs(ctx context.Context, now time.Time) ([]job, error) {
 	}
 	var due []job
 	seen := map[string]bool{}
+	haveKey := s.currentKey() != nil
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	// consider keeps the schedule state of one (kind, policy, jail) and adds the job when it is due
@@ -188,7 +189,8 @@ func (s *Service) dueJobs(ctx context.Context, now time.Time) ([]job, error) {
 			}
 		}
 	}
-	if st, ok := s.stateJail(); ok && s.cfg.StateSchedule != "" {
+	// Without a key the state backup does not run: it would fail every night. The doctor says so once (backup.key).
+	if st, ok := s.stateJail(); ok && s.cfg.StateSchedule != "" && haveKey {
 		consider(api.BackupPolicy{Metadata: api.ObjectMeta{Name: StatePolicy}}, st, RunBackup, s.cfg.StateSchedule)
 	}
 	for key, st := range s.sched {

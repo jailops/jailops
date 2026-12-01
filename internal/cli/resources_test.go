@@ -259,6 +259,7 @@ func TestBackup(t *testing.T) {
 	tr := h.transcript()
 	tr.ok("backup", "target", "create", "nightly", "--kind", "node", "--url", "https://b.example:8443", "--fingerprint", "abcd")
 	tr.ok("backup", "target", "list")
+	tr.ok("backup", "key", "create", "--recipient", "age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq")
 	tr.ok("backup", "policy", "create", "nightly", "--selector", "env=prod", "--target", "nightly", "--schedule", "0 2 * * *", "--keep-daily", "14", "--keep-weekly", "8")
 	tr.do("", "backup", "policy", "create", "x", "--target", "nightly")
 	tr.ok("backup", "policy", "list")
