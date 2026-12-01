@@ -3,6 +3,7 @@ package server_test
 import (
 	"context"
 	"crypto/tls"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +13,15 @@ import (
 	"jailops.net/jailops/sdk"
 	"jailops.net/jailops/sdk/api"
 )
+
+// wrongPin is a pin that is not fp: its first digit differs. A per-test certificate has a random fingerprint, and one that
+// starts with 00 would make "00"+fp[2:] the right pin once in 256 runs.
+func wrongPin(fp string) string {
+	if fp[0] == '0' {
+		return "1" + fp[1:]
+	}
+	return "0" + fp[1:]
+}
 
 func unixClient(t *testing.T, e *dtest.Env, opts ...sdk.Option) *sdk.Client {
 	t.Helper()
@@ -36,7 +46,7 @@ func TestHTTPSPinnedAndMTLS(t *testing.T) {
 		t.Fatalf("%+v", i)
 	}
 	// A wrong pin never connects.
-	_, err = sdk.Connect(ctx, sdk.Remote(addr, sdk.WithPinnedFingerprint("00"+e.D.Fingerprint()[2:]), sdk.WithRetries(0)))
+	_, err = sdk.Connect(ctx, sdk.Remote(addr, sdk.WithPinnedFingerprint(wrongPin(e.D.Fingerprint())), sdk.WithRetries(0)))
 	if err == nil {
 		t.Fatal("connected with the wrong pin")
 	}
@@ -161,16 +171,12 @@ func TestHubForwarding(t *testing.T) {
 	// r2 is the same address with a pin that differs from the real one in its
 	// first digit, and the remote's host uuid, so the pin is the only thing
 	// that can stop the forward. It is created after r1 has connected.
-	fp := remote.D.Fingerprint()
-	wrong := "0" + fp[1:]
-	if fp[0] == '0' {
-		wrong = "1" + fp[1:]
-	}
 	if _, err := hub.Admin.Remotes().Create(ctx, api.Remote{Metadata: api.ObjectMeta{Name: "r2"},
-		Spec: api.RemoteSpec{Address: remote.D.HTTPSAddr(), Fingerprint: wrong, HostUUID: remote.D.Service().HostUUID()}}); err != nil {
+		Spec: api.RemoteSpec{Address: remote.D.HTTPSAddr(), Fingerprint: wrongPin(remote.D.Fingerprint()), HostUUID: remote.D.Service().HostUUID()}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := hub.Admin.Host("r2").Project(dtest.SeedProject).Jails().Get(ctx, "web"); !api.IsCode(err, api.CodeBusy) {
+	if _, err := hub.Admin.Host("r2").Project(dtest.SeedProject).Jails().Get(ctx, "web"); !api.IsCode(err, api.CodeBusy) || !strings.Contains(err.Error(), "presents fingerprint") {
+		// busy also answers a missing host uuid (the claim cannot be signed): only this text says the pin stopped it
 		t.Fatalf("forwarded to a host whose certificate does not match the pin: %v", err)
 	}
 	r2, err := hub.Admin.Remotes().Get(ctx, "r2")
