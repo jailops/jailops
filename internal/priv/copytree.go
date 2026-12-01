@@ -191,7 +191,8 @@ func (l *Local) CopyTree(ctx context.Context, src, dst string, o CopyOpts) (Copy
 		return res, mapFSErr(err)
 	}
 	defer dr.Close()
-	return l.runCopy(ctx, sr, dr, o, jailTreeDepth(rd.rel) > 0 && !o.HostSource)
+	// a path below a jail tree is resolved with the tree as its root (base set) and rel below it: it is in a jail tree too
+	return l.runCopy(ctx, sr, dr, o, (rd.base != "" || jailTreeDepth(rd.rel) > 0) && !o.HostSource)
 }
 
 // runCopy copies the directory src into the directory dst, both already
