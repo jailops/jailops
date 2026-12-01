@@ -21,6 +21,10 @@ func (r *Reconciler) pipePass(ctx context.Context, des Desired, rep *Report) {
 	if r.env.Run == nil {
 		return
 	}
+	if des.PipesProblem != "" {
+		rep.Failures["dummynet"] = "the dummynet pipes of the bandwidth limits are not known, so none is configured or deleted: " + des.PipesProblem
+		return
+	}
 	existing, err := r.listPipes(ctx)
 	if err != nil {
 		if len(des.Pipes) > 0 {
@@ -66,8 +70,8 @@ func (r *Reconciler) pipePass(ctx context.Context, des Desired, rep *Report) {
 // that still names a pipe that is gone drops the traffic it sends into it, so a pipe goes away only once no anchor
 // names it any more.
 func (r *Reconciler) pipeCleanup(ctx context.Context, des Desired, rep *Report) {
-	if r.env.Run == nil {
-		return
+	if r.env.Run == nil || des.PipesProblem != "" {
+		return // pipes that are not known are not unwanted
 	}
 	existing, err := r.listPipes(ctx)
 	if err != nil {
@@ -86,11 +90,30 @@ func (r *Reconciler) pipeCleanup(ctx context.Context, des Desired, rep *Report) 
 	if len(gone) == 0 {
 		return
 	}
+	// des was read at the start of the pass: a jail created or given a limit since then has made its pipes and loaded an
+	// anchor that sends into them, and neither is in des. The jails are read again before anything is deleted; when they
+	// cannot be, or their pipes are not known, nothing is.
+	des, err = r.env.Source.Desired(ctx)
+	if err != nil || des.PipesProblem != "" {
+		return
+	}
+	for _, p := range des.Pipes {
+		want[p.Number] = true
+	}
 	// A pipe that a loaded anchor still names stays: a reload that failed keeps the old anchor, and the traffic it
 	// sends into a pipe that is gone is dropped.
 	named := r.pipesNamedByAnchors(ctx, des)
+	// A jail started since the read above was given a freed number and made its pipe: the numbers are read again under
+	// the lock that gives them, which is held until the deletes are done, so no number is given while a pipe goes.
+	if pl, ok := r.env.Source.(PipeLocker); ok {
+		inUse, unlock := pl.LockPipes(ctx)
+		defer unlock()
+		for n := range inUse {
+			want[n] = true
+		}
+	}
 	for _, n := range gone {
-		if named[n] {
+		if want[n] || named[n] {
 			continue
 		}
 		if _, err := r.env.Run.Run(ctx, run.Cmd{Name: "dnctl", Args: []string{"pipe", "delete", strconv.Itoa(n)}}); err != nil {

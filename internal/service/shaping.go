@@ -161,6 +161,20 @@ func (s *Service) shapingPlan() (map[render.PipeKey]int, []reconcile.PipeDesired
 	return numbers, want, nil
 }
 
+var _ reconcile.PipeLocker = (*Service)(nil)
+
+// LockPipes implements reconcile.PipeLocker: the pipe numbers that are given to a limit now, under the lock that gives
+// them, held until unlock is called.
+func (s *Service) LockPipes(ctx context.Context) (map[int]bool, func()) {
+	s.pipes.mu.Lock()
+	s.loadPipes(ctx)
+	inUse := make(map[int]bool, len(s.pipes.nums))
+	for _, n := range s.pipes.nums {
+		inUse[n] = true
+	}
+	return inUse, s.pipes.mu.Unlock
+}
+
 // hasShaping says whether any device of any jail has a bandwidth limit: only then does the host need dummynet.
 func (s *Service) hasShaping() bool { return len(s.shapedDevices()) > 0 }
 

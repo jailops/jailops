@@ -757,15 +757,23 @@ func (s *Service) RotateWireGuardKeys(ctx context.Context, name string) (api.Wir
 
 // wireguardDesired is the reconcile loop's view of the tunnels.
 func (s *Service) wireguardDesired() []reconcile.WireGuardDesired {
+	out, _ := s.WireGuardDesired(context.Background())
+	return out
+}
+
+var _ reconcile.WireGuardSource = (*Service)(nil)
+
+// WireGuardDesired implements reconcile.WireGuardSource: the tunnels as they are stored now.
+func (s *Service) WireGuardDesired(context.Context) ([]reconcile.WireGuardDesired, error) {
 	objs, err := s.wgKind.list()
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	out := make([]reconcile.WireGuardDesired, 0, len(objs))
 	for _, o := range objs {
 		out = append(out, s.wgDesired(o))
 	}
-	return out
+	return out, nil
 }
 
 func (s *Service) hasWireGuard() bool {

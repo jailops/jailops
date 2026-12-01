@@ -352,6 +352,106 @@ func TestTheEpairOfAJailThatStartedDuringThePassStays(t *testing.T) {
 	}
 }
 
+// lateSource gives the desired state without the jail "web" at the first read of a pass, as if the jail was created
+// after the pass read it, and with it at every later read.
+type lateSource struct {
+	w     *world
+	reads int
+}
+
+func (l *lateSource) Desired(ctx context.Context) (reconcile.Desired, error) {
+	d, err := l.w.Desired(ctx)
+	l.reads++
+	if l.reads == 1 {
+		d.Jails = slices.DeleteFunc(slices.Clone(d.Jails), func(j reconcile.JailDesired) bool { return j.Name == "web" })
+	}
+	return d, err
+}
+
+// A jail created and started after the pass read the desired state is in none of it, and its epair is not taken for an
+// orphan: the jails are read again before an epair that belongs to none of them is destroyed.
+func TestTheEpairOfAJailCreatedDuringThePassStays(t *testing.T) {
+	w := newWorld(t, reconcile.Config{})
+	src := &lateSource{w: w}
+	w.R = reconcile.New(reconcile.Config{}, reconcile.Env{Source: src, Sink: w, Actions: w, Net: w.Net, PF: w.PF, Jails: staleJails{Jails: w.Jails, hide: "web"},
+		Run: privateRunner(), Sysctl: sysctl, Clock: w.clock})
+	w.des = reconcile.Desired{Networks: []reconcile.NetworkDesired{lan()}, Jails: []reconcile.JailDesired{jailDesired("web")}}
+	h, _ := epairOf(jailID, 0)
+	if _, _, err := w.Net.EpairCreate(bg, h[:len(h)-1]); err != nil {
+		t.Fatal(err)
+	}
+	_ = w.Net.SetDescription(bg, h, "jailops jail=p/web net=lan (host side)")
+	if err := w.Jails.Create(bg, "/etc/jailops/jails/web/jail.conf", "web"); err != nil {
+		t.Fatal(err)
+	}
+	if rep := w.R.Pass(bg); len(rep.Cleaned) != 0 {
+		t.Fatalf("the epair of a jail created during the pass was destroyed: %+v", rep.Cleaned)
+	}
+	if src.reads < 2 {
+		t.Fatalf("the jails were not read again (%d reads)", src.reads)
+	}
+	// an epair of no jail at all is still an orphan
+	orphan, _ := epairOf("33333333-3333-4333-8333-333333333333", 0)
+	if _, _, err := w.Net.EpairCreate(bg, orphan[:len(orphan)-1]); err != nil {
+		t.Fatal(err)
+	}
+	_ = w.Net.SetDescription(bg, orphan, "jailops jail=p/gone net=lan (host side)")
+	if rep := w.R.Pass(bg); len(rep.Cleaned) != 1 || rep.Cleaned[0] != orphan {
+		t.Fatalf("%+v", rep.Cleaned)
+	}
+}
+
+// natLan is lan with translation to the uplink e0.
+func natLan() reconcile.NetworkDesired {
+	n := lan()
+	n.Spec.Uplink = "e0"
+	n.Spec.IPv4.NAT = true
+	steps, err := render.NetworkPlan(render.NetworkInput{ID: netID, Name: "lan", Spec: n.Spec})
+	if err != nil {
+		panic(err)
+	}
+	anchor, err := render.PFNet("lan", n.Spec)
+	if err != nil {
+		panic(err)
+	}
+	n.Steps, n.Anchors = steps, map[string]string{render.NetAnchor("lan"): anchor}
+	return n
+}
+
+// oldNetSource gives lan without translation at the first read of a pass, as before an update turned it on, and the
+// network as it is stored at every later read.
+type oldNetSource struct {
+	w     *world
+	reads int
+}
+
+func (o *oldNetSource) Desired(ctx context.Context) (reconcile.Desired, error) {
+	d, err := o.w.Desired(ctx)
+	o.reads++
+	if o.reads == 1 {
+		d.Networks = []reconcile.NetworkDesired{lan()}
+	}
+	return d, err
+}
+
+// A network changed after the pass read the desired state (its new anchor loaded by the start of a jail) does not get
+// its old anchor back: the loop reads the network again under its lock.
+func TestANetworkChangedDuringThePassKeepsItsNewAnchor(t *testing.T) {
+	w := newWorld(t, reconcile.Config{})
+	n := natLan()
+	w.des = reconcile.Desired{Networks: []reconcile.NetworkDesired{n}}
+	an := render.NetAnchor("lan")
+	if err := w.PF.Load(bg, an, n.Anchors[an]); err != nil {
+		t.Fatal(err)
+	}
+	w.R = reconcile.New(reconcile.Config{}, reconcile.Env{Source: &oldNetSource{w: w}, Sink: w, Actions: w, Net: w.Net, PF: w.PF, Jails: w.Jails,
+		Run: privateRunner(), Sysctl: sysctl, Clock: w.clock})
+	w.R.Pass(bg)
+	if live, _ := w.PF.Read(bg, an); live != n.Anchors[an] {
+		t.Fatalf("the anchor of the network went back to the old one: %q", live)
+	}
+}
+
 func TestDriftAndAnchorHeal(t *testing.T) {
 	w := newWorld(t, reconcile.Config{})
 	j := jailDesired("web")
@@ -955,5 +1055,106 @@ func TestAutostartRetriesAFailedJail(t *testing.T) {
 		if x.Type == reconcile.CondBoot && (x.Reason != "Started" || x.Status != api.ConditionTrue) {
 			t.Fatalf("%+v", x)
 		}
+	}
+}
+
+// fastSource is the world with the reads of one object (JailSource, NetworkSource, WireGuardSource), as the service has
+// them, and counts every read. The first read of the whole state (the pass's own) is changed by first, as it was before
+// an operation changed what is stored; every other read gives what is stored.
+type fastSource struct {
+	w     *world
+	first func(*reconcile.Desired)
+	whole int
+	jails []string // the jails read alone
+	nets  int
+	wgs   int
+}
+
+func (f *fastSource) Desired(ctx context.Context) (reconcile.Desired, error) {
+	d, err := f.w.Desired(ctx)
+	f.whole++
+	if f.whole == 1 && f.first != nil {
+		f.first(&d)
+	}
+	return d, err
+}
+
+func (f *fastSource) JailDesired(ctx context.Context, name string) (reconcile.JailDesired, bool, error) {
+	f.jails = append(f.jails, name)
+	d, err := f.w.Desired(ctx)
+	for _, j := range d.Jails {
+		if j.Name == name {
+			return j, true, err
+		}
+	}
+	return reconcile.JailDesired{}, false, err
+}
+
+func (f *fastSource) NetworksDesired(ctx context.Context) ([]reconcile.NetworkDesired, error) {
+	f.nets++
+	d, err := f.w.Desired(ctx)
+	return d.Networks, err
+}
+
+func (f *fastSource) WireGuardDesired(ctx context.Context) ([]reconcile.WireGuardDesired, error) {
+	f.wgs++
+	d, err := f.w.Desired(ctx)
+	return d.WireGuard, err
+}
+
+// A Source that reads one jail or the networks alone is read so under the lock, and the whole state is read once, at
+// the start of the pass: the rules of a jail and the anchor of a network changed during the pass stay as they are now.
+func TestTheLoopReadsOneObjectAloneWhenTheSourceCan(t *testing.T) {
+	w := newWorld(t, reconcile.Config{})
+	j := startWeb(w, rulesA)
+	n := natLan()
+	w.des.Networks = []reconcile.NetworkDesired{n}
+	an := render.NetAnchor("lan")
+	if err := w.PF.Load(bg, an, n.Anchors[an]); err != nil {
+		t.Fatal(err)
+	}
+	_ = w.Net.SetLink(bg, j.Epairs[0], false) // two steps of the link to apply: up, and the route (no routing table is read)
+	old := j
+	old.Ruleset = rulesAB
+	src := &fastSource{w: w, first: func(d *reconcile.Desired) {
+		d.Jails = []reconcile.JailDesired{old}
+		d.Networks = []reconcile.NetworkDesired{lan()}
+	}}
+	w.R = reconcile.New(reconcile.Config{}, reconcile.Env{Source: src, Sink: w, Actions: w, Net: w.Net, PF: w.PF, Jails: w.Jails, Run: privateRunner(),
+		Sysctl: sysctl, Clock: w.clock})
+	w.R.Pass(bg)
+	if live, _ := w.PF.Read(bg, j.AnchorName); live != rulesA {
+		t.Fatalf("the old rules were loaded over the new ones: %q", live)
+	}
+	if live, _ := w.PF.Read(bg, an); live != n.Anchors[an] {
+		t.Fatalf("the anchor of the network went back to the old one: %q", live)
+	}
+	if i, _ := w.Net.Show(bg, j.Epairs[0]); !i.Up() {
+		t.Fatal("the link was not brought up")
+	}
+	// once under the lock of the link (for both of its steps) and once under the lock of the anchor
+	if src.whole != 1 || !slices.Equal(src.jails, []string{"web", "web"}) || src.nets != 1 {
+		t.Fatalf("whole state read %d times, jails read alone %q, networks read %d times", src.whole, src.jails, src.nets)
+	}
+}
+
+// A network whose problem was fixed after the pass read the desired state is configured, not reported invalid: the
+// problem is judged on the network as read again under its lock.
+func TestANetworkFixedDuringThePassIsNotReportedInvalid(t *testing.T) {
+	w := newWorld(t, reconcile.Config{})
+	w.des = reconcile.Desired{Networks: []reconcile.NetworkDesired{lan()}}
+	src := &fastSource{w: w, first: func(d *reconcile.Desired) {
+		n := lan()
+		n.Problem = "the subnet overlaps another network"
+		d.Networks = []reconcile.NetworkDesired{n}
+	}}
+	w.R = reconcile.New(reconcile.Config{}, reconcile.Env{Source: src, Sink: w, Actions: w, Net: w.Net, PF: w.PF, Jails: w.Jails, Run: privateRunner(),
+		Sysctl: sysctl, Clock: w.clock})
+	rep := w.R.Pass(bg)
+	if _, failed := rep.Failures["network/lan"]; failed {
+		t.Fatalf("a fixed network was reported: %v", rep.Failures)
+	}
+	if st := w.netSt["lan"]; len(st.Conditions) == 0 || st.Conditions[0].Status != api.ConditionTrue {
+		t.Fatalf("%+v", st)
 	}
 }

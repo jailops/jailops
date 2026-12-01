@@ -151,3 +151,63 @@ type failingSource struct{ err error }
 func (f *failingSource) Desired(context.Context) (reconcile.Desired, error) {
 	return reconcile.Desired{}, f.err
 }
+
+// hookRunner runs a function before each command it passes on.
+type hookRunner struct {
+	run.Runner
+	before func(run.Cmd)
+}
+
+func (h hookRunner) Run(ctx context.Context, c run.Cmd) (run.Result, error) {
+	h.before(c)
+	return h.Runner.Run(ctx, c)
+}
+
+// A jail made again under the name of a deleted one, and started after the pass looked at the store and the kernel,
+// loaded its anchor: the anchor is its own, not the stale one, and the pass does not flush it.
+func TestTheAnchorOfAJailStartedDuringThePassIsNotFlushed(t *testing.T) {
+	var listErr error
+	w, names, f := gcWorld(t, &listErr)
+	started := false
+	hr := hookRunner{Runner: f, before: func(c run.Cmd) {
+		// the anchors are listed after the pass read the running jails: the jail starts in between
+		if started && len(c.Args) == 4 && c.Args[3] == "Anchors" {
+			_ = w.Jails.Create(bg, "/etc/jailops/jails/p_old/jail.conf", "p_old")
+		}
+	}}
+	w.R = reconcile.New(reconcile.Config{}, reconcile.Env{Source: w, Sink: w, Actions: w, Net: w.Net, PF: w.PF, Jails: w.Jails, Run: hr, Sysctl: sysctl, Clock: w.clock})
+	w.R.Pass(bg)
+	w.clock.Advance(3 * time.Minute)
+	started = true
+	w.R.Pass(bg)
+	if !slices.Contains(loaded(w, names), "jailops/p/old") {
+		t.Fatal("the anchor of a jail that runs was flushed")
+	}
+	// the deleted project's anchors are still flushed
+	if slices.Contains(loaded(w, names), "jailops/gone/x") {
+		t.Fatal("a stale anchor was kept")
+	}
+}
+
+// Under the locks of a due stale anchor, the loop reads again only what can own it: the jail of a jail anchor (and
+// whether the kernel runs it) and the network of a network anchor; only a project anchor needs the whole state.
+func TestAStaleAnchorIsCheckedAgainstWhatCanOwnIt(t *testing.T) {
+	var listErr error
+	w, names, f := gcWorld(t, &listErr)
+	src := &fastSource{w: w}
+	w.R = reconcile.New(reconcile.Config{}, reconcile.Env{Source: src, Sink: w, Actions: w, Net: w.Net, PF: w.PF, Jails: w.Jails, Run: f, Sysctl: sysctl, Clock: w.clock})
+	w.R.Pass(bg)
+	w.clock.Advance(3 * time.Minute)
+	src.whole, src.jails = 0, nil
+	w.R.Pass(bg)
+	want := []string{"jailops/net.lan", "jailops/p", "jailops/p/broken", "jailops/p/web", "jailops/q", "jailops/q/run", "jailops/wg.t"}
+	got := loaded(w, names)
+	slices.Sort(got)
+	if strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Fatalf("left %v, want %v", got, want)
+	}
+	// the pass's own read and the one of the project anchor jailops/gone
+	if src.whole != 2 || !slices.Contains(src.jails, "p_old") || !slices.Contains(src.jails, "gone_x") {
+		t.Fatalf("whole state read %d times, jails read alone %q", src.whole, src.jails)
+	}
+}

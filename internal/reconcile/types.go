@@ -29,6 +29,9 @@ type Desired struct {
 	// Pipes are the dummynet pipes of the bandwidth limits that jails have: the loop configures them before it loads
 	// the anchors that send traffic into them, and deletes the pipes of JailOps's range that nobody wants.
 	Pipes []PipeDesired
+	// PipesProblem says why the pipes are not known (their numbers could not be given or saved); Pipes is then empty,
+	// and the loop neither configures nor deletes a pipe.
+	PipesProblem string
 }
 
 // PipeDesired is one dummynet pipe: its number (in JailOps's range, render.PipeBase) and its bandwidth in bits per
@@ -134,6 +137,31 @@ type ProxyAddr struct {
 // Source supplies desired state.
 type Source interface {
 	Desired(ctx context.Context) (Desired, error)
+}
+
+// JailSource is a Source that renders one jail alone. The loop reads a jail again under its lock before it changes its
+// anchor or its link; a Source without it is read whole.
+type JailSource interface {
+	JailDesired(ctx context.Context, name string) (JailDesired, bool, error)
+}
+
+// NetworkSource is a Source that reads the networks alone. The loop reads a network again under its lock before it applies
+// it; a Source without it is read whole.
+type NetworkSource interface {
+	NetworksDesired(ctx context.Context) ([]NetworkDesired, error)
+}
+
+// WireGuardSource is a Source that reads the tunnels alone, without rendering every jail. The loop reads a tunnel again
+// under its lock before it changes anything of it; a Source without it is read whole.
+type WireGuardSource interface {
+	WireGuardDesired(ctx context.Context) ([]WireGuardDesired, error)
+}
+
+// PipeLocker is a Source that gives out the numbers of the dummynet pipes under a lock. LockPipes returns the numbers
+// that are given to a limit now and holds the lock until unlock is called: no number is given while the loop deletes
+// the pipes nobody has, so a pipe a jail was given in the meantime is not deleted. A Source without it is read whole.
+type PipeLocker interface {
+	LockPipes(ctx context.Context) (inUse map[int]bool, unlock func())
 }
 
 // Sink receives observed status. Implementations keep it in memory; it is

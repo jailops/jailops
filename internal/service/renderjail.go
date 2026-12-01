@@ -408,29 +408,16 @@ func (s *Service) Desired(ctx context.Context) (reconcile.Desired, error) {
 	var out reconcile.Desired
 	out.Host = s.hostDesired()
 	out.WireGuard = s.wireguardDesired()
-	if _, pipes, err := s.shapingPlan(); err == nil {
+	if _, pipes, err := s.shapingPlan(); err != nil {
+		out.PipesProblem = err.Error() // not an empty list: the loop would take every pipe for unwanted
+	} else {
 		out.Pipes = pipes
 	}
-	nets, err := s.netKind.list()
+	nets, err := s.NetworksDesired(ctx)
 	if err != nil {
 		return out, err
 	}
-	for _, n := range nets {
-		nd := reconcile.NetworkDesired{Name: n.Meta.Name, ID: n.Meta.UUID, Spec: n.Spec}
-		steps, err := render.NetworkPlan(render.NetworkInput{ID: n.Meta.UUID, Name: n.Meta.Name, Spec: n.Spec})
-		if err != nil {
-			nd.Problem = err.Error()
-		} else {
-			nd.Steps = steps
-			net, err := render.PFNet(n.Meta.Name, n.Spec)
-			if err != nil {
-				nd.Problem = err.Error()
-			}
-			nd.Anchors = map[string]string{render.NetAnchor(n.Meta.Name): net}
-		}
-		nd.Allocated, nd.Free, _ = s.networkCounts(n.Spec, n.Meta.Name)
-		out.Networks = append(out.Networks, nd)
-	}
+	out.Networks = nets
 	s.mu.RLock()
 	names := sortedKeys(s.jails)
 	jails := make([]api.Jail, 0, len(names))
@@ -454,6 +441,54 @@ func (s *Service) Desired(ctx context.Context) (reconcile.Desired, error) {
 			continue
 		}
 		out.Jails = append(out.Jails, b.desired)
+	}
+	return out, nil
+}
+
+var _ reconcile.JailSource = (*Service)(nil)
+
+// JailDesired implements reconcile.JailSource: one jail as it is stored now, rendered as Desired renders it. The bool is
+// false when the jail is gone.
+func (s *Service) JailDesired(ctx context.Context, key string) (reconcile.JailDesired, bool, error) {
+	j, err := s.jailSnapshot(key)
+	if err != nil {
+		return reconcile.JailDesired{}, false, nil
+	}
+	refs, err := s.allRefs(j.Metadata.Project)
+	if err != nil {
+		return reconcile.JailDesired{}, false, err
+	}
+	b, err := s.buildJail(ctx, j, refs)
+	if err != nil {
+		return reconcile.JailDesired{Name: jailKey(j), ID: j.Metadata.UUID, Project: j.Metadata.Project, Boot: j.Spec.Boot, Problem: err.Error()}, true, nil
+	}
+	return b.desired, true, nil
+}
+
+var _ reconcile.NetworkSource = (*Service)(nil)
+
+// NetworksDesired implements reconcile.NetworkSource: the networks as they are stored now, with their plans and anchors.
+func (s *Service) NetworksDesired(context.Context) ([]reconcile.NetworkDesired, error) {
+	nets, err := s.netKind.list()
+	if err != nil {
+		return nil, err
+	}
+	var out []reconcile.NetworkDesired
+	for _, n := range nets {
+		nd := reconcile.NetworkDesired{Name: n.Meta.Name, ID: n.Meta.UUID, Spec: n.Spec}
+		steps, err := render.NetworkPlan(render.NetworkInput{ID: n.Meta.UUID, Name: n.Meta.Name, Spec: n.Spec})
+		if err != nil {
+			nd.Problem = err.Error()
+		} else {
+			nd.Steps = steps
+			net, err := render.PFNet(n.Meta.Name, n.Spec)
+			if err != nil {
+				nd.Problem = err.Error()
+			}
+			nd.Anchors = map[string]string{render.NetAnchor(n.Meta.Name): net}
+		}
+		nd.Allocated, nd.Free, _ = s.networkCounts(n.Spec, n.Meta.Name)
+		out = append(out, nd)
 	}
 	return out, nil
 }

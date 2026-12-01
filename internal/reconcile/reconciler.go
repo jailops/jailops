@@ -462,15 +462,28 @@ func (r *Reconciler) networkPass(ctx context.Context, n NetworkDesired, obs *Obs
 		rep.Failures["network/"+n.Name] = msg
 		return st
 	}
-	if n.Problem != "" {
-		return fail("Invalid", n.Problem)
-	}
+	// A problem is judged on the network as read again under the lock below: one fixed during the pass is not reported.
 	unlock, err := r.env.Actions.TryLock("reconcile "+n.Name, "network/"+n.Name)
 	if err != nil {
 		// An operation is changing this network; keep what we reported before.
 		return nil
 	}
 	defer unlock()
+	// n was read at the start of the pass: a network changed since then (its translation, its subnet) has its new anchor
+	// loaded by the start of a jail, and the old plan would put the old one back. It is read again under its lock; a
+	// network that cannot be read or is gone keeps what was reported before.
+	fresh, found, err := r.readNetwork(ctx, n.Name)
+	if err != nil || !found {
+		return nil
+	}
+	n = fresh
+	st.Allocated, st.Free = n.Allocated, n.Free
+	if n.Problem != "" {
+		return fail("Invalid", n.Problem)
+	}
+	nex := *ex
+	nex.Anchors = n.Anchors // the anchors of the network as read now, not the ones of the pass
+	ex = &nex
 	for _, step := range n.Steps {
 		if Satisfied(step, obs) {
 			continue
@@ -507,8 +520,22 @@ func (r *Reconciler) jailPass(ctx context.Context, j JailDesired, obs *Observed,
 		return []api.Condition{cond(CondReady, false, api.ConditionStopped, "the jail is stopped", now)}
 	}
 	var drift []string
+	// stoppedNow is what a jail that a stop ended during the pass reports: obs.Running was read at the start of the
+	// pass, and the stop has emptied the anchor and destroyed the epair since.
+	stoppedNow := func() []api.Condition {
+		r.dropSentinel(j.AnchorName)
+		if j.Ruleset != "" && r.env.PF != nil {
+			r.retryKills(ctx, j.AnchorName)
+		}
+		return []api.Condition{cond(CondReady, false, api.ConditionStopped, "the jail is stopped", now)}
+	}
 	// Interfaces: the host end of every epair must exist, carry the gateway addresses, be up and have the routes to
 	// the jail's addresses.
+	type linkStep struct {
+		idx int
+		s   render.Step
+	}
+	var link []linkStep
 	for idx, ep := range j.Epairs {
 		if _, ok := obs.Ifaces[ep]; !ok {
 			drift = append(drift, fmt.Sprintf("epair %s is missing; restart the jail to recreate it", ep))
@@ -526,16 +553,34 @@ func (r *Reconciler) jailPass(ctx context.Context, j JailDesired, obs *Observed,
 			if s.Phase != render.PhaseHost || Satisfied(s, obs) {
 				continue
 			}
-			unlock, err := r.env.Actions.TryLock("reconcile "+j.Name, "jail/"+j.Name)
-			if err != nil {
-				break
-			}
-			if err := ex.Exec(ctx, s, j.Name); err != nil {
-				drift = append(drift, fmt.Sprintf("%s: %v", s.Describe(), err))
-			} else {
-				rep.Applied = append(rep.Applied, s.Describe())
+			link = append(link, linkStep{idx, s})
+		}
+	}
+	if len(link) > 0 {
+		if unlock, err := r.env.Actions.TryLock("reconcile "+j.Name, "jail/"+j.Name); err == nil {
+			// j and obs were read at the start of the pass: a jail stopped since has no link any more, and a jail
+			// restarted since with another address must not get the old gateway or route on its new link. Under the
+			// lock the kernel is asked whether the jail runs and the jail is read again, once; a step is applied only
+			// to a jail that runs and that, as read now, has it.
+			stopped := !r.runsNow(ctx, j.Name)
+			if !stopped {
+				if fj, found, err := r.readJail(ctx, j.Name); err == nil && found {
+					for _, l := range link {
+						if !hasStep(fj, l.idx, l.s) {
+							continue
+						}
+						if err := ex.Exec(ctx, l.s, j.Name); err != nil {
+							drift = append(drift, fmt.Sprintf("%s: %v", l.s.Describe(), err))
+						} else {
+							rep.Applied = append(rep.Applied, l.s.Describe())
+						}
+					}
+				}
 			}
 			unlock()
+			if stopped {
+				return stoppedNow()
+			}
 		}
 	}
 	drift = append(drift, r.jailSidePass(ctx, j, obs, ex, rep)...)
@@ -551,7 +596,8 @@ func (r *Reconciler) jailPass(ctx context.Context, j JailDesired, obs *Observed,
 	// Firewall anchor, and the parent anchors that lead to it.
 	var fwDrift, pending []string
 	firewallStart := len(drift)
-	if j.Ruleset != "" && r.env.PF != nil {
+	firewall := j.Ruleset != "" && r.env.PF != nil // false once the jail as read now has no firewall
+	if firewall {
 		r.mu.Lock()
 		r.sentinel = j.AnchorName
 		r.mu.Unlock()
@@ -576,14 +622,41 @@ func (r *Reconciler) jailPass(ctx context.Context, j JailDesired, obs *Observed,
 		if d := r.anchorDrift(ctx, j); d != "" {
 			unlock, err := r.env.Actions.TryLock("reconcile "+j.Name, "anchor/"+j.Name)
 			if err == nil {
-				if err := r.loadAnchor(ctx, j.AnchorName, j.Ruleset); err != nil {
-					drift = append(drift, fmt.Sprintf("firewall anchor %s: %v", j.AnchorName, err))
-				} else if d := r.verifyLoaded(ctx, j); d != "" {
-					drift = append(drift, d)
-				} else {
-					rep.Applied = append(rep.Applied, "pfctl -a "+j.AnchorName+" -f <rendered>")
+				// j and obs were read at the start of the pass: a stop since then emptied the anchor, and a start since
+				// then loaded newer rules, which the old ones would replace (and end the connections of the rules that
+				// are new). Under the lock the kernel is asked whether the jail runs and the jail is read again; its
+				// rules as they are now are what is compared and loaded. A jail that cannot be read is left.
+				stopped := !r.runsNow(ctx, j.Name)
+				var fj JailDesired
+				var found bool
+				if !stopped {
+					fj, found, err = r.readJail(ctx, j.Name)
+				}
+				switch {
+				case stopped:
+				case err != nil:
+					fwDrift = append(fwDrift, fmt.Sprintf("firewall anchor %s: the jail cannot be read again, loaded at the next pass", j.AnchorName))
+				case found && (fj.Problem != "" || fj.Ruleset != "" && fj.AnchorName != j.AnchorName):
+					fwDrift = append(fwDrift, fmt.Sprintf("firewall anchor %s: the jail changed during the pass, loaded at the next pass", j.AnchorName))
+				case !found || fj.Ruleset == "":
+					firewall = false // deleted, or its firewall removed, during the pass: nothing is loaded and there is no firewall to report
+					r.dropSentinel(j.AnchorName)
+				case r.anchorDrift(ctx, fj) == "":
+					j = fj
+				default:
+					j = fj
+					if err := r.loadAnchor(ctx, j.AnchorName, j.Ruleset); err != nil {
+						drift = append(drift, fmt.Sprintf("firewall anchor %s: %v", j.AnchorName, err))
+					} else if d := r.verifyLoaded(ctx, j); d != "" {
+						drift = append(drift, d)
+					} else {
+						rep.Applied = append(rep.Applied, "pfctl -a "+j.AnchorName+" -f <rendered>")
+					}
 				}
 				unlock()
+				if stopped {
+					return stoppedNow()
+				}
 			} else {
 				fwDrift = append(fwDrift, fmt.Sprintf("firewall anchor %s: busy (another operation holds the jail), loaded at the next pass", j.AnchorName))
 			}
@@ -599,10 +672,20 @@ func (r *Reconciler) jailPass(ctx context.Context, j JailDesired, obs *Observed,
 	} else {
 		conds = append(conds, cond(CondDrift, true, "InSync", "rendered and live state agree", now))
 	}
-	if j.Ruleset != "" && r.env.PF != nil {
+	if firewall {
 		conds = append(conds, r.firewallApplied(j, fwDrift, pending, now))
 	}
 	return conds
+}
+
+// dropSentinel stops the watch of pf from taking an anchor for the one of a running jail: the jail stopped or lost its
+// firewall during the pass, and its anchor is empty on purpose.
+func (r *Reconciler) dropSentinel(an string) {
+	r.mu.Lock()
+	if r.sentinel == an {
+		r.sentinel = ""
+	}
+	r.mu.Unlock()
 }
 
 // firewallApplied is the FirewallApplied condition of a running jail that has a firewall: True when the kernel has
@@ -708,17 +791,30 @@ func jailIfaceRead(jail, iface string) run.Cmd {
 func (r *Reconciler) wireguardPass(ctx context.Context, des Desired, rep *Report) {
 	for _, w := range des.WireGuard {
 		key := "wireguard/" + w.Name
-		if w.Problem != "" {
-			rep.Failures[key] = w.Problem
-			continue
-		}
 		if r.env.WG == nil {
 			rep.Failures[key] = "no WireGuard support (helper) in this daemon"
+			if w.Problem != "" {
+				rep.Failures[key] = w.Problem
+			}
 			continue
 		}
 		unlock, err := r.env.Actions.TryLock("reconcile "+w.Name, key)
 		if err != nil {
 			continue // an operation is changing it
+		}
+		// des was read at the start of the pass: an operation that enabled, disabled or changed the tunnel since then has
+		// applied it and released the lock. Acting on the old record would take the tunnel down again or put the old
+		// peers back until the next pass, so it is read again under the lock; a tunnel that cannot be read or is gone
+		// is left alone.
+		w, ok := r.wireguardNow(ctx, w.Name)
+		if !ok {
+			unlock()
+			continue
+		}
+		if w.Problem != "" {
+			rep.Failures[key] = w.Problem
+			unlock()
+			continue
 		}
 		if w.Disabled {
 			if err := r.env.WG.WGRemove(ctx, wireguard.RemoveReq{Name: w.Name, Iface: w.Iface}); err != nil {
@@ -753,6 +849,81 @@ func (r *Reconciler) wireguardPass(ctx context.Context, des Desired, rep *Report
 		}
 		unlock()
 	}
+}
+
+// readJail reads one jail as it is stored now: found is false when it is gone, err is set when it cannot be read.
+func (r *Reconciler) readJail(ctx context.Context, name string) (j JailDesired, found bool, err error) {
+	if js, ok := r.env.Source.(JailSource); ok {
+		return js.JailDesired(ctx, name)
+	}
+	d, err := r.env.Source.Desired(ctx)
+	if err != nil {
+		return JailDesired{}, false, err
+	}
+	for _, j := range d.Jails {
+		if j.Name == name {
+			return j, true, nil
+		}
+	}
+	return JailDesired{}, false, nil
+}
+
+// hasStep says whether j has step s on its attachment idx. Steps are compared by what they do, not by their description.
+func hasStep(j JailDesired, idx int, s render.Step) bool {
+	if idx >= len(j.Attach) {
+		return false
+	}
+	for _, f := range j.Attach[idx] {
+		if f.Op == s.Op && f.Phase == s.Phase && f.Iface == s.Iface && f.Arg == s.Arg && f.Arg2 == s.Arg2 {
+			return true
+		}
+	}
+	return false
+}
+
+// readNetwork reads one network as it is stored now: found is false when it is gone, err is set when it cannot be read.
+func (r *Reconciler) readNetwork(ctx context.Context, name string) (n NetworkDesired, found bool, err error) {
+	var all []NetworkDesired
+	if ns, ok := r.env.Source.(NetworkSource); ok {
+		all, err = ns.NetworksDesired(ctx)
+	} else {
+		var d Desired
+		d, err = r.env.Source.Desired(ctx)
+		all = d.Networks
+	}
+	if err != nil {
+		return NetworkDesired{}, false, err
+	}
+	for _, n := range all {
+		if n.Name == name {
+			return n, true, nil
+		}
+	}
+	return NetworkDesired{}, false, nil
+}
+
+// wireguardNow reads one tunnel as it is stored now; false when it cannot be read or is gone.
+func (r *Reconciler) wireguardNow(ctx context.Context, name string) (WireGuardDesired, bool) {
+	var all []WireGuardDesired
+	if ws, ok := r.env.Source.(WireGuardSource); ok {
+		w, err := ws.WireGuardDesired(ctx)
+		if err != nil {
+			return WireGuardDesired{}, false
+		}
+		all = w
+	} else {
+		d, err := r.env.Source.Desired(ctx)
+		if err != nil {
+			return WireGuardDesired{}, false
+		}
+		all = d.WireGuard
+	}
+	for _, w := range all {
+		if w.Name == name {
+			return w, true
+		}
+	}
+	return WireGuardDesired{}, false
 }
 
 // verifyLoaded reads the anchor back (pfctl -a <anchor> -sr) after a load and
@@ -838,19 +1009,29 @@ func normMembers(in []string) []string {
 func (r *Reconciler) orphanPass(ctx context.Context, des Desired, obs *Observed, ex *NetExec, netStatus map[string]*api.NetworkStatus, rep *Report) {
 	// An epair is a jail's when its name carries the jail's prefix (ipam.EpairNames); the description says only
 	// that it is JailOps's.
-	byBase := map[string]JailDesired{}
-	for _, j := range des.Jails {
-		if h, _, err := ipam.EpairNames(j.ID, 0); err == nil {
-			byBase[h[:len(h)-3]] = j
-		}
-	}
+	byBase := epairBases(des)
+	var fresh map[string]JailDesired // the jails as they are stored now, read once when an epair belongs to none of des
 	for _, name := range sortedIfaces(obs) {
 		i := obs.Ifaces[name]
 		if !ipam.IsEpairName(name) || !ours(i) || !strings.HasSuffix(name, "a") {
 			continue
 		}
+		base := name[:len(name)-3]
+		j, known := byBase[base]
+		if !known {
+			// The desired state was read before the pass looked at the interfaces: a jail created and started in between
+			// has an epair and is not in it. The jails are read again, once; when they cannot be, nothing is destroyed.
+			if fresh == nil {
+				d, err := r.env.Source.Desired(ctx)
+				if err != nil {
+					return
+				}
+				fresh = epairBases(d)
+			}
+			j, known = fresh[base]
+		}
 		unlock := func() {}
-		if j, known := byBase[name[:len(name)-3]]; known {
+		if known {
 			if _, up := obs.Running[j.Name]; up {
 				continue
 			}
@@ -885,6 +1066,17 @@ func (r *Reconciler) orphanPass(ctx context.Context, des Desired, obs *Observed,
 		rep.Cleaned = append(rep.Cleaned, name)
 		rep.Applied = append(rep.Applied, step.Describe())
 	}
+}
+
+// epairBases maps the base of the first epair name of every jail (ipam.EpairNames) to the jail.
+func epairBases(des Desired) map[string]JailDesired {
+	out := map[string]JailDesired{}
+	for _, j := range des.Jails {
+		if h, _, err := ipam.EpairNames(j.ID, 0); err == nil {
+			out[h[:len(h)-3]] = j
+		}
+	}
+	return out
 }
 
 // runsNow asks the kernel whether a jail runs now, not what the pass saw at its start. An answer that cannot be had counts
