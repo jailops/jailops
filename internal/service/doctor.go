@@ -72,7 +72,7 @@ func (s *Service) Doctor(ctx context.Context) api.DoctorReport {
 	s.doctorLongOperations(ctx, c)
 	s.doctorDescriptions(ctx, c)
 	s.doctorWireGuard(ctx, c)
-	s.doctorBackups(ctx, c)
+	s.doctorBackups(c)
 	s.doctorFirewallSize(c)
 	s.doctorJailRefs(c)
 	s.doctorLogForward(c)

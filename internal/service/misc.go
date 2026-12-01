@@ -341,16 +341,13 @@ func (s *Service) DeleteTarget(ctx context.Context, name string, expect int64) e
 
 // requireBackupKey refuses to set a backup up on a host that has none: every run encrypts on the host, so a policy
 // without the key would fail each night. It asks the backup service only when the daemon has one; without a backup
-// section nothing can run and nothing is asked. Reading, listing and deleting never come here.
-func (s *Service) requireBackupKey(ctx context.Context) error {
+// section nothing can run and nothing is asked. It reads only whether the host holds the key and never waits on the
+// backup node. Reading, listing, renaming and deleting never come here.
+func (s *Service) requireBackupKey() error {
 	if s.d.BackupAdmin == nil {
 		return nil
 	}
-	st, err := s.d.BackupAdmin.KeyStatus(ctx)
-	if err != nil {
-		return err
-	}
-	if st.Status == "" || st.Status == "none" {
+	if !s.d.BackupAdmin.HasKey() {
 		return invalid("this host has no backup key; a backup policy needs it to encrypt before anything leaves the host").
 			WithHint("run 'jailops backup key create' first (it prints the recovery key once); on a host that lost its key, 'jailops backup key import'")
 	}
@@ -434,7 +431,7 @@ func (s *Service) CreateBackupPolicy(ctx context.Context, in api.BackupPolicy) (
 	if err := s.checkBackupPolicy(in.Metadata.Name, in.Spec); err != nil {
 		return api.BackupPolicy{}, err
 	}
-	if err := s.requireBackupKey(ctx); err != nil {
+	if err := s.requireBackupKey(); err != nil {
 		return api.BackupPolicy{}, err
 	}
 	o, err := ks.create(ctx, in.Metadata, in.Spec)
@@ -460,7 +457,7 @@ func (s *Service) UpdateBackupPolicy(ctx context.Context, name string, in api.Ba
 	if err := s.checkBackupPolicy(name, in.Spec); err != nil {
 		return api.BackupPolicy{}, err
 	}
-	if err := s.requireBackupKey(ctx); err != nil {
+	if err := s.requireBackupKey(); err != nil {
 		return api.BackupPolicy{}, err
 	}
 	o, err := ks.update(ctx, name, expect, in.Metadata.Labels, &in.Metadata.ManagedBy, in.Spec)

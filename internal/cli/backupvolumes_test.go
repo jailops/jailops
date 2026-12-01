@@ -121,7 +121,8 @@ func TestBackupRestoreNoVolumesDropsEveryAttachment(t *testing.T) {
 	}
 }
 
-// A policy is refused before the host has a backup key, and the error says what to run first.
+// A policy is refused before the host has a backup key, and the error says what to run first. A policy stored before
+// the rule still runs, and the run is refused: nothing leaves the host unencrypted.
 func TestBackupPolicyNeedsTheKeyFirst(t *testing.T) {
 	h := newHarness(t)
 	h.seed()
@@ -130,6 +131,13 @@ func TestBackupPolicyNeedsTheKeyFirst(t *testing.T) {
 	_, errs, code := tr.do("", "backup", "policy", "create", "nightly", "--selector", "env=prod", "--target", "vault", "--schedule", "0 2 * * *")
 	if code == 0 || !strings.Contains(errs, "no backup key") || !strings.Contains(errs, "jailops backup key create") || !strings.Contains(errs, "backup key import") {
 		t.Fatalf("exit %d: %s", code, errs)
+	}
+	h.srv.SeedJail(api.Jail{Metadata: api.ObjectMeta{Name: "web", Project: "main", Labels: map[string]string{"env": "prod"}}, Spec: api.JailSpec{Image: "freebsd-15"}})
+	h.srv.SeedBackupPolicy(api.BackupPolicy{Metadata: api.ObjectMeta{Name: "old", Project: "main"}, Spec: api.BackupPolicySpec{
+		Selector: map[string]string{"env": "prod"}, Targets: []string{"vault"}, Schedule: "0 2 * * *"}})
+	_, errs, code = tr.do("", "backup", "run", "old")
+	if code == 0 || !strings.Contains(errs, "plaintext_denied") {
+		t.Fatalf("a run without a key: exit %d: %s", code, errs)
 	}
 	tr.ok("backup", "key", "create", "--recipient", "age1xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx")
 	tr.ok("backup", "policy", "create", "nightly", "--selector", "env=prod", "--target", "vault", "--schedule", "0 2 * * *")

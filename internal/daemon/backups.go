@@ -146,6 +146,12 @@ func (b backupAdmin) ImportKey(ctx context.Context, in api.BackupKeyImport) (api
 	return out, err
 }
 
+// HasKey reports whether the host holds its backup key, from what is loaded; unlike KeyStatus it never asks the node.
+func (b backupAdmin) HasKey() bool { return b.s.HasKey() }
+
+// StateSchedule is the cron expression of the scheduled state backup, empty when it is off.
+func (b backupAdmin) StateSchedule() string { return b.s.StateSchedule() }
+
 func (b backupAdmin) KeyStatus(ctx context.Context) (api.BackupKeyStatus, error) {
 	st, err := b.s.Status(ctx)
 	out := api.BackupKeyStatus{Status: st.Status.String(), Domain: st.Domain, Path: st.Path}

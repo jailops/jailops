@@ -42,14 +42,17 @@ func firstLine(s string) string {
 	return s
 }
 
-// doctorBackups warns once when the host has a backup section and no key (the state backup and every policy
-// need it; the scheduler leaves the state backup out meanwhile), and for each policy whose last scheduled backup failed.
-func (s *Service) doctorBackups(ctx context.Context, c *checkSet) {
-	if a := s.d.BackupAdmin; a != nil {
-		if st, err := a.KeyStatus(ctx); err == nil && (st.Status == "" || st.Status == "none") {
-			c.add("backup.key", api.DoctorWarn, "this host has a backup section and no backup key: the daily state backup does not run and a backup policy cannot be created",
-				"run 'jailops backup key create' (it prints the recovery key once), or 'jailops backup key import' on a host that lost its key")
+// doctorBackups warns once when the host has a backup section and no key (the scheduled state backup and every
+// policy need it; the scheduler leaves the state backup out meanwhile), and for each policy whose last scheduled
+// backup failed. The key check reads only whether the host holds one and never waits on the backup node.
+func (s *Service) doctorBackups(c *checkSet) {
+	if a := s.d.BackupAdmin; a != nil && !a.HasKey() {
+		what := "a backup policy cannot be created"
+		if sched := a.StateSchedule(); sched != "" {
+			what = fmt.Sprintf("the state backup (state_schedule %q) does not run and %s", sched, what)
 		}
+		c.add("backup.key", api.DoctorWarn, "this host has a backup section and no backup key: "+what,
+			"run 'jailops backup key create' (it prints the recovery key once), or 'jailops backup key import' on a host that lost its key")
 	}
 	s.backupMu.Lock()
 	var fails []backupFailure

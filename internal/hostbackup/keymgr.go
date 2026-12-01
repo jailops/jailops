@@ -39,6 +39,9 @@ func (s *Service) LoadKey() error {
 	return nil
 }
 
+// HasKey reports whether this host holds a backup key. It reads what is loaded and never asks the node; Status does.
+func (s *Service) HasKey() bool { return s.currentKey() != nil }
+
 // HoldsKey reports whether this host holds the key of a key domain.
 func (s *Service) HoldsKey(domain string) bool {
 	k := s.currentKey()

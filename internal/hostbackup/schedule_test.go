@@ -520,8 +520,14 @@ func TestTheStateScheduleWaitsForTheKey(t *testing.T) {
 	if n := len(runsOf(t, r, RunBackup)); n != 0 || src.staged != 0 {
 		t.Fatalf("the state was backed up without a key (%d runs, %d staged)", n, src.staged)
 	}
+	if r.svc.HasKey() || r.svc.StateSchedule() != "0 3 * * *" {
+		t.Fatalf("HasKey %v, StateSchedule %q", r.svc.HasKey(), r.svc.StateSchedule())
+	}
 	if _, err := r.svc.CreateKey(bg, CreateKeyOptions{Recipients: []string{r.recipient}}); err != nil {
 		t.Fatal(err)
+	}
+	if !r.svc.HasKey() {
+		t.Fatal("HasKey after the key was created")
 	}
 	r.clock.Set(day.Add(4 * time.Hour))
 	r.svc.RunDue(bg) // the schedule starts now that the key is there
