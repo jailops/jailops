@@ -408,7 +408,9 @@ func (s *Service) Desired(ctx context.Context) (reconcile.Desired, error) {
 	var out reconcile.Desired
 	out.Host = s.hostDesired()
 	out.WireGuard = s.wireguardDesired()
-	if _, pipes, err := s.shapingPlan(); err == nil {
+	if _, pipes, err := s.shapingPlan(); err != nil {
+		out.PipesProblem = err.Error() // not an empty list: the loop would take every pipe for unwanted
+	} else {
 		out.Pipes = pipes
 	}
 	nets, err := s.NetworksDesired(ctx)

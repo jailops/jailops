@@ -119,8 +119,20 @@ func ownedAnchors(des Desired) map[string]bool {
 
 // ownedNow says whether an anchor belongs to something now, not when the pass read the desired state and the running
 // jails: a jail made again under the name of a deleted one and started since loaded its anchor, and its rules are not
-// stale. The stored objects and the kernel's jails are read again; when either cannot be read, the anchor counts as owned.
+// stale. What can own the anchor is read again: the jail of a jail anchor (and whether the kernel runs it), the network of
+// a network anchor, every stored object and the kernel's jails for a project anchor. When it cannot be read, the anchor
+// counts as owned.
 func (r *Reconciler) ownedNow(ctx context.Context, an string) bool {
+	rest := strings.TrimPrefix(an, render.AnchorRoot+"/")
+	if p, n, nested := strings.Cut(rest, "/"); nested {
+		// jailops/<project>/<jail> is the anchor of the jail <project>_<jail> alone (render.JailAnchor)
+		_, found, err := r.readJail(ctx, p+"_"+n)
+		return err != nil || found || r.runsNow(ctx, p+"_"+n)
+	}
+	if name, ok := strings.CutPrefix(rest, "net."); ok {
+		_, found, err := r.readNetwork(ctx, name)
+		return err != nil || found
+	}
 	des, err := r.env.Source.Desired(ctx)
 	if err != nil || ownedAnchors(des)[an] {
 		return true

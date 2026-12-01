@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"jailops.net/jailops/internal/reconcile"
 	"jailops.net/jailops/internal/render"
 	"jailops.net/jailops/internal/sys/ifconfig"
+	"jailops.net/jailops/internal/sys/jailos"
 	"jailops.net/jailops/internal/sys/pfctl"
 	"jailops.net/jailops/internal/sys/run"
 	"jailops.net/jailops/sdk/api"
@@ -572,6 +574,79 @@ func TestTheLinkOfAJailRestartedDuringThePassGetsNoOldStep(t *testing.T) {
 	for _, r := range w.Net.Routes() {
 		if strings.Contains(r, "10.20.0.10/32") {
 			t.Fatalf("the old route came back on the new link: %q", w.Net.Routes())
+		}
+	}
+}
+
+// ghostJails lists a jail the kernel ran when the pass looked at it and that a stop ended since: Get, which the loop
+// asks under the jail's lock, says it is not running.
+type ghostJails struct {
+	jailos.Jails
+	ghost string
+}
+
+func (g ghostJails) List(ctx context.Context) ([]jailos.Jail, error) {
+	js, err := g.Jails.List(ctx)
+	return append(js, jailos.Jail{JID: 99, Name: g.ghost}), err
+}
+
+func readyCond(w *world, jail string) api.Condition {
+	for _, c := range w.jailSt[jail] {
+		if c.Type == reconcile.CondReady {
+			return c
+		}
+	}
+	return api.Condition{}
+}
+
+// A jail stopped after the pass looked at the kernel (the stop emptied its anchor and took its link down) gets neither
+// its rules nor a step of its link back: under the lock the loop asks the kernel whether the jail runs.
+func TestAJailStoppedDuringThePassGetsNoRulesAndNoLink(t *testing.T) {
+	for _, link := range []bool{false, true} {
+		w := newWorld(t, reconcile.Config{})
+		j := startWeb(w, rulesA)
+		if link { // a route of the link is missing: the link part of the pass acts first
+			_ = w.Net.RouteDelete(bg, ifconfig.Route{Dest: "10.20.0.10/32", Interface: j.Epairs[0]})
+		}
+		_ = w.PF.Flush(bg, j.AnchorName) // the stop
+		_ = w.Jails.Remove(bg, "/etc/jailops/jails/web/jail.conf", "web")
+		w.R = reconcile.New(reconcile.Config{}, reconcile.Env{Source: w, Sink: w, Actions: w, Net: w.Net, PF: w.PF, Jails: ghostJails{Jails: w.Jails, ghost: "web"},
+			Run: privateRunner(), Sysctl: sysctl, Clock: w.clock, Routes: routeTable(w.Net)})
+		w.R.Pass(bg)
+		if live, _ := w.PF.Read(bg, j.AnchorName); len(pfctl.RuleLines(live)) != 0 {
+			t.Fatalf("link %v: the rules of a stopped jail were loaded: %q", link, live)
+		}
+		if link && slices.ContainsFunc(w.Net.Routes(), func(r string) bool { return strings.Contains(r, "10.20.0.10/32") }) {
+			t.Fatalf("a route was added to the link of a stopped jail: %q", w.Net.Routes())
+		}
+		if c := readyCond(w, "web"); c.Reason != api.ConditionStopped {
+			t.Fatalf("link %v: %+v", link, c)
+		}
+	}
+}
+
+// A jail deleted, or whose firewall was removed, after the pass read the desired state has nothing to load: the pass
+// loads nothing and reports no firewall for it, not rules that are loaded at the next pass.
+func TestAJailThatLostItsFirewallDuringThePassReportsNone(t *testing.T) {
+	for _, deleted := range []bool{false, true} {
+		w := newWorld(t, reconcile.Config{})
+		j := startWeb(w, rulesA)
+		old := j
+		old.Ruleset = rulesAB
+		now := j
+		now.Ruleset, now.Anchor = "", nil
+		w.des.Jails = []reconcile.JailDesired{now}
+		if deleted {
+			w.des.Jails = nil
+		}
+		w.R = reconcile.New(reconcile.Config{}, reconcile.Env{Source: &firstRead{w: w, old: []reconcile.JailDesired{old}}, Sink: w, Actions: w, Net: w.Net, PF: w.PF,
+			Jails: w.Jails, Run: privateRunner(), Sysctl: sysctl, Clock: w.clock})
+		w.R.Pass(bg)
+		if live, _ := w.PF.Read(bg, j.AnchorName); live != rulesA {
+			t.Fatalf("deleted %v: rules were loaded: %q", deleted, live)
+		}
+		if c := firewallCond(w, "web"); c.Type != "" {
+			t.Fatalf("deleted %v: a firewall is reported: %+v", deleted, c)
 		}
 	}
 }

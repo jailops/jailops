@@ -222,3 +222,74 @@ func TestAPipeMadeDuringThePassIsNotDeleted(t *testing.T) {
 		t.Fatalf("a pipe a jail wants was deleted: %q", dn.calls)
 	}
 }
+
+// problemSource gives the pipes as not known (their numbers could not be given) at the read numbered problemAt, and des
+// at every other read.
+type problemSource struct {
+	des       reconcile.Desired
+	problemAt int
+	reads     int
+}
+
+func (p *problemSource) Desired(context.Context) (reconcile.Desired, error) {
+	p.reads++
+	if p.reads == p.problemAt {
+		return reconcile.Desired{PipesProblem: "saving the dummynet pipe numbers: disk full"}, nil
+	}
+	return p.des, nil
+}
+
+// Pipes that are not known are not unwanted: a desired state whose pipe numbers could not be given deletes none, at the
+// start of the pass or when the pass reads it again, and the first says why.
+func TestPipesThatAreNotKnownAreNotDeleted(t *testing.T) {
+	for _, at := range []int{1, 2} {
+		dn := &dnRunner{have: map[int]bool{40010: true}}
+		src := &problemSource{des: reconcile.Desired{}, problemAt: at}
+		r := reconcile.New(reconcile.Config{}, reconcile.Env{Source: src, Net: ifconfig.NewFake(ifconfig.Options{}), PF: pfctl.NewFake(),
+			Jails: jailos.NewFake(), Run: dn, Clock: &fakeClock{}})
+		t.Cleanup(r.Close)
+		rep := r.Pass(bg)
+		if !dn.have[40010] {
+			t.Fatalf("read %d: a pipe was deleted while the pipes were not known: %q", at, dn.calls)
+		}
+		if at == 1 && !strings.Contains(rep.Failures["dummynet"], "disk full") {
+			t.Fatalf("the problem is not reported: %v", rep.Failures)
+		}
+	}
+}
+
+// lockingSource gives the pipe numbers under a lock, as the service does: inUse are the numbers given to a limit now
+// (a jail started after the pass read the desired state got one), and locked says whether the lock is held.
+type lockingSource struct {
+	pipeSource
+	inUse  map[int]bool
+	locked bool
+}
+
+func (l *lockingSource) LockPipes(context.Context) (map[int]bool, func()) {
+	l.locked = true
+	return l.inUse, func() { l.locked = false }
+}
+
+// A pipe whose number was given to a jail after the pass read the desired state is not deleted, and the pipes that go
+// are deleted under the lock that gives the numbers: no number is given while a pipe goes.
+func TestAPipeGivenDuringThePassIsNotDeleted(t *testing.T) {
+	src := &lockingSource{inUse: map[int]bool{40010: true}}
+	dn := &dnRunner{have: map[int]bool{40010: true, 40011: true}}
+	var lockedAtDelete []bool
+	hr := hookRunner{Runner: dn, before: func(c run.Cmd) {
+		if len(c.Args) > 1 && c.Args[1] == "delete" {
+			lockedAtDelete = append(lockedAtDelete, src.locked)
+		}
+	}}
+	r := reconcile.New(reconcile.Config{}, reconcile.Env{Source: src, Net: ifconfig.NewFake(ifconfig.Options{}), PF: pfctl.NewFake(),
+		Jails: jailos.NewFake(), Run: hr, Clock: &fakeClock{}})
+	t.Cleanup(r.Close)
+	r.Pass(bg)
+	if !dn.have[40010] {
+		t.Fatalf("a pipe given to a jail was deleted: %q", dn.calls)
+	}
+	if dn.have[40011] || !slices.Equal(lockedAtDelete, []bool{true}) || src.locked {
+		t.Fatalf("calls %q, locked at each delete %v, locked after the pass %v", dn.calls, lockedAtDelete, src.locked)
+	}
+}

@@ -75,10 +75,13 @@ func (r *Reconciler) hostPass(ctx context.Context, h HostDesired, rep *Report) {
 		if !ours {
 			continue
 		}
-		// h was read at the start of the pass: a network made since then needs the value again (forwarding), and giving
-		// it back would cut its jails off until the next pass. The desired state is read again; when it cannot be,
-		// nothing is given back.
+		// h was read at the start of the pass (or handed to AssertHost): a network made since then needs the value again
+		// (forwarding), and giving it back would cut its jails off until the next pass. The desired state is read again,
+		// and what it says is given back; when it cannot be read, or there is nothing to read it from, nothing is.
 		if now == nil {
+			if r.env.Source == nil {
+				return
+			}
 			d, err := r.env.Source.Desired(ctx)
 			if err != nil {
 				return
@@ -88,7 +91,11 @@ func (r *Reconciler) hostPass(ctx context.Context, h HostDesired, rep *Report) {
 		if _, wanted := now.Sysctls[n]; wanted {
 			continue
 		}
-		set(n, h.Release[n])
+		back, ok := now.Release[n]
+		if !ok {
+			back = h.Release[n]
+		}
+		set(n, back)
 		r.mu.Lock()
 		delete(r.setSysctl, n)
 		r.mu.Unlock()

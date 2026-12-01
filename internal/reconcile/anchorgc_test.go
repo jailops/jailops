@@ -188,3 +188,26 @@ func TestTheAnchorOfAJailStartedDuringThePassIsNotFlushed(t *testing.T) {
 		t.Fatal("a stale anchor was kept")
 	}
 }
+
+// Under the locks of a due stale anchor, the loop reads again only what can own it: the jail of a jail anchor (and
+// whether the kernel runs it) and the network of a network anchor; only a project anchor needs the whole state.
+func TestAStaleAnchorIsCheckedAgainstWhatCanOwnIt(t *testing.T) {
+	var listErr error
+	w, names, f := gcWorld(t, &listErr)
+	src := &fastSource{w: w}
+	w.R = reconcile.New(reconcile.Config{}, reconcile.Env{Source: src, Sink: w, Actions: w, Net: w.Net, PF: w.PF, Jails: w.Jails, Run: f, Sysctl: sysctl, Clock: w.clock})
+	w.R.Pass(bg)
+	w.clock.Advance(3 * time.Minute)
+	src.whole, src.jails = 0, nil
+	w.R.Pass(bg)
+	want := []string{"jailops/net.lan", "jailops/p", "jailops/p/broken", "jailops/p/web", "jailops/q", "jailops/q/run", "jailops/wg.t"}
+	got := loaded(w, names)
+	slices.Sort(got)
+	if strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Fatalf("left %v, want %v", got, want)
+	}
+	// the pass's own read and the one of the project anchor jailops/gone
+	if src.whole != 2 || !slices.Contains(src.jails, "p_old") || !slices.Contains(src.jails, "gone_x") {
+		t.Fatalf("whole state read %d times, jails read alone %q", src.whole, src.jails)
+	}
+}

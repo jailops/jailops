@@ -1057,3 +1057,104 @@ func TestAutostartRetriesAFailedJail(t *testing.T) {
 		}
 	}
 }
+
+// fastSource is the world with the reads of one object (JailSource, NetworkSource, WireGuardSource), as the service has
+// them, and counts every read. The first read of the whole state (the pass's own) is changed by first, as it was before
+// an operation changed what is stored; every other read gives what is stored.
+type fastSource struct {
+	w     *world
+	first func(*reconcile.Desired)
+	whole int
+	jails []string // the jails read alone
+	nets  int
+	wgs   int
+}
+
+func (f *fastSource) Desired(ctx context.Context) (reconcile.Desired, error) {
+	d, err := f.w.Desired(ctx)
+	f.whole++
+	if f.whole == 1 && f.first != nil {
+		f.first(&d)
+	}
+	return d, err
+}
+
+func (f *fastSource) JailDesired(ctx context.Context, name string) (reconcile.JailDesired, bool, error) {
+	f.jails = append(f.jails, name)
+	d, err := f.w.Desired(ctx)
+	for _, j := range d.Jails {
+		if j.Name == name {
+			return j, true, err
+		}
+	}
+	return reconcile.JailDesired{}, false, err
+}
+
+func (f *fastSource) NetworksDesired(ctx context.Context) ([]reconcile.NetworkDesired, error) {
+	f.nets++
+	d, err := f.w.Desired(ctx)
+	return d.Networks, err
+}
+
+func (f *fastSource) WireGuardDesired(ctx context.Context) ([]reconcile.WireGuardDesired, error) {
+	f.wgs++
+	d, err := f.w.Desired(ctx)
+	return d.WireGuard, err
+}
+
+// A Source that reads one jail or the networks alone is read so under the lock, and the whole state is read once, at
+// the start of the pass: the rules of a jail and the anchor of a network changed during the pass stay as they are now.
+func TestTheLoopReadsOneObjectAloneWhenTheSourceCan(t *testing.T) {
+	w := newWorld(t, reconcile.Config{})
+	j := startWeb(w, rulesA)
+	n := natLan()
+	w.des.Networks = []reconcile.NetworkDesired{n}
+	an := render.NetAnchor("lan")
+	if err := w.PF.Load(bg, an, n.Anchors[an]); err != nil {
+		t.Fatal(err)
+	}
+	_ = w.Net.SetLink(bg, j.Epairs[0], false) // two steps of the link to apply: up, and the route (no routing table is read)
+	old := j
+	old.Ruleset = rulesAB
+	src := &fastSource{w: w, first: func(d *reconcile.Desired) {
+		d.Jails = []reconcile.JailDesired{old}
+		d.Networks = []reconcile.NetworkDesired{lan()}
+	}}
+	w.R = reconcile.New(reconcile.Config{}, reconcile.Env{Source: src, Sink: w, Actions: w, Net: w.Net, PF: w.PF, Jails: w.Jails, Run: privateRunner(),
+		Sysctl: sysctl, Clock: w.clock})
+	w.R.Pass(bg)
+	if live, _ := w.PF.Read(bg, j.AnchorName); live != rulesA {
+		t.Fatalf("the old rules were loaded over the new ones: %q", live)
+	}
+	if live, _ := w.PF.Read(bg, an); live != n.Anchors[an] {
+		t.Fatalf("the anchor of the network went back to the old one: %q", live)
+	}
+	if i, _ := w.Net.Show(bg, j.Epairs[0]); !i.Up() {
+		t.Fatal("the link was not brought up")
+	}
+	// once under the lock of the link (for both of its steps) and once under the lock of the anchor
+	if src.whole != 1 || !slices.Equal(src.jails, []string{"web", "web"}) || src.nets != 1 {
+		t.Fatalf("whole state read %d times, jails read alone %q, networks read %d times", src.whole, src.jails, src.nets)
+	}
+}
+
+// A network whose problem was fixed after the pass read the desired state is configured, not reported invalid: the
+// problem is judged on the network as read again under its lock.
+func TestANetworkFixedDuringThePassIsNotReportedInvalid(t *testing.T) {
+	w := newWorld(t, reconcile.Config{})
+	w.des = reconcile.Desired{Networks: []reconcile.NetworkDesired{lan()}}
+	src := &fastSource{w: w, first: func(d *reconcile.Desired) {
+		n := lan()
+		n.Problem = "the subnet overlaps another network"
+		d.Networks = []reconcile.NetworkDesired{n}
+	}}
+	w.R = reconcile.New(reconcile.Config{}, reconcile.Env{Source: src, Sink: w, Actions: w, Net: w.Net, PF: w.PF, Jails: w.Jails, Run: privateRunner(),
+		Sysctl: sysctl, Clock: w.clock})
+	rep := w.R.Pass(bg)
+	if _, failed := rep.Failures["network/lan"]; failed {
+		t.Fatalf("a fixed network was reported: %v", rep.Failures)
+	}
+	if st := w.netSt["lan"]; len(st.Conditions) == 0 || st.Conditions[0].Status != api.ConditionTrue {
+		t.Fatalf("%+v", st)
+	}
+}

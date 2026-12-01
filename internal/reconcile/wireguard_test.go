@@ -212,3 +212,30 @@ func TestATunnelEnabledDuringThePassStaysUp(t *testing.T) {
 		t.Fatalf("the tunnel was not read again (%d reads)", src.reads)
 	}
 }
+
+// A Source that reads the tunnels alone is read so under the lock, and a problem fixed after the pass read the desired
+// state is not reported: the tunnel is applied as it is stored now.
+func TestATunnelFixedDuringThePassIsApplied(t *testing.T) {
+	w, wg := wgWorld(t)
+	if _, err := wg.WGKeys(bg, wireguard.KeysReq{Name: "office"}); err != nil {
+		t.Fatal(err)
+	}
+	w.des = reconcile.Desired{WireGuard: []reconcile.WireGuardDesired{officeDesired()}}
+	src := &fastSource{w: w, first: func(d *reconcile.Desired) {
+		old := officeDesired()
+		old.Problem = "the addresses of the host cannot be read"
+		d.WireGuard = []reconcile.WireGuardDesired{old}
+	}}
+	w.R = reconcile.New(reconcile.Config{}, reconcile.Env{Source: src, Sink: w, Actions: w, Net: w.Net, PF: w.PF, Jails: w.Jails, Run: privateRunner(),
+		Sysctl: sysctl, Clock: w.clock, WG: wg})
+	rep := w.R.Pass(bg)
+	if p, failed := rep.Failures["wireguard/office"]; failed {
+		t.Fatalf("a fixed tunnel was reported: %s", p)
+	}
+	if _, ok := wg.Iface("office"); !ok {
+		t.Fatal("the tunnel was not applied")
+	}
+	if src.whole != 1 || src.wgs != 1 {
+		t.Fatalf("whole state read %d times, tunnels read %d times", src.whole, src.wgs)
+	}
+}
