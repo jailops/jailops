@@ -163,6 +163,40 @@ func TestCopyTreePreservesWhatItShould(t *testing.T) {
 	}
 }
 
+// A copy into a jail tree keeps the setuid and setgid bits, wherever in the tree it lands: a directory below a jail
+// root (the /usr/local of a jail folded into a new root) as much as the root itself. The helper opens a path below a
+// jail tree with the tree as its root, so the destination is a jail tree by that tree, not by the path below it.
+func TestCopyTreeKeepsSetIDInsideAJailTree(t *testing.T) {
+	for _, rel := range []string{
+		"projects/alpha/jails/web/root",
+		"projects/alpha/jails/web/root.new/usr/local",
+		"projects/alpha/volumes/data",
+		"projects/alpha/volumes/data/sub",
+	} {
+		t.Run(rel, func(t *testing.T) {
+			te := newTreeEnv(t)
+			te.dst = filepath.Join(te.cfg.MountBase, rel)
+			if err := os.MkdirAll(te.dst, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			te.put(t, "bin/sudo", "x", os.ModeSetuid|0o755)
+			te.put(t, "libexec/sgid", "x", os.ModeSetgid|0o755)
+			if _, err := te.copy(t, CopyOpts{}); err != nil {
+				t.Fatal(err)
+			}
+			for p, want := range map[string]os.FileMode{"bin/sudo": os.ModeSetuid, "libexec/sgid": os.ModeSetgid} {
+				fi, err := os.Lstat(filepath.Join(te.dst, p))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if fi.Mode()&(os.ModeSetuid|os.ModeSetgid) != want || fi.Mode().Perm() != 0o755 {
+					t.Errorf("%s: mode %v, want %v and 0755", p, fi.Mode(), want)
+				}
+			}
+		})
+	}
+}
+
 func TestCopyTreeNeverFollowsSymlinks(t *testing.T) {
 	te := newTreeEnv(t)
 	outside := filepath.Join(te.base, "outside")
