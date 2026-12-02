@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -656,12 +657,18 @@ func TestAnObjectNewerThanTheBinaryIsRefused(t *testing.T) {
 
 // Every release tag from v0.8.0 on that is older than the version in version.txt has a fixture: the release pull request of
 // the next release adds the fixture of the tag before it, and adding one is one command (scripts/make-upgrade-fixture.sh). The
-// newest tag is the version of master after its release and is not asked for yet. Without tags (a shallow clone) there is
-// nothing to check.
+// newest tag is the version of master after its release and is not asked for yet. A local clone without tags (shallow, or
+// a source tarball) skips; in CI (CI or GITHUB_ACTIONS set) no tags is a failure, so that a checkout without tags cannot
+// make the check pass without checking anything: the race job fetches them (fetch-tags in .github/workflows/ci.yml).
 func TestEveryReleaseHasAFixture(t *testing.T) {
 	out, err := exec.Command("git", "tag", "--list", "v[0-9]*.[0-9]*.[0-9]*").Output()
-	if err != nil {
-		t.Skipf("no git tags to read: %v", err)
+	tags := strings.Fields(string(out))
+	if err != nil || len(tags) == 0 {
+		why := fmt.Sprintf("no release tags to read (git tag: %v)", err)
+		if os.Getenv("CI") != "" || os.Getenv("GITHUB_ACTIONS") != "" {
+			t.Fatalf("%s: the checkout of this job must fetch the tags (actions/checkout with fetch-tags: true)", why)
+		}
+		t.Skipf("%s: run git fetch --tags to check the fixtures", why)
 	}
 	cur, err := os.ReadFile("../../version.txt")
 	if err != nil {
@@ -672,7 +679,7 @@ func TestEveryReleaseHasAFixture(t *testing.T) {
 	for _, v := range versions(t) {
 		have[v] = true
 	}
-	for _, v := range strings.Fields(string(out)) {
+	for _, v := range tags {
 		if semver(v) >= semver("v0.8.0") && semver(v) < semver(current) && !have[v] {
 			t.Errorf("release %s has no upgrade fixture: run scripts/make-upgrade-fixture.sh %s and commit internal/store/testdata/upgrade/%s", v, v, v)
 		}
