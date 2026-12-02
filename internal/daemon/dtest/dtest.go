@@ -84,6 +84,8 @@ type Options struct {
 	LogForwardTune func(*logfwd.Env)
 	// KeepAlive and ReadTimeout replace the keepalive interval of long requests and the listeners' read timeout.
 	KeepAlive, ReadTimeout time.Duration
+	// ConsoleGrace replaces how long a web console lives without a viewer.
+	ConsoleGrace time.Duration
 	// ApplianceModules is the -appliance-modules flag (jailops_appliance in rc.conf).
 	ApplianceModules []string
 	// ACMEHTTPClient, TLSRoots and ListenChallenge are the daemon's options of the same names.
@@ -331,7 +333,7 @@ func (e *Env) Start() {
 	}
 	env := api.Environment{OS: "FreeBSD", Arch: "amd64", Pool: "tank", PF: true}
 	d, err := daemon.Start(context.Background(), daemon.Options{
-		Config: &cfg, Version: "test", ForceWeb: e.Opts.ForceWeb, NoWeb: e.Opts.NoWeb, LogOutput: out, Hostname: host, Env: &env, NoListen: !e.Opts.Listen, Registrar: e.Opts.Registrar, Now: e.Opts.Now, Backups: e.Opts.Backups, Execer: e.execer(), BackupTLS: e.Opts.BackupTLS, BackupMounter: e.Opts.BackupMounter, LogForwardTune: e.Opts.LogForwardTune, KeepAlive: e.Opts.KeepAlive, ReadTimeout: e.Opts.ReadTimeout,
+		Config: &cfg, Version: "test", ForceWeb: e.Opts.ForceWeb, NoWeb: e.Opts.NoWeb, LogOutput: out, Hostname: host, Env: &env, NoListen: !e.Opts.Listen, Registrar: e.Opts.Registrar, Now: e.Opts.Now, Backups: e.Opts.Backups, Execer: e.execer(), BackupTLS: e.Opts.BackupTLS, BackupMounter: e.Opts.BackupMounter, LogForwardTune: e.Opts.LogForwardTune, KeepAlive: e.Opts.KeepAlive, ReadTimeout: e.Opts.ReadTimeout, ConsoleGrace: e.Opts.ConsoleGrace,
 		ApplianceModules: e.Opts.ApplianceModules, ACMEHTTPClient: e.Opts.ACMEHTTPClient, TLSRoots: e.Opts.TLSRoots, ListenChallenge: e.Opts.ListenChallenge, ACMEAttempted: e.Opts.ACMEAttempted,
 		Clients: func(ctx context.Context, c *daemon.Config, dev bool) (*daemon.Clients, error) {
 			cl := &daemon.Clients{ZFS: e.ZFS, Jails: e.Jails, PF: e.PF, Net: e.Net, Runner: e.Run, Files: e.Files, Logs: fileLogs{e.Files}, JailFiles: dirJailFiles{e.jailFilesBase()},

@@ -36,6 +36,14 @@ const (
 	// perIdentity and total bound the open console sessions.
 	maxConsolesPerIdentity = 8
 	maxConsoles            = 64
+	// consoleGrace is how long a console lives with no viewer: a closed browser tab, a crash or a lost network leaves
+	// the session behind, and nothing else ends it while limits.exec_idle and exec_max are off (the default). A client
+	// that reconnects within it (the browser does, with Last-Event-ID) finds the session as it was. After it the
+	// command gets the hangup, as an ssh session whose connection dropped, and consoleHangupWait later the kill.
+	// A constant, not a setting: limits.exec_idle ends sessions sooner for whoever wants that.
+	consoleGrace      = 5 * time.Minute
+	consoleHangupWait = 10 * time.Second
+	sigHUP, sigKILL   = 1, 9
 )
 
 type consoleEvent struct {
@@ -60,6 +68,54 @@ type consoleSession struct {
 	next   int64
 	done   bool
 	last   time.Time
+
+	// viewers is the number of attached output streams; alone is when the last one went (or when the session began).
+	viewers int
+	alone   time.Time
+	// authorized checks the credential of the last request that opened or watched the session, so that a revoked
+	// credential ends a session nobody watches too. opener is the opening request, for the audit entry.
+	authorized func() bool
+	opener     *rc
+}
+
+// attach records a viewer, with the credential check of its request; the returned function detaches it.
+func (cs *consoleSession) attach(authorized func() bool) func() {
+	cs.mu.Lock()
+	cs.viewers++
+	cs.authorized = authorized
+	cs.mu.Unlock()
+	return func() {
+		cs.mu.Lock()
+		cs.viewers--
+		if cs.viewers == 0 {
+			cs.alone = time.Now()
+		}
+		cs.mu.Unlock()
+	}
+}
+
+// orphaned reports why a session without a viewer must end ("": it goes on): nobody came back within grace (the
+// command gets the hangup), or the credential of the last viewer is no longer valid (the kill, as with a viewer).
+// A session with a viewer is checked by the viewer's stream.
+func (cs *consoleSession) orphaned(grace time.Duration) (why string, sig int) {
+	cs.mu.Lock()
+	viewers, alone, authorized := cs.viewers, cs.alone, cs.authorized
+	cs.mu.Unlock()
+	switch {
+	case viewers > 0:
+		return "", 0
+	case time.Since(alone) >= grace:
+		return fmt.Sprintf("no viewer for %s", grace), sigHUP
+	case authorized != nil && !authorized():
+		return "the credential was revoked", sigKILL
+	}
+	return "", 0
+}
+
+func (cs *consoleSession) ended() bool {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	return cs.done
 }
 
 type consoleRegistry struct {
@@ -73,17 +129,23 @@ func (r *consoleRegistry) add(cs *consoleSession) error {
 	if r.byID == nil {
 		r.byID = map[string]*consoleSession{}
 	}
-	n := 0
+	// a session that ended stays a while for its exit status but holds no slot
+	n, all := 0, 0
 	for _, o := range r.byID {
+		if o.ended() {
+			continue
+		}
+		all++
 		if o.owner == cs.owner {
 			n++
 		}
 	}
+	wait := fmt.Sprintf("a console with no viewer ends after %s", consoleGrace)
 	switch {
 	case n >= maxConsolesPerIdentity:
-		return api.Errorf(api.CodeBusy, "%s already has %d console sessions open", cs.owner, maxConsolesPerIdentity).WithHint("close one first")
-	case len(r.byID) >= maxConsoles:
-		return api.Errorf(api.CodeBusy, "the host has %d console sessions open", maxConsoles)
+		return api.Errorf(api.CodeBusy, "%s already has %d console sessions open", cs.owner, maxConsolesPerIdentity).WithHint("close one first; " + wait)
+	case all >= maxConsoles:
+		return api.Errorf(api.CodeBusy, "the host has %d console sessions open", maxConsoles).WithHint(wait)
 	}
 	r.byID[cs.id] = cs
 	return nil
@@ -189,8 +251,12 @@ func (s *Server) handleConsoleOpen(c *rc) error {
 		cancel()
 		return err
 	}
-	cs := &consoleSession{id: newConsoleID(), owner: identityKey(c.actor), project: st.Project, jail: name, st: st, cancel: cancel, last: time.Now()}
+	now := time.Now()
+	cs := &consoleSession{id: newConsoleID(), owner: identityKey(c.actor), project: st.Project, jail: name, st: st, cancel: cancel,
+		last: now, alone: now}
 	cs.cond = sync.NewCond(&cs.mu)
+	cs.opener = s.laterRC(c)
+	cs.authorized = func() bool { return s.stillAuthorized(cs.opener) }
 	if err := s.consoles.add(cs); err != nil {
 		_ = st.Session.Signal(9)
 		st.Release()
@@ -208,7 +274,14 @@ func (s *Server) handleConsoleOpen(c *rc) error {
 	return nil
 }
 
-// runConsole pumps the command's output into the session and ends it: idle, too long, or finished.
+// laterRC is a copy of the request for checks and audit entries after it has ended: its context no longer ends.
+func (s *Server) laterRC(c *rc) *rc {
+	cc := *c
+	cc.r = c.r.WithContext(context.WithoutCancel(c.r.Context()))
+	return &cc
+}
+
+// runConsole pumps the command's output into the session and ends it: idle, too long, without a viewer, or finished.
 func (s *Server) runConsole(cs *consoleSession) {
 	lim := s.svc.ExecLimitsOf()
 	sess := cs.st.Session
@@ -246,12 +319,33 @@ func (s *Server) runConsole(cs *consoleSession) {
 		defer tick.Stop()
 		tickC = tick.C
 	}
+	grace := s.cfg.ConsoleGrace
+	orphan := time.NewTicker(min(s.cfg.KeepAlive, grace))
+	defer orphan.Stop()
+	var hungUp time.Time
 	var code int
 loop:
 	for {
 		select {
 		case code = <-exited:
 			break loop
+		case <-orphan.C:
+			if !hungUp.IsZero() {
+				if time.Since(hungUp) >= consoleHangupWait {
+					_ = sess.Signal(sigKILL)
+				}
+				continue
+			}
+			why, sig := cs.orphaned(grace)
+			if why == "" {
+				continue
+			}
+			o := *cs.opener
+			o.object = consoleObject(cs.jail, cs.id)
+			s.svc.Audit(context.Background(), storeEntry(&o, "EXEC", cs.project, "console ended: "+why))
+			hungUp = time.Now()
+			_ = sess.Signal(sig)
+			_ = sess.Stdin().Close()
 		case <-maxC:
 			_ = sess.Signal(9)
 		case <-tickC:
@@ -294,6 +388,8 @@ func (s *Server) handleConsoleOutput(c *rc) error {
 		}
 		after = n
 	}
+	later := s.laterRC(c)
+	defer cs.attach(func() bool { return s.stillAuthorized(later) })()
 	_ = http.NewResponseController(c.w).SetWriteDeadline(time.Time{})
 	h := c.w.Header()
 	h.Set("Content-Type", "text/event-stream")
@@ -317,8 +413,12 @@ func (s *Server) handleConsoleOutput(c *rc) error {
 				return
 			case <-ka.C:
 			}
-			// a credential revoked or changed since the session began ends the stream and the session
-			if !s.stillAuthorized(c) {
+			// a credential revoked or changed since the session began ends the stream and the session; the check runs
+			// on a copy whose context does not end, so a viewer that goes away is not taken for a revoked one
+			if ctx.Err() != nil {
+				return
+			}
+			if !s.stillAuthorized(later) {
 				revoked.Store(true)
 				_ = cs.st.Session.Signal(9)
 			}

@@ -1505,6 +1505,10 @@ changed through the helper.
 Browsers cannot perform the `jailops-exec/1` HTTP upgrade, so the web console uses a relay: a session created with
 `POST /api/v1/jails/{name}/console`, input by POST, output as server-sent events (API extension `jail_console`). The
 session is owned by the creating actor and ends with the process, or after the idle or maximum time if `limits.exec_idle` or `limits.exec_max` is set (off by default).
+A session with no attached output stream for 5 minutes (a closed tab, a crash, a lost network) is ended: the command gets
+SIGHUP, and SIGKILL 10 seconds later. The browser reconnects a dropped stream with `Last-Event-ID` and keeps the session
+within that time. The credential check runs every keepalive interval with or without a viewer, so a revoked credential
+ends an unwatched session too. A session that ended holds none of the 8 slots per identity or 64 per host.
 
 **Mounts, links and the start-time recheck (October 2026 audit).** `mount(8)` runs on the host and resolves symbolic links
 in an fstab. A jail's root user owns its tree, so it could replace a directory of it with a link and have a mount point
