@@ -36,6 +36,10 @@ type KindInfo struct {
 	NoDir bool
 	// Extension is the api_extensions name the server must advertise.
 	Extension string
+	// NoDependents kinds are named by no other object, so a failed create or update of one does not stop the later
+	// objects of its host. A backup policy selects jails by their labels when it runs; a host without a backup key
+	// refuses it, and that must not keep the host's volumes and jails from being made.
+	NoDependents bool
 }
 
 // Kinds lists the managed API kinds in dependency order: a kind only refers to
@@ -52,7 +56,7 @@ var Kinds = []KindInfo{
 	{Kind: api.KindAddressSet, Dir: "address-sets", ProjectLevel: true, Extension: "firewall_anchors"},
 	{Kind: api.KindFirewallPolicy, Dir: "firewall-policies", ProjectLevel: true, Extension: "firewall_anchors"},
 	{Kind: api.KindBackupTarget, Dir: "backup-targets", Extension: "backup_policies"},
-	{Kind: api.KindBackupPolicy, Dir: "backup-policies", ProjectLevel: true, Extension: "backup_policies"},
+	{Kind: api.KindBackupPolicy, Dir: "backup-policies", ProjectLevel: true, Extension: "backup_policies", NoDependents: true},
 	// A volume is a dataset of one host; a jail that attaches it comes after it.
 	{Kind: api.KindVolume, Dir: "volumes", HostOnly: true, ProjectLevel: true, Extension: "volumes"},
 	{Kind: api.KindJail, Dir: "jails", HostOnly: true, ProjectLevel: true, Extension: "jails"},

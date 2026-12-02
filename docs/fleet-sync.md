@@ -153,6 +153,14 @@ profile gets them; see "Recipes in a profile" below.
 Only the keys a document **declares** are compared: a key you did not write is not drift. A changed declared key is reported as
 drift and reverted by `sync --apply`.
 
+**A failure stops its host, not the fleet.** `sync --apply` makes each host's objects in dependency order, and the first object
+a host refuses stops that host: the objects after it are `skipped`, because they may need it; the other hosts go on. A backup
+policy is the exception, because nothing names one: a host without a backup key refuses every new or changed backup policy,
+which is then `failed` with the hint, and the volumes, jails and recipes after it are still made. The summary counts the
+policy as failed and `sync` exits 1. Give each host its backup key first (`jailops backup key create` on the host, or
+`jailops backup key import` on a host that lost its key; the key is never in the repository), and the next `sync --apply`
+makes the policy.
+
 ## Recipes
 
 A recipe is configuration **inside** a jail: packages, files, rc variables, services, commands. The recipe itself is the one of
