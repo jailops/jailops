@@ -3,6 +3,7 @@ package apply
 import (
 	"bytes"
 	"context"
+	"io"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -242,5 +243,78 @@ func TestRunRefusesAHostWithAnotherIdentity(t *testing.T) {
 	c, _ := s.Client(ctx, "a")
 	if _, err := c.Networks().Get(ctx, "n"); !api.IsCode(err, api.CodeNotFound) {
 		t.Fatalf("the network was created: %v", err)
+	}
+}
+
+// A backup policy on a host without a backup key is refused; nothing depends on a policy, so the host's later
+// objects are still made, the policy is reported as failed with the hint and the apply fails.
+func TestRunGoesOnAfterAPolicyAHostWithoutBackupKeyRefuses(t *testing.T) {
+	s, srvs := session(t, "a")
+	srvs["a"].SeedProject(api.Project{Metadata: api.ObjectMeta{Name: "p"}})
+	me := api.ObjectMeta{ManagedBy: "sync:" + fleetID}
+	target, policy := me, me
+	target.Name, policy.Name, policy.Project = "vault", "nightly", "p"
+	p := &plan.Plan{FleetID: fleetID, Hosts: []string{"a"}, Items: []plan.Item{
+		{Host: "a", Kind: api.KindBackupTarget, Name: "vault", Action: plan.ActionCreate, Meta: target,
+			Spec: api.BackupTargetSpec{Kind: "node", Address: "https://backup.example.test:8444", Fingerprint: strings.Repeat("ab", 32)}},
+		{Host: "a", Kind: api.KindBackupPolicy, Project: "p", Name: "nightly", Action: plan.ActionCreate, Meta: policy,
+			Spec: api.BackupPolicySpec{Selector: map[string]string{"backup": "nightly"}, Targets: []string{"vault"}, Schedule: "17 2 * * *"}},
+		netItem("a", "after", plan.ActionCreate),
+	}}
+	var out bytes.Buffer
+	res, err := Run(context.Background(), s, p, Options{Out: &out})
+	if err == nil || !strings.Contains(err.Error(), "backup key create") {
+		t.Fatalf("the refused policy must fail the apply with the hint: %v", err)
+	}
+	status := map[string]string{}
+	for _, o := range res.Outcomes {
+		status[o.Item.Name] = o.Status
+	}
+	if status["vault"] != "ok" || status["nightly"] != "failed" || status["after"] != "ok" {
+		t.Fatalf("outcomes: %v\n%s", status, out.String())
+	}
+	if f := res.Failed(); len(f) != 1 || !f[0].Contained {
+		t.Fatalf("failed: %+v", f)
+	}
+	if !strings.Contains(out.String(), "the host goes on") {
+		t.Errorf("progress output: %q", out.String())
+	}
+}
+
+// Only a refusal of the object (invalid, unsupported) is contained. A host that fails inside, cannot be reached or refuses
+// the credential stops at its first failure, so the objects after it are not tried against it and a second backup policy
+// does not wait out the retries of the first.
+func TestRunStopsAfterAHostWideFailureOfABackupPolicy(t *testing.T) {
+	for _, code := range []api.Code{api.CodeInternal, api.CodeForbidden, api.CodeUnauthorized, api.CodeBusy} {
+		t.Run(string(code), func(t *testing.T) {
+			s, srvs := session(t, "a")
+			srvs["a"].SeedProject(api.Project{Metadata: api.ObjectMeta{Name: "p"}})
+			srvs["a"].SeedBackupKey()
+			srvs["a"].FailRequests("POST", "/api/v1/backup-policies", &api.Error{Code: code, Message: "the host failed"}, -1)
+			me := api.ObjectMeta{ManagedBy: "sync:" + fleetID}
+			target, policy := me, me
+			target.Name, policy.Name, policy.Project = "vault", "nightly", "p"
+			p := &plan.Plan{FleetID: fleetID, Hosts: []string{"a"}, Items: []plan.Item{
+				{Host: "a", Kind: api.KindBackupTarget, Name: "vault", Action: plan.ActionCreate, Meta: target,
+					Spec: api.BackupTargetSpec{Kind: "node", Address: "https://backup.example.test:8444", Fingerprint: strings.Repeat("ab", 32)}},
+				{Host: "a", Kind: api.KindBackupPolicy, Project: "p", Name: "nightly", Action: plan.ActionCreate, Meta: policy,
+					Spec: api.BackupPolicySpec{Selector: map[string]string{"backup": "nightly"}, Targets: []string{"vault"}, Schedule: "17 2 * * *"}},
+				netItem("a", "after", plan.ActionCreate),
+			}}
+			res, err := Run(context.Background(), s, p, Options{Out: io.Discard})
+			if err == nil {
+				t.Fatal("the failure was not reported")
+			}
+			status := map[string]string{}
+			for _, o := range res.Outcomes {
+				status[o.Item.Name] = o.Status
+			}
+			if status["nightly"] != "failed" || status["after"] != "skipped" {
+				t.Fatalf("a %s failure of the policy must stop the host: %v", code, status)
+			}
+			if f := res.Failed(); len(f) != 1 || f[0].Contained {
+				t.Fatalf("failed: %+v", f)
+			}
+		})
 	}
 }

@@ -9,7 +9,9 @@
 //     concurrent change is a conflict, never an overwrite.
 //   - Deletes run only with Prune, and only for owned objects.
 //   - On a host, the first failure stops that host (later objects may depend
-//     on it); other hosts continue.
+//     on it); other hosts continue. A failed create or update of a kind no
+//     object depends on (model.KindInfo.NoDependents) is reported and the
+//     host goes on.
 package apply
 
 import (
@@ -20,6 +22,7 @@ import (
 	"strings"
 
 	"jailops.net/jailops/internal/fleet/applylog"
+	"jailops.net/jailops/internal/fleet/model"
 	"jailops.net/jailops/internal/fleet/plan"
 	"jailops.net/jailops/sdk"
 	"jailops.net/jailops/sdk/api"
@@ -40,6 +43,8 @@ type Outcome struct {
 	Item   plan.Item
 	Status string // ok, failed, skipped
 	Err    error
+	// Contained is a failure that did not stop its host: the object is one nothing depends on.
+	Contained bool
 }
 
 // Result of an apply.
@@ -145,8 +150,9 @@ func Run(ctx context.Context, s *plan.Session, p *plan.Plan, opt Options) (Resul
 				return res, err
 			}
 			if err := applyItem(ctx, s, it, me); err != nil {
-				res.add(opt, it, "failed", err)
-				stopped = true
+				c := contained(it, err)
+				res.addOutcome(opt, Outcome{Item: it, Status: "failed", Err: err, Contained: c})
+				stopped = !c
 				continue
 			}
 			res.add(opt, it, "ok", nil)
@@ -189,9 +195,23 @@ func Run(ctx context.Context, s *plan.Session, p *plan.Plan, opt Options) (Resul
 	return res, nil
 }
 
+// contained reports whether a failure of the item leaves the later objects of its host alone: the item is one nothing
+// depends on, and the host refused this object (invalid, unsupported), as a host without a backup key refuses a backup
+// policy. A host that cannot be reached, refuses the credential or fails inside (transport, unauthorized, forbidden,
+// internal, rate_limited, busy) is not refusing one object: the host stops at once, and the next objects are not tried
+// against it.
+func contained(it plan.Item, err error) bool {
+	ki, ok := model.KindOf(it.Kind)
+	if !ok || !ki.NoDependents || (it.Action != plan.ActionCreate && it.Action != plan.ActionUpdate) {
+		return false
+	}
+	return api.IsCode(err, api.CodeInvalid) || api.IsCode(err, api.CodeUnsupported)
+}
+
+// failedOn reports whether a failure stopped the host.
 func failedOn(r Result, host string) bool {
 	for _, o := range r.Outcomes {
-		if o.Status == "failed" && o.Item.Host == host {
+		if o.Status == "failed" && !o.Contained && o.Item.Host == host {
 			return true
 		}
 	}
@@ -199,12 +219,21 @@ func failedOn(r Result, host string) bool {
 }
 
 func (r *Result) add(opt Options, it plan.Item, status string, err error) {
-	r.Outcomes = append(r.Outcomes, Outcome{it, status, err})
+	r.addOutcome(opt, Outcome{Item: it, Status: status, Err: err})
+}
+
+func (r *Result) addOutcome(opt Options, o Outcome) {
+	r.Outcomes = append(r.Outcomes, o)
+	it, status := o.Item, o.Status
 	data := map[string]any{"host": it.Host, "kind": string(it.Kind), "project": it.Project, "name": it.Name, "action": string(it.Action), "status": status}
 	line := fmt.Sprintf("  %-8s %s %s", status, it.Host, it.Ref())
-	if err != nil {
-		data["error"] = err.Error()
-		line += ": " + err.Error()
+	if o.Err != nil {
+		data["error"] = o.Err.Error()
+		line += ": " + o.Err.Error()
+	}
+	if o.Contained {
+		data["contained"] = true
+		line += "; nothing depends on it, the host goes on"
 	}
 	opt.Log.Write(applylog.KindChange, data)
 	fmt.Fprintf(opt.Out, "%s (%s)\n", line, it.Action)
