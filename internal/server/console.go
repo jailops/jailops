@@ -11,6 +11,7 @@ import (
 	"io"
 	"jailops.net/jailops/internal/supervise"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -33,7 +34,8 @@ const (
 	consoleChunk  = 16 << 10
 	// maxConsoleInput bounds one input request.
 	maxConsoleInput = 64 << 10
-	// perIdentity and total bound the open console sessions.
+	// perIdentity and total bound the open console sessions, and apart from them the ended sessions kept for their exit
+	// status.
 	maxConsolesPerIdentity = 8
 	maxConsoles            = 64
 	// consoleGrace is how long a console lives with no viewer: a closed browser tab, a crash or a lost network leaves
@@ -44,6 +46,8 @@ const (
 	consoleGrace      = 5 * time.Minute
 	consoleHangupWait = 10 * time.Second
 	sigHUP, sigKILL   = 1, 9
+	// consoleInvalid is why a session whose credential was revoked, expired or changed is ended.
+	consoleInvalid = "the credential is no longer valid"
 )
 
 type consoleEvent struct {
@@ -67,55 +71,82 @@ type consoleSession struct {
 	size   int
 	next   int64
 	done   bool
+	endAt  time.Time
 	last   time.Time
 
 	// viewers is the number of attached output streams; alone is when the last one went (or when the session began).
 	viewers int
 	alone   time.Time
-	// authorized checks the credential of the last request that opened or watched the session, so that a revoked
-	// credential ends a session nobody watches too. opener is the opening request, for the audit entry.
-	authorized func() bool
-	opener     *rc
+	// cred is the request of the last viewer, or the one that opened the session: its credential is checked while
+	// nobody watches, so that a revoked credential ends such a session too, and it is the actor of the audit entry
+	// that ends it. It goes when the session ends.
+	cred *rc
+	// invalid ends the session for a credential that no longer holds once, whichever stream notices first.
+	invalid sync.Once
 }
 
-// attach records a viewer, with the credential check of its request; the returned function detaches it.
-func (cs *consoleSession) attach(authorized func() bool) func() {
+// attach records a viewer and its request; the returned function detaches it.
+func (cs *consoleSession) attach(c *rc) func() {
 	cs.mu.Lock()
 	cs.viewers++
-	cs.authorized = authorized
+	if !cs.done {
+		cs.cred = c
+	}
 	cs.mu.Unlock()
 	return func() {
 		cs.mu.Lock()
 		cs.viewers--
 		if cs.viewers == 0 {
 			cs.alone = time.Now()
+			cs.shrink()
 		}
 		cs.mu.Unlock()
 	}
 }
 
-// orphaned reports why a session without a viewer must end ("": it goes on): nobody came back within grace (the
-// command gets the hangup), or the credential of the last viewer is no longer valid (the kill, as with a viewer).
-// A session with a viewer is checked by the viewer's stream.
-func (cs *consoleSession) orphaned(grace time.Duration) (why string, sig int) {
+// orphaned reports why a session without a viewer must end ("": it goes on), and the request it is ended for: the
+// credential of the last viewer no longer holds (the kill, as with a viewer), or nobody came back within grace (the
+// command gets the hangup). valid checks the credential without counting as its use. A session with a viewer is
+// checked by the viewer's stream.
+func (cs *consoleSession) orphaned(grace time.Duration, valid func(*rc) bool) (why string, sig int, by *rc) {
 	cs.mu.Lock()
-	viewers, alone, authorized := cs.viewers, cs.alone, cs.authorized
+	viewers, alone, cred := cs.viewers, cs.alone, cs.cred
 	cs.mu.Unlock()
 	switch {
-	case viewers > 0:
-		return "", 0
+	case viewers > 0 || cred == nil:
+		return "", 0, nil
+	case !valid(cred):
+		return consoleInvalid, sigKILL, cred
 	case time.Since(alone) >= grace:
-		return fmt.Sprintf("no viewer for %s", grace), sigHUP
-	case authorized != nil && !authorized():
-		return "the credential was revoked", sigKILL
+		return fmt.Sprintf("no viewer for %s", grace), sigHUP, cred
 	}
-	return "", 0
+	return "", 0, nil
 }
 
 func (cs *consoleSession) ended() bool {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
 	return cs.done
+}
+
+func (cs *consoleSession) endTime() time.Time {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	return cs.endAt
+}
+
+// shrink keeps what an ended session nobody watches is kept for: its exit status and the last consoleChunk of output
+// before it, for a viewer that comes back (Last-Event-ID). cs.mu is held.
+func (cs *consoleSession) shrink() {
+	if !cs.done || cs.viewers > 0 {
+		return
+	}
+	i, size := len(cs.events)-1, 0
+	for i > 0 && size+len(cs.events[i-1].data) <= consoleChunk {
+		i--
+		size += len(cs.events[i].data)
+	}
+	cs.events, cs.size = slices.Clone(cs.events[i:]), size
 }
 
 type consoleRegistry struct {
@@ -131,8 +162,10 @@ func (r *consoleRegistry) add(cs *consoleSession) error {
 	}
 	// a session that ended stays a while for its exit status but holds no slot
 	n, all := 0, 0
+	var gone []*consoleSession
 	for _, o := range r.byID {
 		if o.ended() {
+			gone = append(gone, o)
 			continue
 		}
 		all++
@@ -147,8 +180,31 @@ func (r *consoleRegistry) add(cs *consoleSession) error {
 	case all >= maxConsoles:
 		return api.Errorf(api.CodeBusy, "the host has %d console sessions open", maxConsoles).WithHint(wait)
 	}
+	r.evict(gone, cs.owner)
 	r.byID[cs.id] = cs
 	return nil
+}
+
+// evict bounds the ended sessions that are kept, so that consoles opened and ended in a loop do not pile up: the
+// oldest go first, beyond maxConsolesPerIdentity of owner and maxConsoles in all. r.mu is held.
+func (r *consoleRegistry) evict(gone []*consoleSession, owner string) {
+	slices.SortFunc(gone, func(a, b *consoleSession) int { return a.endTime().Compare(b.endTime()) })
+	mine, all := 0, len(gone)
+	for _, o := range gone {
+		if o.owner == owner {
+			mine++
+		}
+	}
+	for _, o := range gone {
+		if all <= maxConsoles && (o.owner != owner || mine <= maxConsolesPerIdentity) {
+			continue
+		}
+		delete(r.byID, o.id)
+		all--
+		if o.owner == owner {
+			mine--
+		}
+	}
 }
 
 func (r *consoleRegistry) get(id string) *consoleSession {
@@ -210,7 +266,8 @@ func (cs *consoleSession) push(data []byte, exit *int) {
 		cs.events = cs.events[1:]
 	}
 	if exit != nil {
-		cs.done = true
+		cs.done, cs.endAt, cs.cred = true, time.Now(), nil
+		cs.shrink()
 	}
 	cs.cond.Broadcast()
 }
@@ -255,8 +312,7 @@ func (s *Server) handleConsoleOpen(c *rc) error {
 	cs := &consoleSession{id: newConsoleID(), owner: identityKey(c.actor), project: st.Project, jail: name, st: st, cancel: cancel,
 		last: now, alone: now}
 	cs.cond = sync.NewCond(&cs.mu)
-	cs.opener = s.laterRC(c)
-	cs.authorized = func() bool { return s.stillAuthorized(cs.opener) }
+	cs.cred = s.laterRC(c)
 	if err := s.consoles.add(cs); err != nil {
 		_ = st.Session.Signal(9)
 		st.Release()
@@ -274,11 +330,34 @@ func (s *Server) handleConsoleOpen(c *rc) error {
 	return nil
 }
 
-// laterRC is a copy of the request for checks and audit entries after it has ended: its context no longer ends.
+// laterRC is a copy of the request for checks and audit entries after it has ended: its context no longer ends, and
+// it holds neither the response writer nor the body of the request that is over.
 func (s *Server) laterRC(c *rc) *rc {
 	cc := *c
+	cc.w = nil
 	cc.r = c.r.WithContext(context.WithoutCancel(c.r.Context()))
+	cc.r.Body, cc.r.GetBody = http.NoBody, nil
 	return &cc
+}
+
+// auditEnd writes why the session is ended, in the name of the request by.
+func (s *Server) auditEnd(cs *consoleSession, by *rc, why string) {
+	o := *by
+	o.object = consoleObject(cs.jail, cs.id)
+	s.svc.Audit(context.Background(), storeEntry(&o, "EXEC", cs.project, "console ended: "+why))
+}
+
+// endInvalid ends a session whose credential no longer holds, watched or not, once: the audit entry, the kill, and the
+// end of its input for a command that ignores the signal.
+func (s *Server) endInvalid(cs *consoleSession, by *rc) {
+	cs.invalid.Do(func() {
+		if cs.ended() {
+			return
+		}
+		s.auditEnd(cs, by, consoleInvalid)
+		_ = cs.st.Session.Signal(sigKILL)
+		_ = cs.st.Session.Stdin().Close()
+	})
 }
 
 // runConsole pumps the command's output into the session and ends it: idle, too long, without a viewer, or finished.
@@ -322,7 +401,12 @@ func (s *Server) runConsole(cs *consoleSession) {
 	grace := s.cfg.ConsoleGrace
 	orphan := time.NewTicker(min(s.cfg.KeepAlive, grace))
 	defer orphan.Stop()
-	var hungUp time.Time
+	// the kill follows the hangup once, ConsoleHangupWait later; ending stops the checks once one of them was sent
+	kill := time.NewTimer(s.cfg.ConsoleHangupWait)
+	kill.Stop()
+	defer kill.Stop()
+	var killC <-chan time.Time
+	ending := false
 	var code int
 loop:
 	for {
@@ -330,22 +414,25 @@ loop:
 		case code = <-exited:
 			break loop
 		case <-orphan.C:
-			if !hungUp.IsZero() {
-				if time.Since(hungUp) >= consoleHangupWait {
-					_ = sess.Signal(sigKILL)
-				}
+			if ending {
 				continue
 			}
-			why, sig := cs.orphaned(grace)
-			if why == "" {
+			why, sig, by := cs.orphaned(grace, s.stillValid)
+			switch {
+			case why == "":
 				continue
+			case sig == sigKILL:
+				s.endInvalid(cs, by)
+			default:
+				s.auditEnd(cs, by, why)
+				_ = sess.Signal(sigHUP)
+				_ = sess.Stdin().Close()
+				kill.Reset(s.cfg.ConsoleHangupWait)
+				killC = kill.C
 			}
-			o := *cs.opener
-			o.object = consoleObject(cs.jail, cs.id)
-			s.svc.Audit(context.Background(), storeEntry(&o, "EXEC", cs.project, "console ended: "+why))
-			hungUp = time.Now()
-			_ = sess.Signal(sig)
-			_ = sess.Stdin().Close()
+			ending = true
+		case <-killC:
+			_ = sess.Signal(sigKILL)
 		case <-maxC:
 			_ = sess.Signal(9)
 		case <-tickC:
@@ -361,12 +448,15 @@ loop:
 	case <-out:
 	case <-time.After(2 * time.Second):
 	}
-	cs.push(nil, &code)
+	// the jail's exec slot is free before the exit is told, so a client that sees it can open the next session at once
 	_ = sess.Stdin().Close()
 	cs.st.Release()
 	cs.cancel()
-	// the session stays for a short while so that a client that was reading can fetch the exit status
-	time.AfterFunc(2*time.Minute, func() { s.consoles.remove(cs.id) })
+	cs.push(nil, &code)
+	// the session stays for a short while so that a client that was reading can fetch the exit status (the timer holds
+	// its id only: an ended session that is evicted sooner is not kept alive by it)
+	id := cs.id
+	time.AfterFunc(2*time.Minute, func() { s.consoles.remove(id) })
 }
 
 // handleConsoleOutput implements GET /api/v1/jails/<n>/console/<id>/output: the output as server-sent events whose
@@ -389,7 +479,7 @@ func (s *Server) handleConsoleOutput(c *rc) error {
 		after = n
 	}
 	later := s.laterRC(c)
-	defer cs.attach(func() bool { return s.stillAuthorized(later) })()
+	defer cs.attach(later)()
 	_ = http.NewResponseController(c.w).SetWriteDeadline(time.Time{})
 	h := c.w.Header()
 	h.Set("Content-Type", "text/event-stream")
@@ -419,8 +509,8 @@ func (s *Server) handleConsoleOutput(c *rc) error {
 				return
 			}
 			if !s.stillAuthorized(later) {
+				s.endInvalid(cs, later)
 				revoked.Store(true)
-				_ = cs.st.Session.Signal(9)
 			}
 			cs.mu.Lock()
 			cs.cond.Broadcast()

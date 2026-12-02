@@ -45,8 +45,9 @@ type Config struct {
 	RequestTimeout time.Duration
 	// KeepAlive is the SSE comment interval (default 15s).
 	KeepAlive time.Duration
-	// ConsoleGrace replaces how long a console lives without a viewer (default 5m; tests).
-	ConsoleGrace time.Duration
+	// ConsoleGrace replaces how long a console lives without a viewer (default 5m) and ConsoleHangupWait how long its
+	// command has after the hangup before the kill (default 10s) (tests).
+	ConsoleGrace, ConsoleHangupWait time.Duration
 	// Lockout tunes the failed bearer token limiter.
 	Lockout auth.LockoutConfig
 	// NoUI leaves the embedded web UI out.
@@ -99,6 +100,9 @@ func New(cfg Config) (*Server, error) {
 	}
 	if cfg.ConsoleGrace <= 0 {
 		cfg.ConsoleGrace = consoleGrace
+	}
+	if cfg.ConsoleHangupWait <= 0 {
+		cfg.ConsoleHangupWait = consoleHangupWait
 	}
 	s := &Server{cfg: cfg, svc: cfg.Svc, log: cfg.Log, authz: auth.NewAuthorizer(), userNames: map[uint32]string{},
 		hubTr: map[string]*hubTransport{}, tokLim: auth.NewLockout(cfg.Lockout), idem: newIdemTable()}

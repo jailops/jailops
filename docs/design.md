@@ -1507,8 +1507,11 @@ Browsers cannot perform the `jailops-exec/1` HTTP upgrade, so the web console us
 session is owned by the creating actor and ends with the process, or after the idle or maximum time if `limits.exec_idle` or `limits.exec_max` is set (off by default).
 A session with no attached output stream for 5 minutes (a closed tab, a crash, a lost network) is ended: the command gets
 SIGHUP, and SIGKILL 10 seconds later. The browser reconnects a dropped stream with `Last-Event-ID` and keeps the session
-within that time. The credential check runs every keepalive interval with or without a viewer, so a revoked credential
-ends an unwatched session too. A session that ended holds none of the 8 slots per identity or 64 per host.
+within that time. The credential check runs every keepalive interval with or without a viewer, so a revoked or expired
+credential ends an unwatched session too (SIGKILL, the end of its input and one audit entry, as for a watched one). Without
+a viewer the check only reads: it does not extend a web session's idle lease or record a token's use. A session that ended
+holds none of the 8 slots per identity or 64 per host; it stays 2 minutes for its exit status with the last 16 KiB of its
+output, and a new session drops the ended ones beyond 8 of its identity and 64 on the host, oldest first.
 
 **Mounts, links and the start-time recheck (October 2026 audit).** `mount(8)` runs on the host and resolves symbolic links
 in an fstab. A jail's root user owns its tree, so it could replace a directory of it with a link and have a mount point

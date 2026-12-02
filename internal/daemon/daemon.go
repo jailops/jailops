@@ -81,8 +81,9 @@ type Options struct {
 	// KeepAlive and ReadTimeout replace the keepalive interval of long requests (15s) and the read timeout of the
 	// listeners (2m) (tests).
 	KeepAlive, ReadTimeout time.Duration
-	// ConsoleGrace replaces how long a web console lives without a viewer (5m) (tests).
-	ConsoleGrace time.Duration
+	// ConsoleGrace and ConsoleHangupWait replace how long a web console lives without a viewer (5m) and how long its
+	// command has after the hangup before the kill (10s) (tests).
+	ConsoleGrace, ConsoleHangupWait time.Duration
 	// ACMEHTTPClient talks to the ACME CA (tests: a CA of their own); TLSRoots decide whether a certificate comes
 	// from a public CA (nil: the host's roots); ListenChallenge opens the http-01 listener (tests: a free port).
 	ACMEHTTPClient  *http.Client
@@ -369,7 +370,7 @@ func Start(ctx context.Context, opts Options) (*Daemon, error) {
 	// 6. Routes are verified against the permission table here.
 	srv, err := server.New(server.Config{
 		Svc: svc, Log: log, ClientCert: &d.cert, NoUI: !cfg.UI(),
-		MaxBody: cfg.Limits.MaxBodyBytes, RequestTimeout: cfg.Limits.RequestTimeout.Std(), KeepAlive: opts.KeepAlive, ConsoleGrace: opts.ConsoleGrace,
+		MaxBody: cfg.Limits.MaxBodyBytes, RequestTimeout: cfg.Limits.RequestTimeout.Std(), KeepAlive: opts.KeepAlive, ConsoleGrace: opts.ConsoleGrace, ConsoleHangupWait: opts.ConsoleHangupWait,
 		Lockout: auth.LockoutConfig{Threshold: cfg.Limits.AuthFailureThreshold, Now: opts.Now},
 		HSTS:    d.certMgr.HSTS,
 	})
