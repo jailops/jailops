@@ -275,8 +275,9 @@ func (s *localSession) Wait() (int, error) {
 
 // FakeExecer is an in-memory JailExecer for tests. Programs: "echo args",
 // "cat" (stdin to stdout until end of input), "stderr text", "exit N",
-// "sleep" (until signalled) and "tty" (prints the window size, then each
-// resize). Anything else exits 127.
+// "sleep" (until signalled), "nohup" (until SIGKILL: it ignores every other
+// signal and the end of its input) and "tty" (prints the window size, then
+// each resize). Anything else exits 127.
 type FakeExecer struct {
 	mu    sync.Mutex
 	calls []FakeExecCall
@@ -409,6 +410,13 @@ func (s *fakeSession) run(argv []string, o ExecOpts) {
 	case "sleep":
 		sig := <-s.sig
 		s.finish(128 + sig)
+	case "nohup":
+		for sig := range s.sig {
+			if sig == 9 {
+				s.finish(128 + sig)
+				return
+			}
+		}
 	default:
 		if s.errW != nil {
 			fmt.Fprintf(s.errW, "%s: not found\n", argv[0])

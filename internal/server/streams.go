@@ -52,7 +52,14 @@ func identityKey(a service.Actor) string { return a.Kind + ":" + a.Name }
 
 // stillAuthorized checks the credential of a long request again: it must still authenticate the same identity with
 // the same role and scope. Root on the socket and a forwarded hub claim keep the check of their certificate or peer.
-func (s *Server) stillAuthorized(c *rc) bool {
+// The check counts as a use of the credential, as the request itself did: a session's idle lease is extended.
+func (s *Server) stillAuthorized(c *rc) bool { return s.recheck(c, true) }
+
+// stillValid is stillAuthorized on behalf of a client that is not there (a console nobody watches): it writes
+// nothing, so it neither extends a session's lease nor records a token's use.
+func (s *Server) stillValid(c *rc) bool { return s.recheck(c, false) }
+
+func (s *Server) recheck(c *rc, use bool) bool {
 	r := c.r
 	ctx := r.Context()
 	remote, ip := remoteAddr(r)
@@ -76,7 +83,11 @@ func (s *Server) stillAuthorized(c *rc) bool {
 	case "token":
 		h := r.Header.Get("Authorization")
 		_, tok, _ := strings.Cut(h, " ")
-		a, err := s.svc.AuthenticateToken(ctx, strings.TrimSpace(tok), ip)
+		authn := s.svc.AuthenticateToken
+		if !use {
+			authn = s.svc.TokenActor
+		}
+		a, err := authn(ctx, strings.TrimSpace(tok), ip)
 		if err != nil {
 			return false
 		}
@@ -86,7 +97,13 @@ func (s *Server) stillAuthorized(c *rc) bool {
 		if !ok {
 			return false
 		}
-		a, _, err := s.svc.AuthenticateSession(ctx, id, remote)
+		var a service.Actor
+		var err error
+		if use {
+			a, _, err = s.svc.AuthenticateSession(ctx, id, remote)
+		} else {
+			a, err = s.svc.SessionActor(ctx, id, remote)
+		}
 		if err != nil {
 			return false
 		}

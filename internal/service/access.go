@@ -177,8 +177,18 @@ func (s *Service) DeleteToken(ctx context.Context, name string) error {
 	return nil
 }
 
-// AuthenticateToken checks a presented bearer token.
+// AuthenticateToken checks a presented bearer token and records its use.
 func (s *Service) AuthenticateToken(ctx context.Context, secret string, remote netip.Addr) (Actor, error) {
+	return s.tokenActor(ctx, secret, remote, true)
+}
+
+// TokenActor checks a bearer token like AuthenticateToken but records no use: for a check on behalf of a client that
+// is not there.
+func (s *Service) TokenActor(ctx context.Context, secret string, remote netip.Addr) (Actor, error) {
+	return s.tokenActor(ctx, secret, remote, false)
+}
+
+func (s *Service) tokenActor(ctx context.Context, secret string, remote netip.Addr, used bool) (Actor, error) {
 	bad := api.Errorf(api.CodeUnauthorized, "missing or invalid token")
 	if !auth.TokenWellFormed(secret) {
 		return Actor{}, bad
@@ -190,7 +200,9 @@ func (s *Service) AuthenticateToken(ctx context.Context, secret string, remote n
 	if err := auth.CheckTokenUse(t.ExpiresAt, t.AllowFrom, s.now(), remote); err != nil {
 		return Actor{}, err
 	}
-	_ = s.d.DB.Tokens.TouchUsed(ctx, t.ID)
+	if used {
+		_ = s.d.DB.Tokens.TouchUsed(ctx, t.ID)
+	}
 	return Actor{Name: t.Name, Kind: "token", Perm: t.Permission, Remote: remote.String(), Projects: t.Projects, Global: t.Global}, nil
 }
 
@@ -815,6 +827,21 @@ func (s *Service) AuthenticateSession(ctx context.Context, id, remote string) (A
 	if err != nil {
 		return Actor{}, "", api.Errorf(api.CodeUnauthorized, "the session has expired")
 	}
+	return s.sessionActor(ctx, sess, id, remote)
+}
+
+// SessionActor resolves a session cookie value like AuthenticateSession but does not extend the session: for a check
+// on behalf of a client that is not there.
+func (s *Service) SessionActor(ctx context.Context, id, remote string) (Actor, error) {
+	sess, err := s.d.DB.Sessions.Check(ctx, auth.HashSessionID(id))
+	if err != nil {
+		return Actor{}, api.Errorf(api.CodeUnauthorized, "the session has expired")
+	}
+	a, _, err := s.sessionActor(ctx, sess, id, remote)
+	return a, err
+}
+
+func (s *Service) sessionActor(ctx context.Context, sess *store.Session, id, remote string) (Actor, string, error) {
 	u, err := s.d.DB.Users.GetByID(ctx, sess.UserID)
 	if err != nil || u.Disabled {
 		return Actor{}, "", api.Errorf(api.CodeUnauthorized, "the session has expired")
