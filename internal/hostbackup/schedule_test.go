@@ -508,6 +508,36 @@ func TestTheStateScheduleRunsWithoutAPolicy(t *testing.T) {
 	}
 }
 
+func TestTheStateScheduleWaitsForTheKey(t *testing.T) {
+	day := time.Date(2026, 10, 21, 0, 0, 0, 0, time.UTC)
+	r := newRig(t, rigOpts{noKey: true, remote: mustMem(t), cfg: func(c *Config) { c.JitterWindow = -1; c.StateSchedule = "0 3 * * *" }})
+	src := &stateSource{t: t}
+	r.svc.deps.State = src
+	r.clock.Set(day.Add(time.Hour))
+	r.svc.RunDue(bg)
+	r.clock.Set(day.Add(3 * time.Hour))
+	r.svc.RunDue(bg)
+	if n := len(runsOf(t, r, RunBackup)); n != 0 || src.staged != 0 {
+		t.Fatalf("the state was backed up without a key (%d runs, %d staged)", n, src.staged)
+	}
+	if r.svc.HasKey() || r.svc.StateSchedule() != "0 3 * * *" {
+		t.Fatalf("HasKey %v, StateSchedule %q", r.svc.HasKey(), r.svc.StateSchedule())
+	}
+	if _, err := r.svc.CreateKey(bg, CreateKeyOptions{Recipients: []string{r.recipient}}); err != nil {
+		t.Fatal(err)
+	}
+	if !r.svc.HasKey() {
+		t.Fatal("HasKey after the key was created")
+	}
+	r.clock.Set(day.Add(4 * time.Hour))
+	r.svc.RunDue(bg) // the schedule starts now that the key is there
+	r.clock.Set(day.Add(27 * time.Hour))
+	r.svc.RunDue(bg)
+	if n := len(runsOf(t, r, RunBackup)); n != 1 {
+		t.Fatalf("after the key the state runs in its next slot (%d)", n)
+	}
+}
+
 func TestNoStateScheduleNoStateBackup(t *testing.T) {
 	day := time.Date(2026, 10, 21, 0, 0, 0, 0, time.UTC)
 	// schedule off

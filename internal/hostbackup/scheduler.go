@@ -76,6 +76,15 @@ func (s *Service) stateJail() (JailRecord, bool) {
 	return JailRecord{Name: StateJailName, UUID: s.cfg.HostUUID, IsState: true}, true
 }
 
+// StateSchedule is the cron expression of the scheduled state backup, empty when it is off (no state_schedule or no
+// state to back up).
+func (s *Service) StateSchedule() string {
+	if _, ok := s.stateJail(); !ok {
+		return ""
+	}
+	return s.cfg.StateSchedule
+}
+
 // members returns the jails a policy applies to, plus the volumes (see volumeMembers).
 func (s *Service) members(ctx context.Context, p api.BackupPolicy, jails []JailRecord, noVolumes bool) []JailRecord {
 	var out []JailRecord
@@ -188,7 +197,9 @@ func (s *Service) dueJobs(ctx context.Context, now time.Time) ([]job, error) {
 			}
 		}
 	}
-	if st, ok := s.stateJail(); ok && s.cfg.StateSchedule != "" {
+	// Without a key the state backup does not run: it would fail every night. The doctor says so once (backup.key).
+	// s.key is read directly: s.mu is held, and currentKey would lock it again.
+	if st, ok := s.stateJail(); ok && s.cfg.StateSchedule != "" && s.key != nil {
 		consider(api.BackupPolicy{Metadata: api.ObjectMeta{Name: StatePolicy}}, st, RunBackup, s.cfg.StateSchedule)
 	}
 	for key, st := range s.sched {

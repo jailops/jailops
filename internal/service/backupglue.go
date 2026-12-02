@@ -22,7 +22,12 @@ import (
 type BackupAdmin interface {
 	CreateKey(ctx context.Context, recipients []string) (api.BackupKeyCreated, error)
 	EscrowKey(ctx context.Context, recipients []string) error
+	// KeyStatus asks the node whether the key is escrowed; HasKey only reads whether the host holds one and never
+	// waits on the network, so a check before a write uses it. StateSchedule is the cron expression of the scheduled
+	// state backup, empty when it is off.
 	KeyStatus(ctx context.Context) (api.BackupKeyStatus, error)
+	HasKey() bool
+	StateSchedule() string
 	ImportKey(ctx context.Context, in api.BackupKeyImport) (api.BackupKeyImported, error)
 	RunPolicy(ctx context.Context, project, policy string, noVolumes bool) ([]api.BackupRun, error)
 	Verify(ctx context.Context, backupID, depth string) (api.BackupRun, error)

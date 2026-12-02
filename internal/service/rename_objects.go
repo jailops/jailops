@@ -82,7 +82,8 @@ func (s *Service) RenameBackupTarget(ctx context.Context, name string, o RenameO
 }
 
 // RenameBackupPolicy renames a backup policy of the project. Its schedule starts again under the new name, and the
-// backups that were made keep the old name in their records.
+// backups that were made keep the old name in their records. Unlike a create or an update it needs no backup key
+// (requireBackupKey): the spec does not change, so it sets up nothing the host could not run before.
 func (s *Service) RenameBackupPolicy(ctx context.Context, name string, o RenameOptions) (api.Operation, *api.RenameResult, error) {
 	pr, err := s.access(ctx)
 	if err != nil {

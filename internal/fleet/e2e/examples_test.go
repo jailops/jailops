@@ -124,6 +124,7 @@ func pointAtFakes(t *testing.T, src string) string {
 		}
 		name := filepath.Base(filepath.Dir(hf))
 		srv := fake.New(fake.WithHostName(name))
+		srv.SeedBackupKey() // the examples hold backup policies, which a host without the key refuses
 		ts := httptest.NewServer(srv)
 		t.Cleanup(func() { ts.Close(); srv.Close() })
 		doc["spec"] = map[string]any{"url": ts.URL}

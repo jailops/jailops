@@ -87,6 +87,7 @@ func (e *Env) AddHost(name, token string, opts ...fake.Option) *Host {
 	}
 	opts = append(opts, fake.WithHostName(name))
 	srv := fake.New(opts...)
+	srv.SeedBackupKey() // a backup policy is refused on a host without the key, which no fleet file declares
 	ts := httptest.NewServer(srv)
 	e.T.Cleanup(func() { ts.Close(); srv.Close() })
 	h := &Host{Name: name, Server: srv, HTTP: ts, Token: token}

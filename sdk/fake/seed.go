@@ -91,6 +91,13 @@ func (s *Server) SeedBackupPolicy(p api.BackupPolicy) {
 	s.bpolicies.insert(&p, true)
 }
 
+// SeedBackupKey gives the host a backup key, as 'backup key create' does; a backup policy is refused before.
+func (s *Server) SeedBackupKey() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.bkStatus, s.bkDomain = "present", "dom-"+randHex(4)
+}
+
 // SeedBackup stores a backup.
 func (s *Server) SeedBackup(b api.Backup) {
 	s.mu.Lock()

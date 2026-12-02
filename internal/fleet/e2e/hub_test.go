@@ -12,6 +12,8 @@ import (
 // forwards it, so one connection serves the whole fleet.
 func TestHostsThroughAHub(t *testing.T) {
 	h1, h2 := fake.New(fake.WithHostName("h1")), fake.New(fake.WithHostName("h2"))
+	h1.SeedBackupKey() // the fleet holds a backup policy, which a host without the key refuses
+	h2.SeedBackupKey()
 	hub := fake.New(fake.WithHosts(map[string]*fake.Server{"h1": h1, "h2": h2}))
 	ts := httptest.NewServer(hub)
 	t.Cleanup(func() { ts.Close(); hub.Close(); h1.Close(); h2.Close() })

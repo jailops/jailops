@@ -4,17 +4,12 @@ jail/web created
 $ jailops backup target create usb --kind pool --path tank/backup
 backup target/usb created
 
-$ jailops backup policy create nightly --selector env=prod --target usb --schedule 0 2 * * *
-backup policy/nightly created
-
-$ jailops backup run nightly
-! plaintext_denied: this host holds no backup key; nothing leaves the host unencrypted
-! hint: Enable backup encryption, or set allow_plaintext on the target if that is intended. (jailops explain plaintext_denied)
-[exit 2]
-
 $ jailops backup key create --recipient age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq
 <recovery-key>
 ! warning: the recovery key is shown only once and is stored nowhere; write it down now.
+
+$ jailops backup policy create nightly --selector env=prod --target usb --schedule 0 2 * * *
+backup policy/nightly created
 
 $ jailops backup run nightly
 JAIL   TARGET   KIND     RESULT   SNAPSHOT                  SIZE   NEW   DETAIL
