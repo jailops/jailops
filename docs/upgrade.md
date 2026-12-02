@@ -261,19 +261,26 @@ the base system (`su`, `passwd`, `ping`) are outside those paths and kept their 
 because it compares checksums, not modes. From 0.9.7 on a copy into a jail keeps both bits, and no operation copies below a
 jail's tree any more, but nothing repairs a jail that was converted.
 
-In each jail that was converted, list the files whose mode on disk differs from the mode its package recorded:
+In each jail that was converted, list the files whose mode on disk differs from the set-id mode their package recorded (a jail
+without pkg has nothing to check and prints nothing):
 
-    jailops exec NAME --project P -- sh -c 'for n in $(pkg query %n); do pkg query "%n %Fm %Fp" "$n"; done |
-      while read -r n m p; do case $m in [1-7][0-7][0-7][0-7]) ;; *) continue ;; esac;
-      [ -e "$p" ] && [ "$(stat -f %Mp%Lp "$p")" != "$m" ] && echo "$n $p recorded $m on disk $(stat -f %Mp%Lp "$p")"; done'
+    jailops exec NAME --project P -- sh -c 'pkg -N 2>/dev/null || exit 0;
+      for n in $(pkg query %n); do pkg query "%n %Fm %Fp" "$n"; done |
+      while read -r n m p; do case $m in [2-7][0-7][0-7][0-7]) ;; *) continue ;; esac;
+      d=$(stat -f %Mp%03Lp "$p" 2>/dev/null) || continue;
+      [ "$d" != "$m" ] && echo "$n $p recorded $m on disk $d"; done'
 
-Each line names a package, a file, the mode the package recorded and the mode on disk; no output means the jail is intact.
+Each line names a package, a file, the mode the package recorded and the mode on disk. No output means no package file lost a
+set-id bit. The check reads files only: `pkg query` does not give the mode of a directory, so a setgid directory that a
+package owns is not listed; reinstalling its package (below) writes it again.
+
 Reinstall each package the list names, which writes its files with the recorded modes:
 
     jailops exec NAME --project P -- pkg install -fy PACKAGE
 
-Never `chmod` the files by hand: the package's record is the reference. pkg may print "Segmentation fault" when it exits
-from some `pkg query %F...` calls; the list it printed before is complete.
+Never `chmod` the files by hand: the package's record is the reference. `pkg install -f` marks the package as installed on
+purpose; if it was only a dependency, `pkg set -A 1 PACKAGE` marks it automatic again. pkg may print "Segmentation fault" when
+it exits from some `pkg query %F...` calls; the list it printed before is complete.
 
 ## Managed updates
 
