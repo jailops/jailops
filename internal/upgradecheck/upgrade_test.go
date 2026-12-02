@@ -657,10 +657,16 @@ func TestAnObjectNewerThanTheBinaryIsRefused(t *testing.T) {
 
 // Every release tag from v0.8.0 on that is older than the version in version.txt has a fixture: the release pull request of
 // the next release adds the fixture of the tag before it, and adding one is one command (scripts/make-upgrade-fixture.sh). The
-// newest tag is the version of master after its release and is not asked for yet. A local clone without tags (shallow, or
-// a source tarball) skips; in CI (CI or GITHUB_ACTIONS set) no tags is a failure, so that a checkout without tags cannot
-// make the check pass without checking anything: the race job fetches them (fetch-tags in .github/workflows/ci.yml).
+// newest tag is the version of master after its release and is not asked for yet. A copy of the source without a git
+// repository (a tarball, the FreeBSD VM jobs) and a local clone without tags (shallow) skip; in CI (CI or GITHUB_ACTIONS
+// set) a git checkout without tags is a failure, so that it cannot make the check pass without checking anything: the
+// lint and race jobs fetch the tags (fetch-tags in .github/workflows/ci.yml).
 func TestEveryReleaseHasAFixture(t *testing.T) {
+	// A source copy without a git repository (the FreeBSD VM jobs run the tests on a copy of the tree) has no tags to
+	// read and nothing to check: skip. The check runs where the checkout is a git repository (the lint job).
+	if out, err := exec.Command("git", "rev-parse", "--is-inside-work-tree").Output(); err != nil || strings.TrimSpace(string(out)) != "true" {
+		t.Skip("not a git checkout (a source copy has no tags): the fixtures are checked in a git checkout")
+	}
 	out, err := exec.Command("git", "tag", "--list", "v[0-9]*.[0-9]*.[0-9]*").Output()
 	tags := strings.Fields(string(out))
 	if err != nil || len(tags) == 0 {
