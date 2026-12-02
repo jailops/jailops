@@ -82,12 +82,25 @@ func New(t *testing.T, id string, hosts ...string) *Env {
 // token makes the server require it and the host use secret "<name>-token".
 func (e *Env) AddHost(name, token string, opts ...fake.Option) *Host {
 	e.T.Helper()
+	return e.addHost(name, token, true, opts...)
+}
+
+// AddHostWithoutBackupKey is AddHost for a newly enrolled host that has no backup key yet: it refuses backup policies.
+func (e *Env) AddHostWithoutBackupKey(name string) *Host {
+	e.T.Helper()
+	return e.addHost(name, "", false)
+}
+
+func (e *Env) addHost(name, token string, backupKey bool, opts ...fake.Option) *Host {
+	e.T.Helper()
 	if token != "" {
 		opts = append(opts, fake.WithToken(token))
 	}
 	opts = append(opts, fake.WithHostName(name))
 	srv := fake.New(opts...)
-	srv.SeedBackupKey() // a backup policy is refused on a host without the key, which no fleet file declares
+	if backupKey {
+		srv.SeedBackupKey() // a backup policy is refused on a host without the key, which no fleet file declares
+	}
 	ts := httptest.NewServer(srv)
 	e.T.Cleanup(func() { ts.Close(); srv.Close() })
 	h := &Host{Name: name, Server: srv, HTTP: ts, Token: token}

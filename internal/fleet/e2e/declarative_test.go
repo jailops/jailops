@@ -174,3 +174,28 @@ spec:
 	r = mustOK(t, run(t, e, "plan"))
 	contains(t, r.out, "0 create, 0 update, 0 delete")
 }
+
+// The first sync to a newly enrolled host that has no backup key: the host refuses the backup policy, and its volumes
+// and jails, which come after policies, are made all the same. The policy is the one failure, with the hint, and the
+// sync after the key is made converges.
+func TestSyncToAHostWithoutBackupKeyMakesItsJails(t *testing.T) {
+	e := fleettest.New(t, "nokey")
+	h := e.AddHostWithoutBackupKey("h1")
+	e.StandardObjects()
+	e.Jail("h1", "db", "backup: nightly", "")
+	e.Write("shared/backup-targets/vault.yaml", "apiVersion: jailops/v1\nkind: BackupTarget\nmetadata:\n  name: vault\nspec:\n  kind: node\n  address: https://backup.example.test:8444\n  fingerprint: aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899\n")
+	e.Write("projects/"+fleettest.Project+"/backup-policies/nightly.yaml", "apiVersion: jailops/v1\nkind: BackupPolicy\nmetadata:\n  name: nightly\nspec:\n  selector: {backup: nightly}\n  targets: [vault]\n  schedule: \"17 2 * * *\"\n  retention: {daily: 7}\n")
+	r := mustFail(t, run(t, e, "sync", "--apply"), "backup key create")
+	if strings.Contains(r.all(), "an earlier change on this host failed") {
+		t.Fatalf("the refused policy stopped the host:\n%s", r.all())
+	}
+	getJail(t, h, "db")
+	contains(t, r.all(), "failed   h1 BackupPolicy/main/nightly")
+	contains(t, r.all(), "the host goes on")
+	contains(t, r.out, ", 1 failed")
+	// with the key, the next sync makes the policy and nothing else is left
+	h.Server.SeedBackupKey()
+	mustOK(t, run(t, e, "sync", "--apply"))
+	r = mustOK(t, run(t, e, "plan"))
+	contains(t, r.out, "0 create, 0 update, 0 delete")
+}

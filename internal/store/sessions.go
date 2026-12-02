@@ -100,6 +100,30 @@ func (r *Sessions) Validate(ctx context.Context, idHash []byte) (*Session, error
 	return out, nil
 }
 
+// Check returns the live session like Validate but writes nothing: the lease is not extended and an expired
+// session is reported, not deleted. It is for a check on behalf of a client that is not there.
+func (r *Sessions) Check(ctx context.Context, idHash []byte) (*Session, error) {
+	var s Session
+	var c, ls, ie, me int64
+	var disabled int
+	err := r.s.r.QueryRowContext(ctx, `SELECT s.user_id, s.csrf, s.remote, s.created_at, s.last_seen, s.idle_expires, s.max_expires, u.disabled
+		FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id_hash = ?`, idHash).
+		Scan(&s.UserID, &s.CSRF, &s.Remote, &c, &ls, &ie, &me, &disabled)
+	if err == sql.ErrNoRows {
+		return nil, api.Errorf(api.CodeUnauthorized, "no such session")
+	}
+	if err != nil {
+		return nil, err
+	}
+	now := r.s.now()
+	s.IDHash = idHash
+	s.CreatedAt, s.LastSeen, s.IdleExpires, s.MaxExpires = fromTS(c), fromTS(ls), fromTS(ie), fromTS(me)
+	if disabled != 0 || !now.Before(s.IdleExpires) || !now.Before(s.MaxExpires) {
+		return nil, api.Errorf(api.CodeUnauthorized, "session expired")
+	}
+	return &s, nil
+}
+
 // Delete ends one session (logout). Deleting a missing session is not an error.
 func (r *Sessions) Delete(ctx context.Context, idHash []byte) error {
 	return r.s.write(ctx, func(tx *sql.Tx) error {
