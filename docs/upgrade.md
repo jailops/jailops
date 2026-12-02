@@ -251,6 +251,30 @@ POOL/jailops/projects/shop/jails/web` lists them (`jailops:path` is the director
 still runs they are mounted, otherwise `zfs mount` one to read it on the host, and copy what you need into the new
 jail or a volume. Or install the earlier release again, convert the jail there and upgrade again.
 
+### Jails converted by 0.9.0 to 0.9.2
+
+`jailops jail convert --layout thick` of JailOps 0.9.0, 0.9.1 and 0.9.2 (and a conversion back to thin) copied the files
+below `/etc`, `/usr/local`, `/var/db`, `/var/log`, `/var/mail`, `/var/spool`, `/home` and `/root` into the new root without
+their setuid and setgid bits. Owner, the rest of the mode, times and links came across. A program that needs the bit stops
+working: `sudo` from packages refuses to run ("must be owned by uid 0 and have the setuid bit set"). The set-id programs of
+the base system (`su`, `passwd`, `ping`) are outside those paths and kept their bits, and `pkg check -s` does not notice,
+because it compares checksums, not modes. From 0.9.7 on a copy into a jail keeps both bits, and no operation copies below a
+jail's tree any more, but nothing repairs a jail that was converted.
+
+In each jail that was converted, list the files whose mode on disk differs from the mode its package recorded:
+
+    jailops exec NAME --project P -- sh -c 'for n in $(pkg query %n); do pkg query "%n %Fm %Fp" "$n"; done |
+      while read -r n m p; do case $m in [1-7][0-7][0-7][0-7]) ;; *) continue ;; esac;
+      [ -e "$p" ] && [ "$(stat -f %Mp%Lp "$p")" != "$m" ] && echo "$n $p recorded $m on disk $(stat -f %Mp%Lp "$p")"; done'
+
+Each line names a package, a file, the mode the package recorded and the mode on disk; no output means the jail is intact.
+Reinstall each package the list names, which writes its files with the recorded modes:
+
+    jailops exec NAME --project P -- pkg install -fy PACKAGE
+
+Never `chmod` the files by hand: the package's record is the reference. pkg may print "Segmentation fault" when it exits
+from some `pkg query %F...` calls; the list it printed before is complete.
+
 ## Managed updates
 
 Updates are **off for every jail** until you set its update mode:
