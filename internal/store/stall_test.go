@@ -35,56 +35,82 @@ func TestVacuumIntoStallsWrites(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	var (
-		mu      sync.Mutex
-		longest time.Duration
-		count   int
-		stop    = make(chan struct{})
-		wg      sync.WaitGroup
-	)
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		for {
-			select {
-			case <-stop:
-				return
-			default:
+	// One measurement: a writer appends events without a pause while the copy runs. A write that is held by the copy
+	// completes only after it, so the writes that complete while the copy runs tell whether the writer was held: none do
+	// when it is (whatever the copy time and the machine), and many do when it is not, also when one write meets a
+	// pause of the machine. The longest wait of a write that overlaps the copy is for the log.
+	type write struct{ start, end time.Time }
+	measure := func() (copyTime time.Duration, during int, longest time.Duration, copyDir string) {
+		var (
+			mu     sync.Mutex
+			writes []write
+			stop   = make(chan struct{})
+			wg     sync.WaitGroup
+			once   sync.Once
+		)
+		stopWriter := func() { once.Do(func() { close(stop); wg.Wait() }) }
+		defer stopWriter() // also when VacuumInto fails and the test ends with Fatal: the writer must not outlive the store
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				w := write{start: time.Now()}
+				if _, err := s.Events.Append(ctx, api.Event{Type: api.EventLifecycle, Timestamp: time.Now()}); err != nil {
+					t.Error(err)
+					return
+				}
+				w.end = time.Now()
+				mu.Lock()
+				writes = append(writes, w)
+				mu.Unlock()
+				time.Sleep(time.Millisecond)
 			}
-			t0 := time.Now()
-			if _, err := s.Events.Append(ctx, api.Event{Type: api.EventLifecycle, Timestamp: time.Now()}); err != nil {
-				t.Error(err)
-				return
-			}
-			d := time.Since(t0)
-			mu.Lock()
-			count++
-			if d > longest {
-				longest = d
-			}
-			mu.Unlock()
-			time.Sleep(time.Millisecond)
+		}()
+		time.Sleep(50 * time.Millisecond)
+		copyDir = t.TempDir()
+		from := time.Now()
+		if err := s.VacuumInto(ctx, filepath.Join(copyDir, "copy.db")); err != nil {
+			t.Fatal(err)
 		}
-	}()
-	time.Sleep(50 * time.Millisecond)
-	t0 := time.Now()
-	copyDir := t.TempDir()
-	if err := s.VacuumInto(ctx, filepath.Join(copyDir, "copy.db")); err != nil {
-		t.Fatal(err)
+		to := time.Now()
+		stopWriter()
+		copyTime = to.Sub(from)
+		mu.Lock()
+		defer mu.Unlock()
+		for _, w := range writes {
+			if w.end.After(from) && !w.end.After(to) {
+				during++
+			}
+			if w.end.After(from) && w.start.Before(to) && w.end.Sub(w.start) > longest {
+				longest = w.end.Sub(w.start)
+			}
+		}
+		return copyTime, during, longest, copyDir
 	}
-	copyTime := time.Since(t0)
-	close(stop)
-	wg.Wait()
-	fi, _ := os.Stat(s.path)
-	t.Logf("%d audit rows (database %.1f MiB): the copy took %v; %d event appends meanwhile, the longest waited %v", rows, float64(fi.Size())/(1<<20), copyTime.Round(time.Millisecond), count, longest.Round(time.Millisecond))
-	// The copy runs on a reader connection: a write made meanwhile does not wait for it. (On the writer connection the
-	// longest wait was the whole copy.)
-	// (Under the race detector on a loaded machine a write waits a good part of a short copy anyway: the writer held
-	// by the whole copy is the failure, and that is a wait of about the copy time. A copy of a few hundred milliseconds
-	// is within the noise of a scheduler pause, so the bound is checked only for a copy that is clearly longer; raise
-	// JAILOPS_STALL_ROWS to measure it on a machine that copies fast.)
-	if copyTime > 400*time.Millisecond && longest > copyTime*3/4 {
-		t.Errorf("a write waited %v for a database copy that took %v: the copy must not hold the writer", longest, copyTime)
+	// The copy runs on a reader connection: a write made meanwhile does not wait for it. (On the writer connection no
+	// write completed while it ran.) A write held by the copy is the failure and shows in every measurement; a pause of a
+	// loaded machine does not repeat, so a measurement without writes during the copy is repeated and the test fails only
+	// when all of three have none. There is no lower bound on the copy time: a held writer fails at any speed.
+	const minDuring = 3
+	var copyDir string
+	for attempt := 1; ; attempt++ {
+		copyTime, during, longest, dir := measure()
+		copyDir = dir
+		fi, _ := os.Stat(s.path)
+		t.Logf("%d audit rows (database %.1f MiB): the copy took %v; %d writes completed during it, the longest wait of one was %v", rows, float64(fi.Size())/(1<<20), copyTime.Round(time.Millisecond), during, longest.Round(time.Millisecond))
+		if during >= minDuring {
+			break
+		}
+		if attempt == 3 {
+			t.Errorf("only %d writes completed during a database copy of %v, in all %d measurements: the copy must not hold the writer", during, copyTime, attempt)
+			break
+		}
+		t.Logf("measurement %d shows no writes during the copy: measured again (a pause of the machine is not repeated, a held writer is)", attempt)
 	}
 	if v, problems, err := OpenReadOnlyCheck(ctx, filepath.Join(copyDir, "copy.db")); err != nil || len(problems) > 0 || v == 0 {
 		t.Fatalf("the copy: version %d problems %v err %v", v, problems, err)
