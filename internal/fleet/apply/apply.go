@@ -150,7 +150,7 @@ func Run(ctx context.Context, s *plan.Session, p *plan.Plan, opt Options) (Resul
 				return res, err
 			}
 			if err := applyItem(ctx, s, it, me); err != nil {
-				c := contained(it)
+				c := contained(it, err)
 				res.addOutcome(opt, Outcome{Item: it, Status: "failed", Err: err, Contained: c})
 				stopped = !c
 				continue
@@ -195,10 +195,17 @@ func Run(ctx context.Context, s *plan.Session, p *plan.Plan, opt Options) (Resul
 	return res, nil
 }
 
-// contained reports whether a failure of the item leaves the later objects of its host alone.
-func contained(it plan.Item) bool {
+// contained reports whether a failure of the item leaves the later objects of its host alone: the item is one nothing
+// depends on, and the host refused this object (invalid, unsupported), as a host without a backup key refuses a backup
+// policy. A host that cannot be reached, refuses the credential or fails inside (transport, unauthorized, forbidden,
+// internal, rate_limited, busy) is not refusing one object: the host stops at once, and the next objects are not tried
+// against it.
+func contained(it plan.Item, err error) bool {
 	ki, ok := model.KindOf(it.Kind)
-	return ok && ki.NoDependents && (it.Action == plan.ActionCreate || it.Action == plan.ActionUpdate)
+	if !ok || !ki.NoDependents || (it.Action != plan.ActionCreate && it.Action != plan.ActionUpdate) {
+		return false
+	}
+	return api.IsCode(err, api.CodeInvalid) || api.IsCode(err, api.CodeUnsupported)
 }
 
 // failedOn reports whether a failure stopped the host.
