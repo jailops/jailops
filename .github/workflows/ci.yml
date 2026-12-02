@@ -211,6 +211,7 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
+          fetch-tags: true   # for the fixture check below; a tag needs no history
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5   # v7.1.0
         with:
           go-version-file: go.mod
@@ -247,6 +248,10 @@ jobs:
           done
       - run: go vet ./...
       - run: go build ./...
+      # This job runs for a release commit too (release_only skips the race job): a release pull request that changes only
+      # version.txt and forgets the upgrade fixture of the release before still fails here.
+      - name: Every release has its upgrade fixture
+        run: go test -count=1 -run '^TestEveryReleaseHasAFixture$' ./internal/upgradecheck/
       - name: Wire types are current
         run: go run ./scripts/gen-ts -check
       - name: The end-to-end scripts wait for conditions, not for seconds

@@ -664,7 +664,10 @@ func TestEveryReleaseHasAFixture(t *testing.T) {
 	out, err := exec.Command("git", "tag", "--list", "v[0-9]*.[0-9]*.[0-9]*").Output()
 	tags := strings.Fields(string(out))
 	if err != nil || len(tags) == 0 {
-		why := fmt.Sprintf("no release tags to read (git tag: %v)", err)
+		why := "no release tags to read"
+		if err != nil {
+			why = fmt.Sprintf("%s (git tag: %v)", why, err)
+		}
 		if os.Getenv("CI") != "" || os.Getenv("GITHUB_ACTIONS") != "" {
 			t.Fatalf("%s: the checkout of this job must fetch the tags (actions/checkout with fetch-tags: true)", why)
 		}
