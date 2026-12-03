@@ -66,6 +66,21 @@ func TestExecTimeoutKillsGroup(t *testing.T) {
 	}
 }
 
+// The caller's deadline ending a command is the caller's deadline (the helper answers it as such), not a timeout of
+// the command; the command's own timeout is not the caller's deadline.
+func TestExecCallersDeadlineIsNotATimeout(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	_, err := NewExec().Run(ctx, Cmd{Name: "sleep", Args: []string{"30"}, Timeout: time.Minute})
+	if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrTimeout) {
+		t.Fatalf("the caller's deadline: %v", err)
+	}
+	_, err = NewExec().Run(context.Background(), Cmd{Name: "sleep", Args: []string{"30"}, Timeout: 100 * time.Millisecond})
+	if !errors.Is(err, ErrTimeout) || errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the command's own timeout: %v", err)
+	}
+}
+
 func TestExecCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() { time.Sleep(100 * time.Millisecond); cancel() }()

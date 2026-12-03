@@ -658,13 +658,14 @@ func TestAnObjectNewerThanTheBinaryIsRefused(t *testing.T) {
 // Every release tag from v0.8.0 on that is older than the version in version.txt has a fixture: the release pull request of
 // the next release adds the fixture of the tag before it, and adding one is one command (scripts/make-upgrade-fixture.sh). The
 // newest tag is the version of master after its release and is not asked for yet. A copy of the source without a git
-// repository (a tarball, the FreeBSD VM jobs) and a local clone without tags (shallow) skip; in CI (CI or GITHUB_ACTIONS
-// set) a git checkout without tags is a failure, so that it cannot make the check pass without checking anything: the
-// lint and race jobs fetch the tags (fetch-tags in .github/workflows/ci.yml).
+// repository (a tarball, the FreeBSD VM job) and a local clone without tags (shallow) skip; in CI (CI or GITHUB_ACTIONS
+// set) a git checkout without tags, or whose git fails, is a failure, so that it cannot make the check pass without
+// checking anything: the lint and race jobs fetch the tags (fetch-tags in .github/workflows/ci.yml).
 func TestEveryReleaseHasAFixture(t *testing.T) {
-	// A source copy without a git repository (the FreeBSD VM jobs run the tests on a copy of the tree) has no tags to
-	// read and nothing to check: skip. The check runs where the checkout is a git repository (the lint job).
-	if out, err := exec.Command("git", "rev-parse", "--is-inside-work-tree").Output(); err != nil || strings.TrimSpace(string(out)) != "true" {
+	// A source copy without a git repository (no .git at the top of the tree, as version.txt is found) has no tags to
+	// read and nothing to check: skip. Where there is one, git failing is no reason to skip: in CI it fails below. The
+	// FreeBSD VM job removes the .git of its synced copy, which belongs to another user there (.github/workflows/ci.yml).
+	if _, err := os.Stat("../../.git"); errors.Is(err, fs.ErrNotExist) {
 		t.Skip("not a git checkout (a source copy has no tags): the fixtures are checked in a git checkout")
 	}
 	out, err := exec.Command("git", "tag", "--list", "v[0-9]*.[0-9]*.[0-9]*").Output()
@@ -672,10 +673,14 @@ func TestEveryReleaseHasAFixture(t *testing.T) {
 	if err != nil || len(tags) == 0 {
 		why := "no release tags to read"
 		if err != nil {
+			var ee *exec.ExitError
+			if errors.As(err, &ee) {
+				err = fmt.Errorf("%v: %s", err, strings.TrimSpace(string(ee.Stderr)))
+			}
 			why = fmt.Sprintf("%s (git tag: %v)", why, err)
 		}
 		if os.Getenv("CI") != "" || os.Getenv("GITHUB_ACTIONS") != "" {
-			t.Fatalf("%s: the checkout of this job must fetch the tags (actions/checkout with fetch-tags: true)", why)
+			t.Fatalf("%s: git must read the checkout of this job, and the checkout must fetch the tags (actions/checkout with fetch-tags: true)", why)
 		}
 		t.Skipf("%s: run git fetch --tags to check the fixtures", why)
 	}

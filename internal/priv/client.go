@@ -429,11 +429,6 @@ func (c *Client) do(ctx context.Context, op string, args any, o callOpts) (*Fram
 			if cerr := ctx.Err(); cerr != nil {
 				return r.f, nil, cerr
 			}
-			// The helper's request ends at the caller's deadline too (wireDeadline), and its reply can come in
-			// before the timer of ctx has fired: past the deadline, the failure is the deadline's.
-			if dl, ok := ctx.Deadline(); ok && !time.Now().Before(dl) {
-				return r.f, nil, context.DeadlineExceeded
-			}
 			return r.f, nil, fromWire(r.f.Err)
 		}
 		if se != nil {
@@ -454,13 +449,15 @@ func (c *Client) do(ctx context.Context, op string, args any, o callOpts) (*Fram
 	}
 }
 
-// wireDeadline is the deadline of a request as the helper gets it, in whole milliseconds rounded up: never before the
-// caller's own. Rounded down, the helper's request ended up to a millisecond earlier, and its reply ("timed out")
-// arrived before the caller's deadline: the caller could not tell it from a failure of the command (a stop whose
-// unmount budget ran out failed with "internal" instead of warning that the datasets stay mounted).
+// wireDeadline is the deadline of a request as the helper gets it: the wall clock of now plus the time left by the
+// monotonic clock of the caller (the wall time stored in a deadline is the one of when it was made, and a step of the
+// clock since then would move it), in whole milliseconds rounded up, never before the caller's own. A request of the
+// helper that ends at its deadline is answered as the deadline (run.Exec), which the caller tells apart from a failure.
 func wireDeadline(dl time.Time) int64 {
-	ms := dl.UnixMilli()
-	if time.UnixMilli(ms).Before(dl) {
+	now := time.Now()
+	at := now.Add(dl.Sub(now))
+	ms := at.UnixMilli()
+	if time.UnixMilli(ms).Before(at) {
 		ms++
 	}
 	return ms

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -155,14 +156,25 @@ func (s *Service) StopJail(ctx context.Context, name string) error {
 				// are idempotent, and the helper has logged the refusal. A stop never waits for it longer than
 				// stopUnmountBudget in all, whatever the number of datasets: the retries of every dataset share it.
 				// The budget running out is known by the error as well as by budget.Err: the answer of the helper can
-				// come in before the timer of budget has fired.
+				// come in before the timer of budget has fired. The caller's own time running out (a cancel, or its
+				// deadline, which budget inherits when it is the shorter) is the caller's error, never a warning.
 				budget, cancel := context.WithTimeout(ctx, stopUnmountBudget)
 				defer cancel()
 				err := s.unmountTree(budget, name)
-				outOfBudget := budget.Err() != nil || errors.Is(err, context.DeadlineExceeded)
-				if err != nil && (api.IsCode(err, api.CodeBusy) || (outOfBudget && ctx.Err() == nil)) {
+				if err == nil {
+					return nil
+				}
+				if cerr := callerErr(ctx); cerr != nil {
+					return cerr
+				}
+				if api.IsCode(err, api.CodeBusy) || budget.Err() != nil || errors.Is(err, context.DeadlineExceeded) {
 					if s.Warn != nil {
-						s.Warn(ctx, name, "jail-unmount-busy", "the datasets of the stopped jail stay mounted, something still holds them"+s.mountsUnder(ctx, name)+heldBy(err))
+						// what the helper found holding the datasets, or else the mounts below the root
+						held := heldBy(err)
+						if held == "" {
+							held = s.mountsUnder(ctx, name)
+						}
+						s.Warn(ctx, name, "jail-unmount-busy", "the datasets of the stopped jail stay mounted, something still holds them"+held)
 					}
 					return nil
 				}
@@ -358,16 +370,40 @@ func (s *Service) mountsUnder(ctx context.Context, name string) string {
 	return ": " + strings.Join(found, ", ")
 }
 
-// heldBy is what the helper found holding a busy dataset (the "held by:" part of its refusal), on one line; "" when
-// the error names nothing.
+// heldBy is what the helper found holding the busy datasets (the indented lines under "held by:" of each refusal, as
+// many as the error joins), on one line and each once; "" when the error names nothing.
 func heldBy(err error) string {
 	if err == nil {
 		return ""
 	}
-	_, held, ok := strings.Cut(err.Error(), "held by:")
-	if !ok {
+	var held []string
+	in := false
+	for _, l := range strings.Split(err.Error(), "\n") {
+		switch {
+		case strings.TrimSpace(l) == "held by:":
+			in = true
+		case in && strings.HasPrefix(l, "  "):
+			if h := strings.Join(strings.Fields(l), " "); !slices.Contains(held, h) {
+				held = append(held, h)
+			}
+		default:
+			in = false
+		}
+	}
+	if len(held) == 0 {
 		return ""
 	}
-	held = strings.Join(strings.Fields(strings.ReplaceAll(held, "\n", " ; ")), " ")
-	return " (held by: " + strings.Trim(held, " ;") + ")"
+	return " (held by: " + strings.Join(held, " ; ") + ")"
+}
+
+// callerErr is the error of a context that is done or whose deadline has passed, before its timer has fired too; nil
+// while it runs.
+func callerErr(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if dl, ok := ctx.Deadline(); ok && !time.Now().Before(dl) {
+		return context.DeadlineExceeded
+	}
+	return nil
 }

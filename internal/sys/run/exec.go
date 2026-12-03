@@ -58,6 +58,7 @@ func (Exec) Run(ctx context.Context, c Cmd) (Result, error) {
 	if timeout == 0 {
 		timeout = DefaultTimeout
 	}
+	caller := ctx
 	if timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, timeout)
@@ -132,6 +133,11 @@ func (Exec) Run(ctx context.Context, c Cmd) (Result, error) {
 	res.Stderr = stderr.buf.Bytes()
 	if err == nil {
 		return res, nil
+	}
+	// The caller's context ending is the caller's error, not a timeout of the command: the helper's request ends at the
+	// deadline of the daemon's call, and the helper answers it as that deadline, whatever the clocks say on either side.
+	if callerErr := caller.Err(); callerErr != nil {
+		return res, fmt.Errorf("%s: %w", Redact(c), callerErr)
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		if errors.Is(ctxErr, context.DeadlineExceeded) {

@@ -447,6 +447,35 @@ func TestDeadlineOfTheHelperIsNeverBeforeTheCallers(t *testing.T) {
 	}
 }
 
+// A command that the request's deadline ends is answered as the deadline, not as a failure of the helper: the caller
+// gets its deadline also when the helper's request ended before the caller's own clock says so (a step of the wall
+// clock between the two).
+func TestARequestEndedByItsDeadlineIsAnsweredAsTheDeadline(t *testing.T) {
+	e := newEnv(t)
+	e.managedDS("tank/jailops/m")
+	l, err := NewLocal(e.cfg, Deps{ZFS: e.zfs, Jails: e.jails, PF: e.pf, Net: e.net, Runner: sleepRunner{}}, WithoutChown())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.local = l
+	f := e.serve(t, selfPeers())
+	c := rawConn(t, f.sock)
+	WriteFrame(c, &Frame{Kind: KindHello, V: ProtocolVersion})
+	if h, err := ReadFrame(c); err != nil || h.Err != nil {
+		t.Fatalf("%+v %v", h, err)
+	}
+	// no context on this side: the request carries a deadline the caller has not reached
+	WriteFrame(c, &Frame{Kind: KindReq, ID: 1, Op: OpZFSUnmount, Deadline: time.Now().Add(100 * time.Millisecond).UnixMilli(), Args: []byte(`{"name":"tank/jailops/m"}`)})
+	c.SetReadDeadline(time.Now().Add(10 * time.Second))
+	r, err := ReadFrame(c)
+	if err != nil || r.Err == nil {
+		t.Fatalf("%+v %v", r, err)
+	}
+	if r.Err.Ctx != "deadline" || !errors.Is(fromWire(r.Err), context.DeadlineExceeded) {
+		t.Errorf("the request's deadline is answered as %+v", r.Err)
+	}
+}
+
 // sleepRunner runs every command as a sleep of a minute, through the real runner.
 type sleepRunner struct{}
 
