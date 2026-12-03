@@ -2,6 +2,7 @@ package lifecycle
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path"
 	"regexp"
@@ -153,12 +154,15 @@ func (s *Service) StopJail(ctx context.Context, name string) error {
 				// app install) is not a failed stop: the datasets stay mounted until the next start or stop, which
 				// are idempotent, and the helper has logged the refusal. A stop never waits for it longer than
 				// stopUnmountBudget in all, whatever the number of datasets: the retries of every dataset share it.
+				// The budget running out is known by the error as well as by budget.Err: the answer of the helper can
+				// come in before the timer of budget has fired.
 				budget, cancel := context.WithTimeout(ctx, stopUnmountBudget)
 				defer cancel()
 				err := s.unmountTree(budget, name)
-				if err != nil && (api.IsCode(err, api.CodeBusy) || (budget.Err() != nil && ctx.Err() == nil)) {
+				outOfBudget := budget.Err() != nil || errors.Is(err, context.DeadlineExceeded)
+				if err != nil && (api.IsCode(err, api.CodeBusy) || (outOfBudget && ctx.Err() == nil)) {
 					if s.Warn != nil {
-						s.Warn(ctx, name, "jail-unmount-busy", "the datasets of the stopped jail stay mounted, something still holds them"+s.mountsUnder(ctx, name))
+						s.Warn(ctx, name, "jail-unmount-busy", "the datasets of the stopped jail stay mounted, something still holds them"+s.mountsUnder(ctx, name)+heldBy(err))
 					}
 					return nil
 				}
@@ -352,4 +356,18 @@ func (s *Service) mountsUnder(ctx context.Context, name string) string {
 		return ""
 	}
 	return ": " + strings.Join(found, ", ")
+}
+
+// heldBy is what the helper found holding a busy dataset (the "held by:" part of its refusal), on one line; "" when
+// the error names nothing.
+func heldBy(err error) string {
+	if err == nil {
+		return ""
+	}
+	_, held, ok := strings.Cut(err.Error(), "held by:")
+	if !ok {
+		return ""
+	}
+	held = strings.Join(strings.Fields(strings.ReplaceAll(held, "\n", " ; ")), " ")
+	return " (held by: " + strings.Trim(held, " ;") + ")"
 }

@@ -410,6 +410,50 @@ func TestDeadlineReachesTheHelper(t *testing.T) {
 	}
 }
 
+// A command that is still running when the caller's deadline passes is a timeout to the caller, not a failure of the
+// helper: the helper's request must not end before the caller's context does. A deadline just short of a whole
+// millisecond is the worst case: rounded down on the wire, the helper ended its request almost a millisecond early and
+// its "timed out" reply arrived while the caller's context still ran (a stop whose unmount budget ran out then failed
+// with "internal" instead of warning that the datasets stay mounted).
+func TestDeadlineOfTheHelperIsNeverBeforeTheCallers(t *testing.T) {
+	e := newEnv(t)
+	e.managedDS("tank/jailops/m")
+	// the real runner, with sleep standing in for a zfs unmount that does not return: its error is the one a real
+	// command that outlives the request gives ("timed out"), not the context's
+	l, err := NewLocal(e.cfg, Deps{ZFS: e.zfs, Jails: e.jails, PF: e.pf, Net: e.net, Runner: sleepRunner{}}, WithoutChown())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.local = l
+	f := e.serve(t, selfPeers())
+	c, err := Dial(f.sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	for i := 0; i < 5; i++ {
+		dl := time.Now().Truncate(time.Millisecond).Add(50*time.Millisecond + 999*time.Microsecond)
+		ctx, cancel := context.WithDeadline(context.Background(), dl)
+		err := c.Unmount(ctx, "tank/jailops/m")
+		cancel()
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("try %d: the caller got %v, not its own deadline", i, err)
+		}
+	}
+	for _, dl := range []time.Time{time.UnixMilli(1700000000123), time.UnixMilli(1700000000123).Add(time.Nanosecond), time.UnixMilli(1700000000123).Add(999999)} {
+		if got := time.UnixMilli(wireDeadline(dl)); got.Before(dl) || got.Sub(dl) >= time.Millisecond {
+			t.Errorf("wireDeadline(%v) = %v: not the first whole millisecond at or after it", dl, got)
+		}
+	}
+}
+
+// sleepRunner runs every command as a sleep of a minute, through the real runner.
+type sleepRunner struct{}
+
+func (sleepRunner) Run(ctx context.Context, c run.Cmd) (run.Result, error) {
+	return run.NewExec().Run(ctx, run.Cmd{Name: "sleep", Args: []string{"60"}, Timeout: c.Timeout})
+}
+
 func TestJailsExecRoundTrip(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()

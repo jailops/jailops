@@ -325,7 +325,7 @@ func (c *Client) do(ctx context.Context, op string, args any, o callOpts) (*Fram
 
 	req := &Frame{Kind: KindReq, ID: call.id, Op: op, Args: raw}
 	if dl, ok := ctx.Deadline(); ok {
-		req.Deadline = dl.UnixMilli()
+		req.Deadline = wireDeadline(dl)
 	}
 	if a := AdminFrom(ctx); a != nil {
 		req.Admin = &Admin{User: a.User}
@@ -429,6 +429,11 @@ func (c *Client) do(ctx context.Context, op string, args any, o callOpts) (*Fram
 			if cerr := ctx.Err(); cerr != nil {
 				return r.f, nil, cerr
 			}
+			// The helper's request ends at the caller's deadline too (wireDeadline), and its reply can come in
+			// before the timer of ctx has fired: past the deadline, the failure is the deadline's.
+			if dl, ok := ctx.Deadline(); ok && !time.Now().Before(dl) {
+				return r.f, nil, context.DeadlineExceeded
+			}
 			return r.f, nil, fromWire(r.f.Err)
 		}
 		if se != nil {
@@ -447,6 +452,18 @@ func (c *Client) do(ctx context.Context, op string, args any, o callOpts) (*Fram
 		cc.mu.Unlock()
 		return nil, nil, err
 	}
+}
+
+// wireDeadline is the deadline of a request as the helper gets it, in whole milliseconds rounded up: never before the
+// caller's own. Rounded down, the helper's request ended up to a millisecond earlier, and its reply ("timed out")
+// arrived before the caller's deadline: the caller could not tell it from a failure of the command (a stop whose
+// unmount budget ran out failed with "internal" instead of warning that the datasets stay mounted).
+func wireDeadline(dl time.Time) int64 {
+	ms := dl.UnixMilli()
+	if time.UnixMilli(ms).Before(dl) {
+		ms++
+	}
+	return ms
 }
 
 // callJSON runs a call and decodes its result into R.

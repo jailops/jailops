@@ -762,6 +762,10 @@ func (l *Local) mountOp(ctx context.Context, verb, dataset string) error {
 	_, err := l.d.Runner.Run(ctx, run.Cmd{Name: "zfs", Args: []string{verb, dataset}, Timeout: 60 * time.Second})
 	if err != nil {
 		if ee, ok := run.IsExit(err); ok {
+			if verb == "unmount" {
+				// a busy refusal names what holds the mount point (the stop that gives up on it says so)
+				return withHolders(ctx, l.d.Runner, mapZFSMount(ee))
+			}
 			return mapZFSMount(ee)
 		}
 		return err
