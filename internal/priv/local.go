@@ -185,6 +185,8 @@ type Local struct {
 
 	ndp ndpState
 
+	holders holderMemo // what holds the mount points of busy refusals (busyholders.go)
+
 	dnsFail dnsFailure // the last text of the names the resolver would not take (dnsMu)
 
 	hostMu   sync.Mutex                 // one host management request at a time
@@ -481,7 +483,7 @@ func (g zfsGuard) Destroy(ctx context.Context, name string, o zfs.DestroyOpts) e
 		return err
 	}
 	if err := g.l.d.ZFS.Destroy(ctx, name, o); err != nil {
-		return withHolders(ctx, g.l.d.Runner, err)
+		return withHolders(ctx, g.l.d.Runner, &g.l.holders, err)
 	}
 	g.l.grants.forget(name)
 	return nil
@@ -762,6 +764,10 @@ func (l *Local) mountOp(ctx context.Context, verb, dataset string) error {
 	_, err := l.d.Runner.Run(ctx, run.Cmd{Name: "zfs", Args: []string{verb, dataset}, Timeout: 60 * time.Second})
 	if err != nil {
 		if ee, ok := run.IsExit(err); ok {
+			if verb == "unmount" {
+				// a busy refusal names what holds the mount point (the stop that gives up on it says so)
+				return withHolders(ctx, l.d.Runner, &l.holders, mapZFSMount(ee))
+			}
 			return mapZFSMount(ee)
 		}
 		return err

@@ -6,6 +6,7 @@ package zfsadapt
 
 import (
 	"context"
+	"errors"
 	"io"
 	"slices"
 	"strconv"
@@ -56,15 +57,24 @@ func (a *Adapter) DestroyRecursive(ctx context.Context, dataset string) error {
 
 // retryBusy runs fn and, while it fails because a dataset is busy, runs it again for a few seconds. A jail that was
 // just stopped can still be tearing down its processes when its datasets are unmounted or destroyed (seen on two
-// hosts: the delete that followed a stop failed once and worked a minute later).
+// hosts: the delete that followed a stop failed once and worked a minute later). When the caller's time runs out
+// during a try, the answer is the busy refusal of the try before: the dataset is still busy, and the caller (a stop
+// with a budget) tells that apart from a failure. A cancel is the cancel, never "busy".
 func retryBusy(ctx context.Context, fn func() error) error {
 	var err error
 	for i := 0; i < unmountTries; i++ {
-		if err = fn(); err == nil || !isBusy(err) {
+		e := fn()
+		if err != nil && errors.Is(e, context.DeadlineExceeded) {
+			return err
+		}
+		if err = e; err == nil || !isBusy(err) {
 			return err
 		}
 		select {
 		case <-ctx.Done():
+			if errors.Is(ctx.Err(), context.Canceled) {
+				return ctx.Err()
+			}
 			return err
 		case <-time.After(unmountWait):
 		}

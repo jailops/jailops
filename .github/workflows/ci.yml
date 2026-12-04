@@ -583,6 +583,9 @@ jobs:
               exit
             fi
             go version
+            # the synced tree carries the .git of the runner's checkout, owned by the runner's user, which git refuses here
+            # (dubious ownership): the tests get the source copy this tree is (the fixture check is the lint job's)
+            rm -rf .git
             # the Go tests need a PostgreSQL (embedded-postgres has no FreeBSD build): start the packaged one
             sysrc postgresql_enable=YES >/dev/null
             service postgresql oneinitdb >/dev/null 2>&1 || true

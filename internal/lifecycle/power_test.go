@@ -224,6 +224,142 @@ func TestStopDoesNotWaitForABusyRoot(t *testing.T) {
 	}
 }
 
+// lateZFS answers an unmount as the helper does when the stop's unmount budget ran out during the call: with the
+// deadline, before the timer of the budget has fired on this side.
+type lateZFS struct{ ZFS }
+
+func (lateZFS) Unmount(context.Context, string) error {
+	return fmt.Errorf("zfs unmount: %w", context.DeadlineExceeded)
+}
+
+// A stop whose unmount budget runs out is a stop with a warning, also when the answer that says so comes in before
+// the budget's own timer has fired (it failed with "internal: command timed out" in CI).
+func TestStopWhoseUnmountRunsOutOfTimeWarns(t *testing.T) {
+	w := newWorld(t)
+	w.created("web")
+	if err := w.S.StartJail(bg, "alpha_web"); err != nil {
+		t.Fatal(err)
+	}
+	w.S.ZFS = lateZFS{w.S.ZFS}
+	var warned string
+	w.S.Warn = func(_ context.Context, jail, _, what string) { warned = jail + ": " + what }
+	if err := w.S.StopJail(bg, "alpha_web"); err != nil {
+		t.Fatal("an unmount budget that ran out is not a failed stop:", err)
+	}
+	if !strings.Contains(warned, "stay mounted") {
+		t.Errorf("no warning for the datasets that stay mounted: %q", warned)
+	}
+	// what the helper found holding the root is in the warning
+	if got := heldBy(api.Errorf(api.CodeBusy, "cannot unmount '/r': pool or dataset is busy\nheld by:\n  root syslogd 41 wd /r\n  jail demo_web (jid 7) is dying")); got != " (held by: root syslogd 41 wd /r ; jail demo_web (jid 7) is dying)" {
+		t.Errorf("heldBy: %q", got)
+	}
+	if got := heldBy(errors.New("busy")); got != "" {
+		t.Errorf("heldBy of an error that names nothing: %q", got)
+	}
+	// the refusals of several datasets: the holders of each, once, and nothing of the refusals themselves
+	joined := errors.Join(
+		api.Errorf(api.CodeBusy, "cannot unmount '/r': pool or dataset is busy\nheld by:\n  jail demo_web (jid 7) is dying"),
+		api.Errorf(api.CodeBusy, "cannot unmount '/r/data': pool or dataset is busy\nheld by:\n  root sh 52 wd /r/data\n  jail demo_web (jid 7) is dying"))
+	if got := heldBy(joined); got != " (held by: jail demo_web (jid 7) is dying ; root sh 52 wd /r/data)" {
+		t.Errorf("heldBy of joined refusals: %q", got)
+	}
+}
+
+// heldZFS refuses to unmount, naming what holds the root (a mount below it, as the helper lists it).
+type heldZFS struct{ ZFS }
+
+func (heldZFS) Unmount(context.Context, string) error {
+	return api.Errorf(api.CodeBusy, "cannot unmount '"+rootMPt+"': pool or dataset is busy\nheld by:\n  mount: devfs on "+rootMPt+"/dev (devfs)")
+}
+
+// The warning names the holders the helper found, and the mounts below the root only when the helper named nothing:
+// the helper lists those mounts too, and the warning does not name them twice.
+func TestStopWarningNamesTheHoldersOnce(t *testing.T) {
+	w := newWorld(t)
+	w.created("web")
+	if err := w.S.StartJail(bg, "alpha_web"); err != nil {
+		t.Fatal(err)
+	}
+	handle := w.Exec.Handler
+	w.Exec.Handler = func(argv []string) ([]byte, error) {
+		if len(argv) == 2 && argv[0] == "mount" && argv[1] == "-p" {
+			return []byte("devfs " + rootMPt + "/dev devfs rw 0 0\n"), nil
+		}
+		return handle(argv)
+	}
+	inner := w.S.ZFS
+	w.S.ZFS = heldZFS{inner}
+	var warned string
+	w.S.Warn = func(_ context.Context, _, _, what string) { warned = what }
+	if err := w.S.StopJail(bg, "alpha_web"); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(warned, rootMPt+"/dev") != 1 || !strings.Contains(warned, "held by: mount: devfs on") {
+		t.Errorf("the holders are not named once: %q", warned)
+	}
+	// without holders from the helper, the mounts below the root are named
+	w.S.ZFS = inner
+	if err := w.S.StartJail(bg, "alpha_web"); err != nil {
+		t.Fatal(err)
+	}
+	w.S.ZFS = busyZFS{inner}
+	if err := w.S.StopJail(bg, "alpha_web"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(warned, ": devfs "+rootMPt+"/dev") {
+		t.Errorf("the mounts below the root are not named: %q", warned)
+	}
+}
+
+// pastDeadline is a context whose deadline has passed before its timer has fired: Err is still nil.
+type pastDeadline struct{ context.Context }
+
+func (pastDeadline) Deadline() (time.Time, bool) { return time.Now().Add(-time.Millisecond), true }
+
+// cancelZFS cancels the caller's context during the unmount, which then answers busy (the refusal of a try before).
+type cancelZFS struct {
+	ZFS
+	cancel context.CancelFunc
+}
+
+func (c cancelZFS) Unmount(context.Context, string) error {
+	c.cancel()
+	return api.Errorf(api.CodeBusy, "cannot unmount: pool or dataset is busy")
+}
+
+// The caller's own time running out during the unmount is the caller's error, not a warning: its deadline when it is
+// shorter than the unmount budget (also before the timer of its context has fired), and its cancel.
+func TestStopWhoseCallerRunsOutOfTimeFails(t *testing.T) {
+	w := newWorld(t)
+	w.created("web")
+	inner := w.S.ZFS
+	warned := ""
+	w.S.Warn = func(_ context.Context, _, _, what string) { warned = what }
+	for _, z := range []ZFS{lateZFS{inner}, busyZFS{inner}} {
+		w.S.ZFS = inner
+		if err := w.S.StartJail(bg, "alpha_web"); err != nil {
+			t.Fatal(err)
+		}
+		w.S.ZFS = z
+		if err := w.S.StopJail(pastDeadline{bg}, "alpha_web"); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("%T: the caller's deadline is %v", z, err)
+		}
+	}
+	w.S.ZFS = inner
+	if err := w.S.StartJail(bg, "alpha_web"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(bg)
+	defer cancel()
+	w.S.ZFS = cancelZFS{inner, cancel}
+	if err := w.S.StopJail(ctx, "alpha_web"); !errors.Is(err, context.Canceled) {
+		t.Errorf("a cancelled stop is %v", err)
+	}
+	if warned != "" {
+		t.Errorf("warned: %q", warned)
+	}
+}
+
 // forcedJails answers a stop as the helper does when the stop commands of a jail never returned: the jail is removed
 // and the answer says it was forced.
 type forcedJails struct{ Jails }

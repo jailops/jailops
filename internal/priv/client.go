@@ -325,7 +325,7 @@ func (c *Client) do(ctx context.Context, op string, args any, o callOpts) (*Fram
 
 	req := &Frame{Kind: KindReq, ID: call.id, Op: op, Args: raw}
 	if dl, ok := ctx.Deadline(); ok {
-		req.Deadline = dl.UnixMilli()
+		req.Deadline = wireDeadline(dl)
 	}
 	if a := AdminFrom(ctx); a != nil {
 		req.Admin = &Admin{User: a.User}
@@ -447,6 +447,20 @@ func (c *Client) do(ctx context.Context, op string, args any, o callOpts) (*Fram
 		cc.mu.Unlock()
 		return nil, nil, err
 	}
+}
+
+// wireDeadline is the deadline of a request as the helper gets it: the wall clock of now plus the time left by the
+// monotonic clock of the caller (the wall time stored in a deadline is the one of when it was made, and a step of the
+// clock since then would move it), in whole milliseconds rounded up, never before the caller's own. A request of the
+// helper that ends at its deadline is answered as the deadline (run.Exec), which the caller tells apart from a failure.
+func wireDeadline(dl time.Time) int64 {
+	now := time.Now()
+	at := now.Add(dl.Sub(now))
+	ms := at.UnixMilli()
+	if time.UnixMilli(ms).Before(at) {
+		ms++
+	}
+	return ms
 }
 
 // callJSON runs a call and decodes its result into R.
