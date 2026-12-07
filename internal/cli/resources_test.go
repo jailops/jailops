@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"jailops.net/jailops/sdk/api"
 	"jailops.net/jailops/sdk/fake"
@@ -65,6 +66,13 @@ func TestImageUpgrade(t *testing.T) {
 	tr.do("", "image", "upgrade", "freebsd-15", "--to", "freebsd-15-1")
 	tr.do("", "image", "upgrade", "nope")
 	tr.ok("image", "upgrade", "freebsd-15", "--no-wait")
+	// the fake builds the generation in the background of the request: the list is made when it has (a slow machine
+	// is a little late; --no-wait answers before the operation has finished)
+	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		if out, _, _ := h.run("", "image", "generation", "list", "freebsd-15"); strings.Contains(out, "freebsd-15#g4") {
+			break
+		}
+	}
 	tr.ok("image", "generation", "list", "freebsd-15")
 	tr.golden("image_upgrade")
 }
