@@ -199,6 +199,8 @@ rm -f "$poolfile"
 truncate -s "${JAILOPS_E2E_POOL_SIZE:-8G}" "$poolfile"
 check "zpool create" zpool create -m none "$pool" "$poolfile"
 for m in if_epair nullfs pf; do kldload -n $m 2>/dev/null || true; done
+# a kernel that was installed and not booted refuses the modules of the new one: without this the next step only says pf.conf does not parse
+[ -c /dev/pf ] || fail "pf is not in the kernel (/dev/pf is missing): $(kldload pf 2>&1); $(dmesg | grep 'pf.ko' | tail -1)"
 
 step "PF anchors (the one line of PF setup JailOps asks for)"
 touch /etc/pf.conf

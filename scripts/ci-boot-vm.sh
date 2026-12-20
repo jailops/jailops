@@ -4,7 +4,7 @@
 #   sh scripts/ci-boot-vm.sh resolve VERSION          the dated file name of the newest snapshot image (the key of the image cache)
 #   sh scripts/ci-boot-vm.sh fetch VERSION DIR [CACHE]  download it, check its sha256, unpack it to DIR/base.qcow2 (CACHE keeps the download for the next job)
 #   sh scripts/ci-boot-vm.sh boot DIR PORT KEYFILE    boot an overlay of DIR/base.qcow2, ssh as root on 127.0.0.1:PORT
-#   sh scripts/ci-boot-vm.sh update PORT KEYFILE      bring the VM to the newest snapshot of its branch (pkg upgrade; a reboot when the kernel changed)
+#   sh scripts/ci-boot-vm.sh update PORT KEYFILE      bring the VM to the newest snapshot of its branch (pkg upgrade; a reboot when the kernel on disk is not the one that runs)
 #   sh scripts/ci-boot-vm.sh install PORT KEYFILE PKG...   packages the tests need, bounded and tried three times
 #   sh scripts/ci-boot-vm.sh stop DIR                 stop it
 #
@@ -180,9 +180,13 @@ update() {
 		echo "environment: the VM did not update: $(echo "$out" | tail -1) (tested as it is)"; return 0
 	fi
 	# a new kernel runs after a reboot, and the modules of the new one do not load into the old one (pf.ko with it): two snapshots of one
-	# branch have the same version string, so freebsd-version cannot tell; the packages that were upgraded can
+	# branch have the same version string, so freebsd-version cannot tell. The build line of the kernel can (stable/15-n287500-9f3c66d7719b):
+	# the one on disk (what(1)) against the one that runs (uname -v). The packages this upgrade lists are not enough: the image upgrades its
+	# base packages at its first boot (firstboot_pkg_upgrade) and reboots for that only on a BETA, RC or RELEASE, so a STABLE or CURRENT
+	# snapshot comes up with a newer kernel on disk than the one it runs, pf.ko does not load and /dev/pf is missing
 	if printf '%s\n' "$out" | grep -q 'FreeBSD-kernel' ||
-		[ "$(sshq "$port" "$key" 'freebsd-version -k')" != "$(sshq "$port" "$key" 'freebsd-version -r')" ]; then
+		[ "$(sshq "$port" "$key" 'freebsd-version -k')" != "$(sshq "$port" "$key" 'freebsd-version -r')" ] ||
+		[ "$(sshq "$port" "$key" 'what -q /boot/kernel/kernel | head -1')" != "$(sshq "$port" "$key" 'uname -v | sed "s/ *$//"')" ]; then
 		# ssh can answer for a while after the shutdown began: the VM is back when it answers with another boot time
 		boot0=$(sshq "$port" "$key" 'sysctl -n kern.boottime' 2>/dev/null)
 		sshq "$port" "$key" 'shutdown -r now' >/dev/null 2>&1 || true
@@ -192,7 +196,7 @@ update() {
 			sleep 5 # sleep-ok: poll of the VM going down and coming back
 		done
 	fi
-	echo "updated: $(sshq "$port" "$key" 'freebsd-version -kru' | tr '\n' ' ')"
+	echo "updated: $(sshq "$port" "$key" 'freebsd-version -kru; uname -v' | tr '\n' ' ')"
 }
 
 # install PORT KEY PKG...: what the parts need on top of the image. One unreachable mirror must not cost the job its half hour: the

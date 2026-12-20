@@ -1,7 +1,7 @@
 name: FreeBSD ahead
 
 # Every Sunday and on demand: the end-to-end and the packet filter parts on the FreeBSD that is not the gate. The gate is a RELEASE (15.1, in
-# ci.yml). This workflow looks at what comes after it: the snapshot of stable/15 (15.2 before it is released) and 16.0-CURRENT. It is
+# ci.yml). This workflow looks at what comes after it: the newest STABLE and CURRENT snapshots (found in the snapshot index when the run starts). It is
 # not part of `CI ok`, runs on no pull request and blocks nothing: a red run is news to read.
 #
 # The action of ci.yml (vmactions/freebsd-vm) runs releases only, so the VM is started here with qemu and KVM from the official snapshot
@@ -61,8 +61,13 @@ jobs:
         run: |
           which=${WHICH:-both}
           group=${GROUP:-all}
-          jq -nc --arg which "$which" --arg group "$group" '
-            [ {branch: "stable", version: "15.2-STABLE", port: 2240}, {branch: "current", version: "16.0-CURRENT", port: 2241} ]
+          # the newest snapshot directory of each branch, so that no version is written down here: it is 15.2-STABLE and 16.0-CURRENT today
+          index=$(curl -fsS --retry 3 --max-time 60 https://download.freebsd.org/snapshots/VM-IMAGES/)
+          stable=$(printf '%s\n' "$index" | grep -o '[0-9][0-9]*\.[0-9][0-9]*-STABLE' | sort -uV | tail -1)
+          current=$(printf '%s\n' "$index" | grep -o '[0-9][0-9]*\.[0-9][0-9]*-CURRENT' | sort -uV | tail -1)
+          [ -n "$stable" ] && [ -n "$current" ] || { echo "::error::no STABLE or CURRENT directory in the snapshot index"; exit 1; }
+          jq -nc --arg which "$which" --arg group "$group" --arg stable "$stable" --arg current "$current" '
+            [ {branch: "stable", version: $stable, port: 2240}, {branch: "current", version: $current, port: 2241} ]
             | map(select($which == "both" or .branch == $which))
             | map(. as $b | [
                 {group: "e2e",   parts: "e2e:1 e2e:2 e2e:3", pkgs: "curl postgresql17-server"},
