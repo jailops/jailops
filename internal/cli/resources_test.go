@@ -64,7 +64,16 @@ func TestImageUpgrade(t *testing.T) {
 	h.srv.SeedImageCurrent("freebsd-15", false)
 	tr.do("", "image", "upgrade", "freebsd-15", "--to", "freebsd-15-1")
 	tr.do("", "image", "upgrade", "nope")
-	tr.ok("image", "upgrade", "freebsd-15", "--no-wait")
+	// --no-wait answers before the fake has built the generation in the background of the request: the list is made
+	// when the operation has ended
+	out := tr.ok("image", "upgrade", "freebsd-15", "--no-wait")
+	id := uuidRe.FindString(out)
+	if id == "" {
+		t.Fatalf("no operation id in %q", out)
+	}
+	if _, errs, code := h.run("", "op", "wait", id); code != 0 {
+		t.Fatalf("op wait %s exited %d: %s", id, code, errs)
+	}
 	tr.ok("image", "generation", "list", "freebsd-15")
 	tr.golden("image_upgrade")
 }
