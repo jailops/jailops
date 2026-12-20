@@ -19,6 +19,26 @@ func SetPolicyRaw(s *Service, project, name string, spec api.FirewallPolicySpec)
 	return err
 }
 
+// SetProfileRaw stores the spec of a profile as it is, without the checks of the API: a profile that an earlier release
+// stored with a policy that does not exist.
+func SetProfileRaw(s *Service, project, name string, spec api.ProfileSpec) error {
+	_, err := s.profKind.p(project).update(context.Background(), name, AnyGeneration, nil, nil, spec)
+	return err
+}
+
+// SetMandatoryRaw stores the mandatory policies of a project without the checks of the API: a project that made a
+// policy mandatory while a jail still named it.
+func SetMandatoryRaw(s *Service, project string, policies []string) error {
+	o, err := s.projKind.get(project)
+	if err != nil {
+		return err
+	}
+	spec := o.Spec
+	spec.FirewallPolicies = policies
+	_, err = s.projKind.update(context.Background(), project, AnyGeneration, nil, nil, spec)
+	return err
+}
+
 // RenderJail renders the anchor of a jail the way the reconcile loop and the start hooks do.
 func RenderJail(s *Service, project, name string) error {
 	key, err := validate.QualifiedName(project, name)

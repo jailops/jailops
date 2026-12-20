@@ -491,7 +491,11 @@ func (a *app) profileCmd() *cobra.Command {
 		`A profile is a named set of configuration keys and devices (limits, devices,
 boot policy). A jail lists profiles in order ('jailops create --profile base
 --profile web'); later ones override earlier ones and the jail's own keys
-override all of them, device by device. 'jailops config show NAME --expanded'
+override all of them, device by device. A list such as firewall.policies is one
+value: the jail's own list replaces the profile's ('jailops firewall policy
+attach' on a jail that gets its policies from a profile makes the profile's
+list, with the new policy, the jail's own). The policies a profile names exist
+in the project and are not mandatory. 'jailops config show NAME --expanded'
 shows the merged result and where each value came from.
 
 Profiles belong to the current project. With --project host they are

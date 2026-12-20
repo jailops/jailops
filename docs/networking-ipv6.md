@@ -418,10 +418,20 @@ stops when its rule goes.
   (first, as its Policies section, with the rules each has and the default it states) and `jailops jail info` list them in the order they are rendered: the project's marked `(project)`, the managed one
   `(managed)`, then the jail's own. A jail names the policies of its own in `firewall.policies`, a list. One policy is added or taken out at a time:
   `jailops firewall policy attach postgres DB` (several jails may follow) appends it, `jailops firewall policy detach postgres DB` takes it out, and the others stay (the console's
-  Firewall tab does the same, one policy at a time); `jailops firewall policy attachments` lists which policy is attached to which jail. `jailops config set DB firewall.policies postgres,ssh-office` and `--firewall-policy` (more than once) at `jailops create` write the whole list. The mandatory list of a project
+  Firewall tab does the same, one policy at a time); `jailops firewall policy attachments` lists which policy is attached to which jail. `jailops config set DB firewall.policies postgres,ssh-office` and `--firewall-policy` (more than once) at `jailops create` write the whole list.
+  A profile can carry the list too (`jailops profile create base --set firewall.policies=ssh-office`); a jail that sets
+  `firewall.policies` itself has that list instead of the profile's, as with every key a jail sets. Attach and detach change
+  the list the jail has now: on a jail that gets its policies from a profile, the profile's list with the change becomes the
+  jail's own (`attach` says so), so the profile's policies stay, and a later change of the list in the profile no longer
+  reaches that jail; `jailops config unset DB firewall.policies` gives it the profile's list back. A detach that would leave
+  the jail with no list of its own, so that the profile's list with the policy in it applies again, is refused: change the
+  profile then. The mandatory list of a project
   changes the same way with `--mandatory` (`jailops firewall policy attach default --mandatory --project shop`, global admins), and `jailops project set --firewall-policy` writes all of it. A jail cannot name a
   mandatory policy of the project, which is rendered for every jail already, nor a policy that something else manages
-  (a hub), and it names none twice. A policy that no jail names is applied nowhere: `policy show` says `Used by: none` and `policy list` has the column USED BY (the jails by name, or `every jail (project)` for a mandatory policy).
+  (a hub), and it names none twice. A policy that a jail or a profile names is not made mandatory: the refusal names them
+  and the commands that take it out of their lists. A profile names policies that exist in the project and are not
+  mandatory there; a host-level profile is checked for the project of each jail that uses it, and a jail that takes it up
+  in a project without one of its policies is refused with the profile's name. A policy that no jail names is applied nowhere: `policy show` says `Used by: none` and `policy list` has the column USED BY (the jails by name, or `every jail (project)` for a mandatory policy).
 
   **Several policies.** A project has a list of mandatory policies (`jailops project set PROJECT --firewall-policy default
   --firewall-policy monitoring`, `firewall_policies` in a file; an empty value clears the list) and a jail has a list of its
@@ -429,7 +439,8 @@ stops when its rule goes.
   its own heading (`# project policy NAME` or `# policy NAME`, then its comment) and its own rule numbers, so `policy show NAME`
   and the anchor read the same. A default is deny when any policy in play states deny, in each
   direction, and a policy of a jail can open ports but never turn a default deny of the project into allow. A policy that a list
-  names is not deleted (the refusal names who uses it) and is renamed in every list. The usual shape: the project's mandatory
+  names, a jail's or a profile's, is not deleted (the refusal names every jail and profile that holds it, with the commands
+  that take it out) and is renamed in every list. The usual shape: the project's mandatory
   policy `default` (deny inbound, ping allowed) for every jail, and on the PostgreSQL jail `firewall.policies: [postgres]`,
   where `postgres` allows the address set `postgresql-allow` on port 5432; a policy such as `ssh-office` is a block that
   many jails name.

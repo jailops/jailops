@@ -319,3 +319,40 @@ func TestApplyChangeAddsAndRemovesListEntries(t *testing.T) {
 		t.Fatalf("a plain change: %v", err)
 	}
 }
+
+// Add and Remove on a list the jail gets from a profile start from the profile's list, and a Remove that the profile
+// would undo is refused.
+func TestApplyChangeWithProfiles(t *testing.T) {
+	profs := []Profile{{Metadata: ObjectMeta{Name: "base"}, Spec: ProfileSpec{Config: map[string]string{"firewall.policies": "ssh,mon"}}}}
+	var s JailSpec
+	if _, err := ApplyChangeWith(&s, ConfigChange{Add: map[string]string{"firewall.policies": "web"}}, profs); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(s.Firewall.Policies, ","); got != "ssh,mon,web" {
+		t.Fatalf("add: %q", got)
+	}
+	if _, err := ApplyChangeWith(&s, ConfigChange{Remove: map[string]string{"firewall.policies": "ssh"}}, profs); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(s.Firewall.Policies, ","); got != "mon,web" {
+		t.Fatalf("remove: %q", got)
+	}
+	// own [mon]: taking it out leaves no own list, and the profile's has mon
+	s.Firewall.Policies = []string{"mon"}
+	if _, err := ApplyChangeWith(&s, ConfigChange{Remove: map[string]string{"firewall.policies": "mon"}}, profs); err == nil || !strings.Contains(err.Error(), "profile base") {
+		t.Fatalf("a remove the profile undoes: %v", err)
+	}
+	if got := strings.Join(s.Firewall.Policies, ","); got != "mon" {
+		t.Fatalf("a refused change changed the spec: %q", got)
+	}
+	// own [web]: taking it out gives the profile's list back, without web
+	s.Firewall.Policies = []string{"web"}
+	if _, err := ApplyChangeWith(&s, ConfigChange{Remove: map[string]string{"firewall.policies": "web"}}, profs); err != nil || s.Firewall.Policies != nil {
+		t.Fatalf("remove of the last own: %v %q", err, s.Firewall.Policies)
+	}
+	// without profiles ApplyChange is the jail's own list only
+	var bare JailSpec
+	if _, err := ApplyChange(&bare, ConfigChange{Add: map[string]string{"firewall.policies": "web"}}); err != nil || strings.Join(bare.Firewall.Policies, ",") != "web" {
+		t.Fatalf("bare: %v %q", err, bare.Firewall.Policies)
+	}
+}

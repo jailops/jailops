@@ -299,7 +299,7 @@ func (s *Service) emptyRefCaveats(project string, jails ...*api.Jail) []string {
 	}
 	for _, j := range jails {
 		if j != nil {
-			for _, n := range j.Spec.Firewall.Policies {
+			for _, n := range s.effective(*j).Firewall.Policies {
 				used[n] = true
 			}
 		}

@@ -96,7 +96,9 @@ Every jail has a link of its own, so jails never share a network segment:
   `jailops firewall show JAIL` says which policy sets each default.
   `jailops firewall policy attachments` lists every policy of every jail in the order pf renders them, with where each
   comes from (`project`, `jail` or `profile:NAME`), its position and the defaults it states; a jail with no policy is named
-  under the table. `--policy`, `--jail` and `-l KEY=VALUE` narrow it down. A jail that is closed by the project's floor
+  under the table. A jail's own `firewall.policies` replaces the list its profile gives; `jailops firewall policy attach`
+  on a jail that gets its list from a profile keeps the profile's policies by making them the jail's own list, with the new
+  one after them ([networking-ipv6.md](networking-ipv6.md) has the rules for profiles and mandatory policies). `--policy`, `--jail` and `-l KEY=VALUE` narrow it down. A jail that is closed by the project's floor
   because a policy was never attached shows with the floor only.
 - **There is no layer 2 between jails.** Multicast, mDNS, VRRP/CARP and other non-IP protocols do not pass from one jail to
   another. Services that need to find each other use addresses or DNS.

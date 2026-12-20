@@ -621,6 +621,12 @@ func (s *Service) UpdateProject(ctx context.Context, name string, in api.Project
 			}
 			return api.Project{}, err
 		}
+		// a jail or a profile that names the policy as well would render it twice, and a jail could not be changed
+		// any more while its list names a mandatory policy (checkPolicyNames)
+		if l := s.policyListers(name, pn); !l.none() {
+			return api.Project{}, api.Errorf(api.CodePreconditionFailed, "firewall policy %q cannot be made mandatory while it is %s", pn, l.describe()).
+				WithHint(l.hint(pn) + "; then make it mandatory")
+		}
 	}
 	if err := s.checkProjectRefs(name, in.Spec, name); err != nil {
 		return api.Project{}, err
@@ -866,7 +872,7 @@ func (s *Service) admit(ctx context.Context, p project, key string, spec *api.Ja
 		return nil, err
 	}
 	api.NormalizeDevices(spec)
-	eff, _ := api.ExpandedConfig(*spec, profs)
+	eff, sources := api.ExpandedConfig(*spec, profs)
 	if err := s.checkSealedEnv(eff.Env); err != nil {
 		return nil, err
 	}
@@ -962,7 +968,11 @@ func (s *Service) admit(ctx context.Context, p project, key string, spec *api.Ja
 		return nil, notFound("image", ref.Name)
 	}
 	eff.Storage = spec.Storage
-	if err := s.checkJailRefs(p.Meta.Name, eff); err != nil {
+	_, jailName := validate.SplitQualified(key)
+	if isNew {
+		jailName = "" // nothing to detach from yet
+	}
+	if err := s.checkJailRefs(p.Meta.Name, jailName, eff, sources["firewall.policies"]); err != nil {
 		return nil, err
 	}
 	s.quotaMu.Lock()

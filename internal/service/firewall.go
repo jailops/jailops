@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -252,10 +253,94 @@ func (s *Service) DeletePolicy(ctx context.Context, name string, expect int64) e
 		return api.Errorf(api.CodeBusy, "firewall policy %q is a mandatory policy of project %q", name, p.Meta.Name).
 			WithHint("take it out of spec.firewall_policies of the project first")
 	}
-	if use := s.policyUse(p.Meta.Name, name); len(use.UsedBy) > 0 {
-		return api.Errorf(api.CodeBusy, "firewall policy %q is used by jail %q", name, use.UsedBy[0])
+	// Every user is named, so one refusal tells what to change: a profile that names the policy holds it too, or a jail
+	// created with that profile later would fail on a policy that is gone.
+	if l := s.policyListers(p.Meta.Name, name); !l.none() {
+		return api.Errorf(api.CodeBusy, "firewall policy %q is %s", name, l.describe()).WithHint(l.hint(name)).WithDetail("jails", strings.Join(append(append([]string(nil), l.own...), l.viaProfile...), ","))
 	}
 	return ks.delete(ctx, name, expect)
+}
+
+// policyListers are the names that hold a policy of a project apart from the project's mandatory list.
+type policyListers struct {
+	own          []string // jails whose own list names it
+	viaProfile   []string // jails that get it from a profile
+	profiles     []string // profiles of the project that name it
+	hostProfiles []string // host-level profiles that name it (for the jails of every project)
+}
+
+func (l policyListers) none() bool {
+	return len(l.own)+len(l.viaProfile)+len(l.profiles)+len(l.hostProfiles) == 0
+}
+
+// policyListers says who names policy name of project.
+func (s *Service) policyListers(project, name string) policyListers {
+	var l policyListers
+	for _, j := range s.projectJails(project) {
+		switch {
+		case slices.Contains(j.Spec.Firewall.Policies, name):
+			l.own = append(l.own, j.Metadata.Name)
+		case slices.Contains(s.effective(j).Firewall.Policies, name):
+			l.viaProfile = append(l.viaProfile, j.Metadata.Name)
+		}
+	}
+	naming := func(proj string) []string {
+		var out []string
+		profs, _ := s.profKind.p(proj).list()
+		for _, o := range profs {
+			if slices.Contains(configList(o.Spec.Config["firewall.policies"]), name) {
+				out = append(out, o.Meta.Name)
+			}
+		}
+		sort.Strings(out)
+		return out
+	}
+	l.profiles, l.hostProfiles = naming(project), naming(api.HostProfileProject)
+	return l
+}
+
+// describe says who holds the policy: "attached to jail db and named by profile base (jail web gets it from there)".
+func (l policyListers) describe() string {
+	plural := func(one string, n []string) string {
+		if len(n) > 1 {
+			one += "s"
+		}
+		return one + " " + strings.Join(n, ", ")
+	}
+	var parts []string
+	if len(l.own) > 0 {
+		parts = append(parts, "attached to "+plural("jail", l.own))
+	}
+	if len(l.profiles) > 0 {
+		parts = append(parts, "named by "+plural("profile", l.profiles))
+	}
+	if len(l.hostProfiles) > 0 {
+		parts = append(parts, "named by host-level "+plural("profile", l.hostProfiles))
+	}
+	out := strings.Join(parts, " and ")
+	if len(l.viaProfile) > 0 {
+		verb := " gets"
+		if len(l.viaProfile) > 1 {
+			verb = " get"
+		}
+		out += " (" + plural("jail", l.viaProfile) + verb + " it from a profile)"
+	}
+	return out
+}
+
+// hint names the commands that take the policy out of every list that holds it.
+func (l policyListers) hint(policy string) string {
+	var steps []string
+	if len(l.own) > 0 {
+		steps = append(steps, fmt.Sprintf("jailops firewall policy detach %s %s", policy, strings.Join(l.own, " ")))
+	}
+	for _, p := range l.profiles {
+		steps = append(steps, "jailops profile edit "+p)
+	}
+	for _, p := range l.hostProfiles {
+		steps = append(steps, "jailops profile edit "+p+" --project host")
+	}
+	return "take it out of each list first: " + strings.Join(steps, "; ")
 }
 
 // fwRefs is what a reference in a rule or in an address set resolves against: the address sets of the project
@@ -603,10 +688,11 @@ func refuseHostAllowOut(spec api.FirewallPolicySpec) error {
 	return nil
 }
 
-// openInboundWarning says when a jail's own policy allows traffic in from named sources but no policy of the jail states
+// openInboundWarning says when a policy of a jail (its own or its profile's) allows traffic in from named sources but no policy of the jail states
 // deny for inbound: the allow rule then restricts nothing, every source on the jail's network reaches the jail.
 func (s *Service) openInboundWarning(j api.Jail) string {
-	if len(j.Spec.Firewall.Policies) == 0 {
+	own := s.effective(j).Firewall.Policies // a profile's policies are the jail's as well
+	if len(own) == 0 {
 		return ""
 	}
 	project := j.Metadata.Project
@@ -618,7 +704,7 @@ func (s *Service) openInboundWarning(j api.Jail) string {
 			}
 		}
 	}
-	for _, pn := range j.Spec.Firewall.Policies {
+	for _, pn := range own {
 		if p, err := s.polKind.p(project).get(pn); err == nil {
 			specs = append(specs, namedSpec{name: pn, spec: p.Spec})
 		}

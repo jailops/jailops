@@ -46,8 +46,8 @@ func (a *app) policyAttachments() *cobra.Command {
 		Short: "List which firewall policy is attached to which jail",
 		Long: `One row per jail and policy, in the order the policies are rendered into the jail's anchor: the mandatory policies of the
 project first (SOURCE project), then the policies of the jail itself (SOURCE jail) or, when the jail has none of its own, the
-ones its profile gives (SOURCE profile:NAME). # is the position. A policy that is both mandatory and attached to a jail
-shows twice, as it is rendered. DEFAULT-IN and DEFAULT-OUT are what the policy states, - when it states nothing.
+ones its profile gives (SOURCE profile:NAME). # is the position. A mandatory policy shows once, as the project's, where
+it is rendered. DEFAULT-IN and DEFAULT-OUT are what the policy states, - when it states nothing.
 A jail that is not in the list has no policy at all and is open to the jails of its project. --policy and --jail (each
 repeatable) and -l select what is shown; -o wide adds PROJECT; -o name prints the jails.`,
 		Example: "jailops firewall policy attachments\njailops firewall policy attachments --policy web-public\njailops firewall policy attachments -c jail,policy,source --sort policy\njailops firewall policy attachments -l env=prod -o json",
@@ -209,13 +209,13 @@ func (a *app) collectAttachments(ctx context.Context, c *sdk.Client, only, jails
 		switch {
 		case len(own) > 0:
 			for _, n := range own {
-				if _, ok := byName[n]; ok {
+				if _, ok := byName[n]; ok && !slices.Contains(mandatory, n) {
 					add(n, "jail", "")
 				}
 			}
 		case len(j.Spec.Profiles) > 0:
 			for _, n := range a.profilePolicies(ctx, c, name, pols) {
-				if _, ok := byName[n.policy]; ok {
+				if _, ok := byName[n.policy]; ok && !slices.Contains(mandatory, n.policy) {
 					add(n.policy, "profile", n.profile)
 				}
 			}

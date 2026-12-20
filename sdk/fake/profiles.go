@@ -30,6 +30,10 @@ func (s *Server) setupProfiles() {
 			}
 			return api.Errorf(api.CodeInvalid, "%v", err)
 		}
+		// a host-level profile names the policies of whichever project its jail is in: checked when a jail takes it up
+		if p.Metadata.Project != api.HostProfileProject {
+			return s.checkPolicyNames(p.Metadata.Project, "", profilePolicies(p.Spec), p.Metadata.Name)
+		}
 		return nil
 	}
 	k.beforeDelete = func(p *api.Profile) *api.Error {
@@ -85,8 +89,13 @@ func (s *Server) jailConfig(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		spec := j.Spec
-		if _, err := api.ApplyChange(&spec, *ch); err != nil {
+		if _, err := api.ApplyChangeWith(&spec, *ch, s.profilesFor(j.Metadata.Project, spec.Profiles)); err != nil {
 			return reply{err: err.(*api.Error)}
+		}
+		next := *j
+		next.Spec = spec
+		if e := s.checkJailPolicies(&next, j); e != nil {
+			return reply{err: e}
 		}
 		op := s.startOp(rc.project, "jails.config", "Configure jail "+name, map[string][]string{"jails": {"/api/v1/jails/" + name}}, func() (any, *api.Error) {
 			cur := s.jails.items[key]
@@ -94,7 +103,7 @@ func (s *Server) jailConfig(w http.ResponseWriter, r *http.Request) {
 				return nil, notFound("jail", name)
 			}
 			spec := cur.Spec
-			keys, err := api.ApplyChange(&spec, *ch)
+			keys, err := api.ApplyChangeWith(&spec, *ch, s.profilesFor(cur.Metadata.Project, spec.Profiles))
 			if err != nil {
 				return nil, err.(*api.Error)
 			}

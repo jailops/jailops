@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -97,11 +98,24 @@ func (s *Service) CreateProfile(ctx context.Context, in api.Profile) (api.Profil
 	if err := s.checkProfile(in.Metadata.Name, in.Spec); err != nil {
 		return api.Profile{}, err
 	}
+	if err := s.checkProfilePolicies(proj, in.Metadata.Name, in.Spec); err != nil {
+		return api.Profile{}, err
+	}
 	if err := s.profileAdmin(ctx, in.Spec); err != nil {
 		return api.Profile{}, err
 	}
 	o, err := ks.create(ctx, in.Metadata, in.Spec)
 	return profToAPI(o), err
+}
+
+// checkProfilePolicies checks the firewall policies a profile of a project names as a jail's are checked: each exists in
+// the project and is not mandatory there. A host-level profile names the policies of whichever project its jail is in:
+// readmitProfile checks them for each jail that uses it, and a jail that takes it up later is checked when it does.
+func (s *Service) checkProfilePolicies(project, name string, spec api.ProfileSpec) error {
+	if project == api.HostProfileProject {
+		return nil
+	}
+	return s.checkPolicyNames(project, "", configList(spec.Config["firewall.policies"]), name)
 }
 
 // profileAdmin refuses admin-only keys (device nodes) to a caller below the admin role.
@@ -135,6 +149,9 @@ func (s *Service) UpdateProfile(ctx context.Context, name string, in api.Profile
 		return api.Profile{}, notFound("profile", name)
 	}
 	if err := s.checkProfile(name, in.Spec); err != nil {
+		return api.Profile{}, err
+	}
+	if err := s.checkProfilePolicies(proj, name, in.Spec); err != nil {
 		return api.Profile{}, err
 	}
 	if err := s.profileAdmin(ctx, in.Spec); err != nil {
@@ -228,10 +245,23 @@ func (s *Service) readmitProfile(ctx context.Context, proj, name string, spec ap
 		}
 		own := j.Spec
 		own.Network = append([]api.NetworkAttach(nil), own.Network...)
-		eff, _ := api.ExpandedConfig(own, profs)
+		eff, src := api.ExpandedConfig(own, profs)
 		who := jailDisplay(j.Metadata.Project, j.Metadata.Name)
 		if err := validate.JailSpec(j.Metadata.Name, eff); err != nil {
 			return api.Errorf(api.CodeInvalid, "jail %q would no longer be valid: %v", who, err)
+		}
+		// the policies the profile gives the jail exist in the jail's project and are not mandatory there (a host-level
+		// profile is checked here only, for each project it reaches)
+		if src["firewall.policies"] == name {
+			if err := s.checkPolicyNames(j.Metadata.Project, "", eff.Firewall.Policies, name); err != nil {
+				var ae *api.Error
+				if errors.As(err, &ae) {
+					c := *ae
+					c.Message = fmt.Sprintf("jail %q would no longer be rendered: %s", who, ae.Message)
+					return &c
+				}
+				return err
+			}
 		}
 		po, err := s.projKind.get(j.Metadata.Project)
 		if err != nil {
@@ -356,16 +386,21 @@ func (s *Service) resolveProfiles(project string, names []string) ([]api.Profile
 // profiles. A profile that has disappeared is skipped (the jail keeps
 // running; a doctor check reports it).
 func (s *Service) effective(j api.Jail) api.JailSpec {
+	eff, _ := api.ExpandedConfig(j.Spec, s.profilesOf(j.Metadata.Project, j.Spec.Profiles))
+	return eff
+}
+
+// profilesOf loads the profiles a jail of project names that exist, in its order (see effective).
+func (s *Service) profilesOf(project string, names []string) []api.Profile {
 	var profs []api.Profile
-	for _, n := range j.Spec.Profiles {
-		if o, err := s.profKind.p(j.Metadata.Project).get(n); err == nil {
+	for _, n := range names {
+		if o, err := s.profKind.p(project).get(n); err == nil {
 			profs = append(profs, profToAPI(o))
 		} else if o, err := s.profKind.p(api.HostProfileProject).get(n); err == nil {
 			profs = append(profs, profToAPI(o))
 		}
 	}
-	eff, _ := api.ExpandedConfig(j.Spec, profs)
-	return eff
+	return profs
 }
 
 // validateJail validates the effective spec of a jail, so a device that a
@@ -487,7 +522,7 @@ func (s *Service) ConfigureJail(ctx context.Context, name string, ch api.ConfigC
 		return api.Operation{}, notFound("jail", name)
 	}
 	had := scheduledBaseUpgrade(pre.Spec)
-	if _, err := api.ApplyChange(&pre.Spec, ch); err != nil {
+	if _, err := api.ApplyChangeWith(&pre.Spec, ch, s.profilesOf(p.Meta.Name, pre.Spec.Profiles)); err != nil {
 		return api.Operation{}, err
 	}
 	// refused before the operation, as admit refuses it in the update path
@@ -504,7 +539,7 @@ func (s *Service) ConfigureJail(ctx context.Context, name string, ch api.ConfigC
 				return nil, notFound("jail", name)
 			}
 			spec := cur.Spec
-			keys, err := api.ApplyChange(&spec, ch)
+			keys, err := api.ApplyChangeWith(&spec, ch, s.profilesOf(p.Meta.Name, spec.Profiles))
 			if err != nil {
 				return nil, err
 			}

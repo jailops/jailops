@@ -23,14 +23,20 @@ func (a *app) policyAttach(attach bool) *cobra.Command {
 	use, short, long, example := "attach POLICY JAIL...", "Attach a firewall policy to jails",
 		`Add POLICY to the policies of each jail, after the ones it has: only that name changes, the rest of the list stays as it
 is, and a jail that has the policy already is left alone and named. The policies are rendered in the order of the list
-(the project's mandatory ones first); 'jailops firewall show JAIL' lists them. With --mandatory POLICY goes into the
-mandatory list of the project instead (global admins), and every jail of the project is rendered with it.`,
+(the project's mandatory ones first); 'jailops firewall show JAIL' lists them. A jail that gets its policies from a
+profile keeps them: the profile's list with POLICY after it becomes the jail's own list, which replaces the profile's
+as every key the jail sets does, so a later change of that list in the profile no longer reaches the jail
+('jailops config unset JAIL firewall.policies' gives it back). With --mandatory POLICY goes into the mandatory list of
+the project instead (global admins), and every jail of the project is rendered with it; a policy that a jail or a
+profile still names is refused there, with the names.`,
 		"jailops firewall policy attach web-public web\njailops firewall policy attach ssh-office web db mail\njailops firewall policy attach default --mandatory --project shop"
 	if !attach {
 		use, short = "detach POLICY JAIL...", "Detach a firewall policy from jails"
 		long = `Take POLICY out of the policies of each jail; the other policies stay. A jail that does not have it is left alone and
-named. With --mandatory POLICY leaves the mandatory list of the project instead (global admins). The policy itself is
-not deleted: 'jailops firewall policy delete' does that.`
+named. For a jail that gets its policies from a profile, the rest of the profile's list becomes the jail's own; when that
+would leave the jail with no list of its own, the profile's list applies again, POLICY with it, so the detach is refused
+and the profile is where to change it. With --mandatory POLICY leaves the mandatory list of the project instead (global
+admins). The policy itself is not deleted: 'jailops firewall policy delete' does that.`
 		example = "jailops firewall policy detach web-public web\njailops firewall policy detach default --mandatory --project shop"
 	}
 	cmd := &cobra.Command{
@@ -48,7 +54,7 @@ not deleted: 'jailops firewall policy delete' does that.`
 			jails, err := collect(c.Jails().List(ctx))
 			var out []string
 			for _, j := range jails {
-				if slices.Contains(j.Spec.Firewall.Policies, args[0]) != attach {
+				if slices.Contains(jailPolicies(ctx, c, j), args[0]) != attach {
 					out = append(out, j.Metadata.Name)
 				}
 			}
@@ -88,13 +94,20 @@ not deleted: 'jailops firewall policy delete' does that.`
 // policyOnJail adds or removes one policy of one jail. The server reads the list and writes it under the jail's lock, so
 // a change made at the same time is not lost; the read here only decides what is said.
 func (a *app) policyOnJail(ctx context.Context, c *sdk.Client, policy, jail string, attach bool) error {
-	j, err := c.Jails().Get(ctx, jail)
+	ex, err := c.Jails().Expanded(ctx, jail)
 	if err != nil {
 		return err
 	}
-	has := slices.Contains(j.Spec.Firewall.Policies, policy)
+	// the list the jail has now: its own, or its profile's (from names the profile)
+	from := ex.Sources["firewall.policies"]
+	if from == "jail" {
+		from = ""
+	}
+	has := slices.Contains(ex.Jail.Spec.Firewall.Policies, policy)
 	if has == attach {
-		if attach {
+		if attach && from != "" {
+			a.say("jail/%s: policy %s is attached already (from profile %s)\n", jail, policy, from)
+		} else if attach {
 			a.say("jail/%s: policy %s is attached already\n", jail, policy)
 		} else {
 			a.say("jail/%s: policy %s is not attached\n", jail, policy)
@@ -132,10 +145,25 @@ func (a *app) policyOnJail(ctx context.Context, c *sdk.Client, policy, jail stri
 		return a.emit(out, nil, nil, func() []string { return []string{jail} })
 	}
 	a.say("jail/%s: policy %s %s\n", jail, policy, verb)
+	if from != "" {
+		a.say("jail/%s: its own list is now %s, in place of the one of profile %s\n", jail, strings.Join(res.Jail.Spec.Firewall.Policies, ","), from)
+	}
 	for _, w := range res.Jail.Status.Warnings {
 		fprintf(a.env.Stderr, "warning: %s\n", w)
 	}
 	return nil
+}
+
+// jailPolicies are the policies a jail names: its own list or, when it has none, the one its profiles give.
+func jailPolicies(ctx context.Context, c *sdk.Client, j api.Jail) []string {
+	if len(j.Spec.Firewall.Policies) > 0 || len(j.Spec.Profiles) == 0 {
+		return j.Spec.Firewall.Policies
+	}
+	ex, err := c.Jails().Expanded(ctx, j.Metadata.Name)
+	if err != nil {
+		return nil
+	}
+	return ex.Jail.Spec.Firewall.Policies
 }
 
 // policyMandatory adds or removes one policy of the project's mandatory list.

@@ -21,6 +21,7 @@ type reviewInput struct {
 	allSets    map[string]api.AddressSetSpec     // the address sets of the file and of the server
 	jails      []api.Jail                        // the jails of the project, when a server answered
 	projPols   []string                          // the mandatory policies of the project, when it could be read
+	usedBy     map[string]bool                   // the policies of the server that a jail uses (its own, or through a profile)
 	online     bool                              // a server answered
 	projectSet bool                              // the project was read
 }
@@ -31,10 +32,12 @@ func loadReview(ctx context.Context, c *sdk.Client, in *reviewInput) {
 	if err != nil {
 		return
 	}
+	in.usedBy = map[string]bool{}
 	for _, p := range pols {
 		if _, dup := in.allPols[p.Metadata.Name]; !dup {
 			in.allPols[p.Metadata.Name] = p.Spec
 		}
+		in.usedBy[p.Metadata.Name] = len(p.Status.UsedBy) > 0
 	}
 	jails, err := collect(c.Jails().List(ctx))
 	if err != nil {
@@ -139,9 +142,10 @@ func reviewBroad(r api.FirewallRule) bool {
 	return len(other) == 0 || slices.Contains(other, "any")
 }
 
-// reviewUsed says whether a jail or the project uses the policy.
+// reviewUsed says whether a jail or the project uses the policy: the server says which jails use it, through a profile
+// too.
 func reviewUsed(name string, in reviewInput) bool {
-	if slices.Contains(in.projPols, name) {
+	if slices.Contains(in.projPols, name) || in.usedBy[name] {
 		return true
 	}
 	return slices.ContainsFunc(in.jails, func(j api.Jail) bool { return slices.Contains(j.Spec.Firewall.Policies, name) })

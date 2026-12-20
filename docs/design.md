@@ -755,7 +755,10 @@ jailops apply -f site.yaml          # create or update every document of a file
   (`jailops config set nginx network.eth0.mtu 1400`) and an override replaces only the named key of the named device.
 - **Profiles.** A profile is a named, reusable set of configuration keys and devices (limits, devices,
   boot policy). A jail lists profiles in order; later profiles override earlier ones and the jail's own
-  keys and devices override all of them, device by device and name by name. `jailops config show --expanded`
+  keys and devices override all of them, device by device and name by name. A list (firewall.policies, packages) is
+  one value: the jail's own list replaces the profiles' as a whole. Adding to or taking from a list (`firewall policy
+  attach`/`detach`, the `add` and `remove` of a configuration change) starts from the list the jail has now, the
+  profiles' when it sets none, and the result is the jail's own. `jailops config show --expanded`
   shows the merged result and where each value came from. Profiles belong to a project or to the host.
   They are the host-side counterpart of fleet templates.
 - **Exec and shell.** `jailops exec nginx -- cmd` and `jailops shell nginx` run `jexec` through the daemon,
