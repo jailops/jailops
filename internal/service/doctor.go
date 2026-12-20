@@ -69,6 +69,7 @@ func (s *Service) Doctor(ctx context.Context) api.DoctorReport {
 	s.doctorOldNetwork(ctx, c)
 	s.doctorMounts(ctx, c)
 	s.doctorLoops(c)
+	s.doctorBinary(c)
 	s.doctorLongOperations(ctx, c)
 	s.doctorDescriptions(ctx, c)
 	s.doctorWireGuard(ctx, c)

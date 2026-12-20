@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"regexp"
@@ -195,6 +196,32 @@ type localSession struct {
 	release func()
 }
 
+// lookupExecutable finds the helper's own binary (a variable for the tests).
+var lookupExecutable = os.Executable
+
+// helperExe is the helper's own binary, looked up once when the helper starts: a session with a terminal runs under a
+// leader started from it (session_leader.go). It is not looked up per session: on FreeBSD os.Executable asks the kernel
+// (sysctl kern.proc.pathname), which answers ENOENT once the running binary was replaced or removed, and pkg(8) replaces
+// it on every upgrade while the old helper runs on. After an upgrade the path holds the binary of the new release, so
+// the leader protocol (sessionLeaderArg, descriptors 3 and 4, the "pgid" and "exit" lines) is a contract between
+// neighbouring releases: an older helper starts a newer leader. It has not changed since v0.6.0.
+var helperExe, helperExeErr = lookupExecutable()
+
+// leaderBinary is the binary a terminal session's leader is started from.
+func leaderBinary() (string, error) {
+	if helperExeErr != nil || helperExe == "" {
+		return "", errHelperReplaced()
+	}
+	return helperExe, nil
+}
+
+// errHelperReplaced is the answer when the helper cannot start the leader of a terminal session from its own binary.
+// It names no path: the caller may be a user who is not an administrator.
+func errHelperReplaced() error {
+	return api.Errorf(api.CodeVersionSkew, "cannot start a session with a terminal: the binary of jailops-priv was removed or replaced since the helper started").
+		WithHint("restart the daemon and the helper: service jailopsd restart")
+}
+
 func startSession(ctx context.Context, bin string, args []string, o ExecOpts, release func()) (*localSession, error) {
 	s := &localSession{grace: sessionGrace, tty: o.TTY, done: make(chan struct{}), drained: make(chan struct{}), cmdDone: make(chan struct{}), release: release}
 	cmd := exec.Command(bin, args...)
@@ -211,6 +238,10 @@ func startSession(ctx context.Context, bin string, args []string, o ExecOpts, re
 		}
 		if s.leaderRelease != nil {
 			s.leaderRelease.Close()
+		}
+		var ae *api.Error
+		if errors.As(err, &ae) {
+			return nil, ae
 		}
 		return nil, api.Errorf(api.CodeInternal, "start session: %v", err)
 	}
@@ -231,7 +262,7 @@ func startSession(ctx context.Context, bin string, args []string, o ExecOpts, re
 		}
 		// The command runs under a leader of its own (session_leader.go): a new session whose controlling terminal is the
 		// slave (fd 0), which lives until the output of the command was read.
-		self, err := os.Executable()
+		self, err := leaderBinary()
 		if err != nil {
 			return fail(err)
 		}
@@ -292,6 +323,10 @@ func startSession(ctx context.Context, bin string, args []string, o ExecOpts, re
 		s.drains = 2
 	}
 	if err := cmd.Start(); err != nil {
+		if o.TTY && errors.Is(err, fs.ErrNotExist) {
+			// the leader is the helper's own binary (jexec is started by the leader): it was removed since the helper started
+			return fail(errHelperReplaced())
+		}
 		return fail(err)
 	}
 	for _, f := range childEnds {
