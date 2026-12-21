@@ -3,6 +3,7 @@ package service
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"jailops.net/jailops/sdk/api"
@@ -43,5 +44,14 @@ func TestDoctorWarnsOfAReplacedDaemonBinary(t *testing.T) {
 	checkBinary(c, startBinary{err: os.ErrNotExist})
 	if got := checkStatus(c, "daemon.binary"); got != api.DoctorUnknown {
 		t.Fatalf("not found at the start: %v", got)
+	}
+	// a stat that fails for another reason (here ENOTDIR: the parent is a file) says nothing about a replacement
+	if err := os.WriteFile(p, []byte("a file"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c = &checkSet{}
+	checkBinary(c, startBinary{path: filepath.Join(p, "jailopsd"), fi: fi})
+	if got := checkStatus(c, "daemon.binary"); got != api.DoctorUnknown || !strings.Contains(c.list[0].Message, "not a directory") {
+		t.Fatalf("stat failed: %v (%+v)", got, c.list)
 	}
 }

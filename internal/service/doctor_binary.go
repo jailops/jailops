@@ -1,6 +1,8 @@
 package service
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 
 	"jailops.net/jailops/sdk/api"
@@ -38,6 +40,10 @@ func checkBinary(c *checkSet, b startBinary) {
 		return
 	}
 	fi, err := os.Stat(b.path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		c.add(name, api.DoctorUnknown, "the binary of jailopsd cannot be checked: "+err.Error(), "")
+		return
+	}
 	if err == nil && os.SameFile(fi, b.fi) {
 		c.add(name, api.DoctorOK, "jailopsd runs the installed binary", "")
 		return

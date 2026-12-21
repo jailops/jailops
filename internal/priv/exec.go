@@ -196,8 +196,16 @@ type localSession struct {
 	release func()
 }
 
-// lookupExecutable finds the helper's own binary (a variable for the tests).
-var lookupExecutable = os.Executable
+// helperBinary is the helper's own binary as it was looked up when the helper started.
+type helperBinary struct {
+	path string
+	err  error
+}
+
+func newHelperBinary(lookup func() (string, error)) helperBinary {
+	p, err := lookup()
+	return helperBinary{path: p, err: err}
+}
 
 // helperExe is the helper's own binary, looked up once when the helper starts: a session with a terminal runs under a
 // leader started from it (session_leader.go). It is not looked up per session: on FreeBSD os.Executable asks the kernel
@@ -205,14 +213,14 @@ var lookupExecutable = os.Executable
 // it on every upgrade while the old helper runs on. After an upgrade the path holds the binary of the new release, so
 // the leader protocol (sessionLeaderArg, descriptors 3 and 4, the "pgid" and "exit" lines) is a contract between
 // neighbouring releases: an older helper starts a newer leader. It has not changed since v0.6.0.
-var helperExe, helperExeErr = lookupExecutable()
+var helperExe = newHelperBinary(os.Executable)
 
 // leaderBinary is the binary a terminal session's leader is started from.
 func leaderBinary() (string, error) {
-	if helperExeErr != nil || helperExe == "" {
+	if helperExe.err != nil || helperExe.path == "" {
 		return "", errHelperReplaced()
 	}
-	return helperExe, nil
+	return helperExe.path, nil
 }
 
 // errHelperReplaced is the answer when the helper cannot start the leader of a terminal session from its own binary.
