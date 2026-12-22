@@ -6,14 +6,22 @@ on:
   pull_request:
   # The same suite every night with longer fuzzing: the parsers get minutes, not seconds.
   schedule:
-    # GitHub starts a scheduled run about seven to eight hours after its time, so the time is set that much earlier: the run lands in the night
-    - cron: "17 19 * * *"
+    # GitHub starts a scheduled run about seven to eight hours after its time, so the time is set that much earlier: the run lands in the night.
+    # Two entries for one time: the run of Sunday's entry gives its FreeBSD VMs the release before the gate (step h of the job changes reads
+    # github.event.schedule, which names the entry whatever the delay). Saturday's run of freebsd-ahead.yml is another night.
+    - cron: "17 19 * * 1-6"
+    - cron: "17 19 * * 0"
   workflow_dispatch:
     inputs:
       fail_fast:
         description: "End the run at the first failed job of the FreeBSD VMs and the race shards; false runs every job to its end, as the nightly run does (gh workflow run CI -f fail_fast=false)"
         type: boolean
         default: true
+      freebsd:
+        description: "The FreeBSD release of the VM jobs: the newest supported one, or the one before it while FreeBSD supports it (gh workflow run CI -f freebsd=15.1)"
+        type: choice
+        options: ["15.2", "15.1"]
+        default: "15.2"
 
 permissions:
   contents: read
@@ -27,7 +35,7 @@ env:
 # a newer push or pull request run replaces the older one of its branch; a run by hand or at night has a group of its own, so a merge
 # does not cancel the full run that someone waits for
 concurrency:
-  group: ci-${{ github.ref }}-${{ github.event_name }}
+  group: ci-${{ github.ref }}-${{ github.event_name }}-${{ inputs.freebsd }}
   cancel-in-progress: true
 
 jobs:
@@ -46,6 +54,7 @@ jobs:
     outputs:
       release_only: ${{ steps.c.outputs.release_only }}
       heavy: ${{ steps.h.outputs.heavy }}
+      freebsd: ${{ steps.h.outputs.freebsd }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
         with:
@@ -76,17 +85,27 @@ jobs:
           echo "release_only=$only" >> "$GITHUB_OUTPUT"
       # The slow jobs (the browsers, the fuzzers and the FreeBSD VMs) run every night, by hand and on the pull request of a release; a
       # pull request or a push of a change runs the quick gate: lint, build, the unit tests with the race detector, the console tests.
+      # The FreeBSD VMs run the gate, the newest supported release (docs/supported-versions.md). The release before it, while FreeBSD
+      # supports it, takes the run of Sunday's schedule entry instead: both releases stay covered and no run costs more minutes. A run by
+      # hand names its release (-f freebsd=15.1). `just release` reads gate= here and wants a green run whose VM jobs ran the gate.
       - id: h
         env:
           EVENT: ${{ github.event_name }}
           HEAD_REF: ${{ github.head_ref }}
+          FREEBSD: ${{ inputs.freebsd }}
+          SCHEDULE: ${{ github.event.schedule }}
         run: |
+          gate=15.2
           heavy=false
           case "$EVENT" in
             schedule | workflow_dispatch) heavy=true ;;
             pull_request) case "$HEAD_REF" in release/*) heavy=true ;; esac ;;
           esac
+          freebsd=${FREEBSD:-$gate}
+          if [ "$EVENT" = schedule ] && [ "$SCHEDULE" = "17 19 * * 0" ]; then freebsd=15.1; fi
           echo "heavy=$heavy" >> "$GITHUB_OUTPUT"
+          echo "freebsd=$freebsd" >> "$GITHUB_OUTPUT"
+          echo "the FreeBSD VMs run $freebsd"
 
   # The consoles are embedded in the binaries, so they are built first and handed to the Go jobs. Only the build blocks
   # them: the type checks, the unit tests and the Playwright tests run beside the Go jobs in web-test and web-e2e.
@@ -440,7 +459,7 @@ jobs:
   # traffic (scripts/ci-freebsd-e2e.sh, JAILOPS_E2E_PART). They do not depend on each other, so the run takes the
   # longest one, not the sum.
   freebsd:
-    name: FreeBSD VM (${{ matrix.part }}${{ matrix.shard && format(' {0}', matrix.shard) || '' }})
+    name: FreeBSD ${{ needs.changes.outputs.freebsd }} VM (${{ matrix.part }}${{ matrix.shard && format(' {0}', matrix.shard) || '' }})
     needs: [web-build, changes]
     if: needs.changes.outputs.heavy == 'true'
     runs-on: ubuntu-latest
@@ -526,14 +545,14 @@ jobs:
         run: |
           test -e /dev/kvm || { echo "::error::no /dev/kvm on this runner: the VM would run on TCG"; exit 1; }
           nproc; ls -l /dev/kvm
-      - uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b   # v1
+      - uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915   # v1.6.1
         env:
           PART: ${{ matrix.part }}
           SHARD: ${{ matrix.shard }}
         with:
           envs: PART SHARD JAILOPS_REQUIRE_CONSOLE GOPROXY
           cache-after-prepare: true
-          release: "15.1"
+          release: ${{ needs.changes.outputs.freebsd }}
           usesh: true
           sync: rsync
           # One unreachable mirror must not cost the job its half hour (a run waited on `No route to host` for every catalogue): what the

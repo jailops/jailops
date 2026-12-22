@@ -27,7 +27,7 @@ The packet filter test stops at the first failed phase and writes down what pf h
 
 ## The releases that are not the gate
 
-The gate is a RELEASE (15.1 today). A VM with the coming release (15.2-PRERELEASE, later its BETA and RC) and one with FreeBSD 16-CURRENT show what is coming. `scripts/vm-pulse.sh` runs the end-to-end shards and the packet filter shards on them, one after the other, and writes the result of every part to `temp/pulse-DATE.txt`:
+The gate is a RELEASE (15.2 today; 15.1 takes the scheduled run of Sunday while FreeBSD supports it). A VM of `stable/15` (the coming 15.3, later its BETA and RC) and one with FreeBSD 16-CURRENT show what is coming. `scripts/vm-pulse.sh` runs the end-to-end shards and the packet filter shards on them, one after the other, and writes the result of every part to `temp/pulse-DATE.txt`:
 
     sh scripts/vm-pulse.sh            # the VMs on 2228 and 2230
     sh scripts/vm-pulse.sh 2230       # one VM
@@ -35,7 +35,7 @@ The gate is a RELEASE (15.1 today). A VM with the coming release (15.2-PRERELEAS
 
 With `--update` a VM gets `pkg upgrade` and a reboot when the installed kernel is not the running one; a VM that cannot be updated says so in the summary and is tested as it is, so a snapshot that is broken for a few days is not taken for a failure of JailOps.
 
-A failure there is something to read, not a reason to hold a change. The rhythm: the gate (a RELEASE) runs every night in CI. The coming release and CURRENT run every Sunday in CI too, in the workflow `freebsd-ahead.yml`: it boots the snapshot image of `stable/15` and of 16.0-CURRENT with qemu on the runner (`scripts/ci-boot-vm.sh`), brings it to the newest packages of its branch, runs the end-to-end shards and the packet filter shards one after the other (`scripts/ci-ahead-run.sh`) and writes a table of the parts, with the result and the minutes of each, to the summary of the run:
+A failure there is something to read, not a reason to hold a change. The rhythm: the gate (a RELEASE) runs six nights a week in CI, and the release before it, while FreeBSD supports it, the night of Sunday's schedule entry. The coming release and CURRENT run every Sunday in CI too, in the workflow `freebsd-ahead.yml`: it boots the snapshot image of `stable/15` and of 16.0-CURRENT with qemu on the runner (`scripts/ci-boot-vm.sh`), brings it to the newest packages of its branch, runs the end-to-end shards and the packet filter shards one after the other (`scripts/ci-ahead-run.sh`) and writes a table of the parts, with the result and the minutes of each, to the summary of the run:
 
     gh workflow run freebsd-ahead.yml                    # both branches now
     gh workflow run freebsd-ahead.yml -f which=current   # one branch

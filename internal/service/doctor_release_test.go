@@ -22,8 +22,10 @@ func TestDoctorChecksTheHostRelease(t *testing.T) {
 		"15.0-RELEASE-p1": api.DoctorFail,
 		"15.1-RELEASE":    api.DoctorOK,
 		"15.1-RELEASE-p3": api.DoctorOK,
-		"15.2-STABLE":     api.DoctorWarn,
-		"15.2-PRERELEASE": api.DoctorWarn,
+		"15.2-RELEASE":    api.DoctorOK,
+		"15.2-RELEASE-p1": api.DoctorOK,
+		"15.3-STABLE":     api.DoctorWarn,
+		"15.3-PRERELEASE": api.DoctorWarn,
 		"16.0-CURRENT":    api.DoctorWarn,
 		"nonsense":        api.DoctorUnknown,
 	} {
@@ -68,8 +70,8 @@ func TestDoctorChecksTheHostRelease(t *testing.T) {
 // The warning names the newest tested release and the page that holds the support matrix, and it never fails.
 func TestDoctorReleaseWarningSaysWhatIsTested(t *testing.T) {
 	for release, want := range map[string]string{
-		"15.2-RELEASE": "newer than the newest release in the JailOps test matrix, 15.1",
-		"16.0-RELEASE": "a major release JailOps does not cover yet (the newest in the test matrix is 15.1)",
+		"15.3-RELEASE": "newer than the newest release in the JailOps test matrix, 15.2",
+		"16.0-RELEASE": "a major release JailOps does not cover yet (the newest in the test matrix is 15.2)",
 	} {
 		st, err := state.Open(t.TempDir(), state.Options{})
 		if err != nil {
