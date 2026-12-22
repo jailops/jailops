@@ -1075,10 +1075,9 @@ never assumes shared storage.
 
 > **Not planned.** The owner decided that JailOps provides the primitives, not the orchestration (centralized management, independent hosts): see [roadmap.md](roadmap.md#not-planned). This section records the analysis that led to that decision and is not a plan.
 
-Cluster mode is not part of 1.0. 1.0 is standalone, the hub and the Git fleet; the data model is cluster-aware from the first
-milestone (UUIDs, `scope`, `generation`, versioned commands) so that cluster mode can arrive as an additive mode afterwards,
-when the need for it is confirmed and for a bounded set of logical metadata first. This section is the design that the model
-keeps room for; nothing in it is built.
+1.0 is standalone, the hub and the Git fleet. The data model has been cluster-aware from the first milestone (UUIDs, `scope`,
+`generation`, versioned commands); this section is the design that the model keeps room for, kept for reference. Nothing in
+it is built.
 
 - Raft replicates `scope: fleet` metadata only. Jail execution, ZFS and the network stay native
   to each node.
@@ -1217,12 +1216,12 @@ and `jailops-sync` use nothing else.
 | M1 | Core: generations, jails, lifecycle, snapshots, rollback, state, daemon and privileged helper, API and SDK, CLI, pkg and rc.d | Create, start, snapshot, upgrade and roll back a jail on a clean FreeBSD host |
 | M2 | Network and firewall: routed VNET links, IPAM, routed and proxy IPv6, PF anchors, doctor, web UI | A jail with IPv4 and IPv6 on a switched network, behind a firewall |
 | M3 | Alpine and Linux jails | Alpine with sshd and nginx survives restart and rollback |
-| M4 | Backup: chunk repository, host-side encryption, backup node, retention, GC, verify, restore, restore tests, S3; replication between trusted hosts | Restore on another host. A compromised host cannot delete or overwrite backups |
-| M5 | Hub: mTLS, remotes, extensions negotiation, shared UI (a cold move between two hosts comes after 1.0: [roadmap.md](roadmap.md)) | One UI manages ten hosts; one host failing affects no other |
+| M4 | Backup: chunk repository, host-side encryption, backup node, retention, GC, verify, restore, restore tests, S3 (a copy kept on another host comes after 1.0: [roadmap.md](roadmap.md#long-term-roadmap)) | Restore on another host. A compromised host cannot delete or overwrite backups |
+| M5 | Hub: mTLS, remotes, extensions negotiation, requests forwarded to a host (one console for every host and a cold move between two hosts come after 1.0: [roadmap.md](roadmap.md#long-term-roadmap)) | One hub reaches ten hosts; one host failing affects no other |
 | M6 | Fleet: jailops-sync, rollouts, age secrets, adoption of live JailOps objects (`adopt --claim`) | A fleet repository applies to three hosts with a zero-diff plan after |
-| M7 | Cluster mode (Raft), after 1.0, for a bounded set of logical metadata when the need is confirmed | Three nodes; one isolated node keeps running jails; quorum loss and recovery tested; rolling upgrade |
+| M7 | Cluster mode (Raft): not planned ([roadmap.md](roadmap.md#not-planned)); section 11 keeps the analysis | Not planned |
 
-1.0 ships when M1 to M6 pass their tests and the gates of [1.0.md](1.0.md) are met. M7 comes after 1.0 as an additive mode. Each milestone is released as 0.x.
+1.0 ships when M1 to M6 pass their tests and the gates of [1.0.md](1.0.md) are met. M7 is not planned. Each milestone is released as 0.x.
 
 ## 16. Status register: what was assumed, and what is settled
 
@@ -1279,7 +1278,6 @@ Open:
 | `sysvipc` and the console log | `sysvmsg/sysvsem/sysvshm = new` and `exec.consolelog` are rendered, accepted by the helper and tested against fakes; PostgreSQL's `initdb` in a jail with them, and a forgejo start (daemon(8) without `-f`) no longer holding `jail -c`, have not been run on a host |
 | Helper audit pid | The helper's audit lines do not carry the daemon's pid (`pid: 0`) |
 | Generic `zfs send`/`receive` through the helper socket | About 0.4 MB/s; cause not found, bypassed by `zfs.replicate` |
-| `pkg.jailops.net` | The repository host is not live; packages were installed from a local repository |
 | Cluster mode (M7) | Not built |
 | IPv6 into a jail from the internet over a routed prefix | The test host has no IPv6 route to it |
 | Providers that filter by MAC address or limit neighbor discovery; hundreds of proxied addresses | Not tried |
@@ -1448,7 +1446,8 @@ and starts. It passed on the FreeBSD 15.1 arm64 test host. What it and the trial
 
 The signed repository was also served over HTTPS by nginx with `nginx/pkg.jailops.net.conf` of the website
 repository, and `pkg update`, `rquery` and `fetch` used it (the signature is checked against the public key).
-UNVERIFIED: the real host name and certificate of `pkg.jailops.net`.
+`pkg.jailops.net` serves both ABIs (amd64 and aarch64) over HTTPS, and the upgrade run (`scripts/ci-freebsd-upgrade.sh`)
+installs the released packages from it on FreeBSD amd64.
 
 ### 18.5 Prototype 7: the Raft library, on FreeBSD
 
@@ -1467,7 +1466,7 @@ Run on the FreeBSD 15.1 arm64 test host in `processes` mode (three real processe
 | throughput (fsync on, 3 nodes) | pass: 143 sequential ops/s, p99 68 ms | **fail**: a follower had not converged after 15 s under 16 writers (112 of 608 commands) |
 
 **Decision: hashicorp/raft with raft-boltdb.** It passed everything, its member changes and leader changes are faster,
-and it is pure Go, so the default binary stays `CGO_ENABLED=0`. Cluster mode itself (M7) is not built yet; nothing
+and it is pure Go, so the default binary stays `CGO_ENABLED=0`. Cluster mode itself (M7) is not built and not planned; nothing
 else in the product depends on it. UNVERIFIED: the etcd throughput failure may be the harness's flow control rather
 than the library; it was not investigated because the other library passed.
 

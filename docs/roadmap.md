@@ -45,7 +45,7 @@ fleet ([fleet-sync.md](fleet-sync.md)) holds the definition they share. Therefor
 - **Automatic failover** and any automatic placement or scheduling of jails.
 - **Distributed state** between hosts.
 
-Moving a service to another host is done by the administrator with the building blocks that exist (snapshots, replication, `jail export` and
+Moving a service to another host is done by the administrator with the building blocks that exist (snapshots, `jail export` and
 `jail import`, recipes, Sync), with a decision about the data and the downtime in each case.
 
 ## With FreeBSD 16
