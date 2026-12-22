@@ -15,9 +15,11 @@ JailOps that depend on a FreeBSD version fit together. The maintainers read it. 
 - **The nightly auto upgrade stays inside one release.** It builds the next generation of an image for new jails
   ([upgrade.md](upgrade.md#nightly-auto-upgrade)); a jail's own update policy upgrades it in place inside its release. A new release is explicit: upgrade the host, then
   `jailops jail upgrade NAME --release`, and an image of the new release for new jails ([upgrade.md](upgrade.md#a-new-release-move-the-jails)).
-- **The gate of the continuous integration is a FreeBSD 15.1 VM** that runs the end-to-end and packet filter suites of
-  every change ([ci-supply-chain.md](ci-supply-chain.md) lists the workflows). Other releases are brought in by the
-  steps below.
+- **The gate of the continuous integration is a VM of the newest supported release, FreeBSD 15.2,** that runs the
+  end-to-end and packet filter suites every night, by hand and on the pull request of a release
+  ([ci-supply-chain.md](ci-supply-chain.md) lists the workflows). The release before it, 15.1 while FreeBSD supports it,
+  takes the scheduled run of Sunday instead, so two releases cost the minutes of one. Other releases are brought in by
+  the steps below.
 - **Pages holds the newest two versions of every package per ABI; the archive in GitHub Releases holds every file ever
   published** ([retention in jailops-packages](https://github.com/jailops/jailops-packages/blob/master/docs/RETENTION.md)).
 - **The host check is `jailops doctor`:** it fails below 15.1 ([supported-versions.md](supported-versions.md)).
@@ -108,13 +110,15 @@ The dates come from FreeBSD's [release engineering page](https://www.freebsd.org
 
 ### At the release of a minor release (15.2)
 
-1. Add the release to the VM jobs of `ci.yml` next to the gate. When the VM action has no image of it yet, keep the
-   snapshot job and add the entry when the image exists.
-2. Update the matrix in [supported-versions.md](supported-versions.md): the new row, and FreeBSD's end date for the minor
+1. Make the release the gate of the VM jobs of `ci.yml` (the release that step `h` of the job `changes` picks, and the
+   choice of a run by hand), and give the release before it the scheduled run of Sunday. When the VM action has no image
+   of it yet, keep the snapshot job and change the gate when the image exists.
+2. Raise the newest tested release of `jailops doctor` (`newestTestedMinor`), so that `host.release` says OK on it.
+3. Update the matrix in [supported-versions.md](supported-versions.md): the new row, and FreeBSD's end date for the minor
    release before it.
-3. Leave the minimum of `jailops doctor` at 15.1 unless a feature needs a newer release.
-4. Build nothing new for the packages: the ABI is the same.
-5. Run the host flow once on a real host: upgrade the host, `jailops image create freebsd-15-2 --release 15.2-RELEASE`,
+4. Leave the minimum of `jailops doctor` at 15.1 unless a feature needs a newer release.
+5. Build nothing new for the packages: the ABI is the same.
+6. Run the host flow once on a real host: upgrade the host, `jailops image create freebsd-15-2 --release 15.2-RELEASE`,
    `jailops image build freebsd-15-2`, and a jail on it ([upgrade.md](upgrade.md#a-new-release-move-the-jails)).
 
 ### At the release of a new major (16.0)
@@ -129,7 +133,7 @@ The dates come from FreeBSD's [release engineering page](https://www.freebsd.org
 
 ### When a minor release ends (15.1 on March 31, 2027)
 
-1. Drop it from the VM jobs.
+1. Drop it from the VM jobs: the scheduled run of Sunday runs the gate again.
 2. Move its row to "works, not supported".
 3. Nothing changes in the packages: they keep installing.
 

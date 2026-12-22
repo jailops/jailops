@@ -27,7 +27,7 @@ The packet filter test stops at the first failed phase and writes down what pf h
 
 ## The releases that are not the gate
 
-The gate is a RELEASE (15.1 today). A VM with the coming release (15.2-PRERELEASE, later its BETA and RC) and one with FreeBSD 16-CURRENT show what is coming. `scripts/vm-pulse.sh` runs the end-to-end shards and the packet filter shards on them, one after the other, and writes the result of every part to `temp/pulse-DATE.txt`:
+The gate is a RELEASE (15.2 today; 15.1 takes the scheduled run of Sunday while FreeBSD supports it). A VM of `stable/15` (the coming 15.3, later its BETA and RC) and one with FreeBSD 16-CURRENT show what is coming. `scripts/vm-pulse.sh` runs the end-to-end shards and the packet filter shards on them, one after the other, and writes the result of every part to `temp/pulse-DATE.txt`:
 
     sh scripts/vm-pulse.sh            # the VMs on 2228 and 2230
     sh scripts/vm-pulse.sh 2230       # one VM

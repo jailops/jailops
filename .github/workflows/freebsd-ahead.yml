@@ -1,8 +1,8 @@
 name: FreeBSD ahead
 
-# Every Sunday and on demand: the end-to-end and the packet filter parts on the FreeBSD that is not the gate. The gate is a RELEASE (15.1, in
-# ci.yml). This workflow looks at what comes after it: the newest STABLE and CURRENT snapshots (found in the snapshot index when the run starts). It is
-# not part of `CI ok`, runs on no pull request and blocks nothing: a red run is news to read.
+# Every Sunday and on demand: the end-to-end and the packet filter parts on the FreeBSD that is not the gate. The gate is a RELEASE (15.2, in
+# ci.yml; 15.1 on the scheduled run of Sunday). This workflow looks at what comes after it: the newest STABLE and CURRENT snapshots (found in
+# the snapshot index when the run starts). It is not part of `CI ok`, runs on no pull request and blocks nothing: a red run is news to read.
 #
 # The action of ci.yml (vmactions/freebsd-vm) runs releases only, so the VM is started here with qemu and KVM from the official snapshot
 # image (scripts/ci-boot-vm.sh: download, sha256, a NoCloud seed that gives root the ssh key, the wait for ssh). The VM is brought to the

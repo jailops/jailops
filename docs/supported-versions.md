@@ -6,14 +6,14 @@ upgrades. How a host and its jails move from one release to the next, step by st
 ## The matrix
 
 The dates are FreeBSD's, as listed on [freebsd.org/security](https://www.freebsd.org/security/) and
-[freebsd.org/releng](https://www.freebsd.org/releng/) on 2026-11-19. Those pages are the source and can move them.
+[freebsd.org/releng](https://www.freebsd.org/releng/) on 2026-12-22. Those pages are the source and can move them.
 
 | FreeBSD | FreeBSD supports it until | JailOps |
 |---|---|---|
 | 16.0 (planned for December 2027) | not released | Not supported until it is released and `pkg.jailops.net` serves `FreeBSD:16` packages. Snapshots are tried before the release ([release-engineering.md](release-engineering.md)). |
 | 15.3 (planned for June 2027) | three months after the next 15.x release | Supported from its release. |
-| 15.2 (planned for December 2026) | three months after the next 15.x release | Supported from its release. |
-| 15.1 (June 16, 2026) | March 31, 2027 | Supported. A 15.1 VM is the gate of the continuous integration. |
+| 15.2 (December 15, 2026) | September 30, 2027 | Supported. A 15.2 VM is the gate of the continuous integration. |
+| 15.1 (June 16, 2026) | March 31, 2027 | Supported. A 15.1 VM runs the end-to-end and packet filter suites once a week. |
 | 15.0 | ended: it is not in FreeBSD's supported table any more | Not supported. `jailops doctor` fails below 15.1. |
 | 14.x and older | | Not supported. `jailops doctor` fails below 15.1. |
 
@@ -36,7 +36,8 @@ after a newer one appears, the one before it.
 
 JailOps supports at most two majors at a time. FreeBSD 15 and 16 overlap from the release of 16.0; when 17.0 is
 supported, 15 is dropped, even when FreeBSD still supports it. Each supported major has one VM in the gate of the continuous
-integration, on its newest minor release.
+integration, on its newest minor release. The minor release before it, while FreeBSD supports it, runs the same suites in
+one scheduled run a week, so that a second release costs no minutes on top.
 
 - **A new major is added in a minor release of JailOps (1.x).** It is an addition and changes nothing of the API: the package
   ABI is the major version (`FreeBSD:16`), an image belongs to one release, and a jail never runs a newer userland than the
