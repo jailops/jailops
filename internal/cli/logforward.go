@@ -163,9 +163,9 @@ func (s *sinkFlags) register(a *app, cmd *cobra.Command, add bool) {
 	f.IntVar(&s.queue, "queue", 0, "lines kept while the receiver is away (default 10000)")
 	f.StringArrayVar(&s.projects, "from-project", nil, "only the jails of this project (repeatable)")
 	f.StringArrayVar(&s.jails, "jail", nil, "only this jail (repeatable)")
-	f.StringArrayVarP(&s.labels, "selector", "l", nil, "only jails with these labels KEY=VALUE (comma separated or repeated)")
+	f.StringArrayVarP(&s.labels, "selector", "l", nil, "only jails with all of these labels KEY=VALUE (comma separated or repeated)")
 	f.StringArrayVar(&s.exJails, "exclude-jail", nil, "leave out this jail (repeatable)")
-	f.StringArrayVar(&s.exLabels, "exclude-selector", nil, "leave out jails with these labels KEY=VALUE (comma separated or repeated)")
+	f.StringArrayVar(&s.exLabels, "exclude-selector", nil, "leave out jails with any of these labels KEY=VALUE (comma separated or repeated)")
 	f.StringArrayVar(&s.files, "file", nil, "file below /var/log to send of every jail instead of messages (repeatable)")
 	f.BoolVar(&s.audit, "audit", false, "send the daemon's audit log too")
 	f.BoolVar(&s.auditOnly, "audit-only", false, "send the audit log and no jail logs")
@@ -213,12 +213,12 @@ func (s *sinkFlags) apply(cmd *cobra.Command, k *api.LogSink) error {
 	}
 	var err error
 	if ch("selector") {
-		if src.Labels, err = selectorLabels(s.labels); err != nil {
+		if src.Labels, err = selectorLabels("selector", s.labels); err != nil {
 			return err
 		}
 	}
 	if ch("exclude-selector") {
-		if src.ExcludeLabels, err = selectorLabels(s.exLabels); err != nil {
+		if src.ExcludeLabels, err = selectorLabels("exclude-selector", s.exLabels); err != nil {
 			return err
 		}
 	}

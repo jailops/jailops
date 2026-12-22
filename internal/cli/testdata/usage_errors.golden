@@ -29,7 +29,7 @@ $ jailops -o bogus jail list
 [exit 2]
 
 $ jailops jail list -l novalue
-! usage: label selector term "novalue" is not key=value: a selector is key=value terms, separated by commas or in repeated -l, which must all match
+! usage: --selector: "novalue" is not key=value: a label selector is key=value terms, separated by commas or in repeated flags
 ! hint: run 'jailops jail list --help' for usage
 [exit 2]
 

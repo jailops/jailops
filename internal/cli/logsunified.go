@@ -38,7 +38,7 @@ func (a *app) logsCmd(d *kindDesc[api.Jail]) *cobra.Command {
 jail of the project and merge the lines into one stream ordered by their
 timestamps. Each line starts with jail/file (project/jail/file with
 --all-projects), coloured per jail on a terminal. --jail (repeatable), -l
-KEY=VALUE (repeatable) narrow the jails. --limit, --since and --grep apply to
+KEY=VALUE (comma separated or repeated) narrow the jails. --limit, --since and --grep apply to
 every file before the merge. A line without a timestamp of its own (a continued line) stays
 after the line before it. At most 50 files are read and 2000 lines printed;
 -f follows all of them. -o json prints one JSON object per line: time,
@@ -111,7 +111,7 @@ func (a *app) readUnified(ctx context.Context, u unifiedOpts, o logOpts) error {
 		return usagef("--since takes an RFC 3339 time or a duration such as 15m, 2h or 1d")
 	}
 	q := api.LogsQuery{Jails: u.jails, File: u.file, Limit: o.limit, Since: o.since, Grep: o.grep}
-	labels, err := selectorLabels(u.labels)
+	labels, err := selectorLabels("selector", u.labels)
 	if err != nil {
 		return err
 	}

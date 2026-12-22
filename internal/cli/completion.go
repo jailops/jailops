@@ -198,7 +198,7 @@ func (a *app) flagCompleters() map[string]completer {
 			return namesOf(c.Volumes().List(ctx), func(v api.Volume) string { return v.Metadata.Name })
 		})),
 		"label":       a.completeLabels(),
-		"selector":    a.completeLabels(),
+		"selector":    commaList(a.completeLabels()),
 		"tag":         a.completeTags(),
 		"shell":       fixedValues(shells...),
 		"prompt":      fixedValues("default", "short", "none"),

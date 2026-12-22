@@ -39,7 +39,7 @@ $ jailops logs --limit 0
 [exit 2]
 
 $ jailops logs -l tier
-! usage: label selector term "tier" is not key=value: a selector is key=value terms, separated by commas or in repeated -l, which must all match
+! usage: --selector: "tier" is not key=value: a label selector is key=value terms, separated by commas or in repeated flags
 ! hint: run 'jailops logs --help' for usage
 [exit 2]
 

@@ -126,7 +126,7 @@ jailops backup target create usb --kind directory --path /mnt/backup`,
 				if (schedule == "" || len(targets) == 0) && !a.partial {
 					return api.BackupPolicy{}, usagef("--schedule and at least one --target are required (or use -f FILE)")
 				}
-				sel, err := selectorLabels(selector)
+				sel, err := selectorLabels("selector", selector)
 				if err != nil {
 					return api.BackupPolicy{}, err
 				}

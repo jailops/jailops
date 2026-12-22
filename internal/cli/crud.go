@@ -214,19 +214,31 @@ func collect[T any](seq iter.Seq2[T, error]) ([]T, error) {
 	return out, nil
 }
 
-// selectorLabels reads the values of a label selector flag (-l): key=value terms, separated by commas or in repeated
-// flags, all of which must match. A term that is not key=value or a key named twice would select nothing, so it is
-// refused rather than answered with an empty list. A value with a comma in it cannot be selected this way.
-func selectorLabels(flags []string) (map[string]string, error) {
+// selectorLabels reads the values of a label selector flag (-l, --selector, --exclude-selector): key=value terms, separated by
+// commas or in repeated flags. A term that is not key=value, a key that is not a label key and a key named twice would select
+// nothing, so each is refused rather than answered with an empty list. A value with a comma in it cannot be selected this way.
+func selectorLabels(flag string, flags []string) (map[string]string, error) {
 	var out map[string]string
 	for _, f := range flags {
 		for _, term := range strings.Split(f, ",") {
 			k, v, ok := strings.Cut(term, "=")
-			if !ok || api.ValidLabelKey(k) != nil {
-				return nil, usagef("label selector term %q is not key=value: a selector is key=value terms, separated by commas or in repeated -l, which must all match", term)
+			if !ok {
+				return nil, usagef("--%s: %q is not key=value: a label selector is key=value terms, separated by commas or in repeated flags", flag, term)
+			}
+			if err := api.ValidLabelKey(k); err != nil {
+				msg, hint := err.Error(), ""
+				var ae *api.Error
+				if errors.As(err, &ae) {
+					msg, hint = ae.Message, ae.Hint
+				}
+				e := usagef("--%s: the label selector term %q has %s", flag, term, msg)
+				if hint != "" {
+					e.withHint(hint)
+				}
+				return nil, e
 			}
 			if _, twice := out[k]; twice {
-				return nil, usagef("label selector names the key %q twice: an object carries one value for a key", k)
+				return nil, usagef("--%s: the label selector names the key %q twice: a selector holds one value for a key", flag, k)
 			}
 			if out == nil {
 				out = map[string]string{}
@@ -238,7 +250,7 @@ func selectorLabels(flags []string) (map[string]string, error) {
 }
 
 func labelOpts(flags []string) ([]sdk.ListOption, error) {
-	sel, err := selectorLabels(flags)
+	sel, err := selectorLabels("selector", flags)
 	if err != nil {
 		return nil, err
 	}

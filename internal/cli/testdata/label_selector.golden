@@ -14,27 +14,27 @@ $ jailops --dry-run stop -l role=web,env=prod
 dry-run: would stop jail web
 
 $ jailops list -l role=web, -o name
-! usage: label selector term "" is not key=value: a selector is key=value terms, separated by commas or in repeated -l, which must all match
+! usage: --selector: "" is not key=value: a label selector is key=value terms, separated by commas or in repeated flags
 ! hint: run 'jailops list --help' for usage
 [exit 2]
 
 $ jailops list -l role!=web -o name
-! usage: label selector term "role!=web" is not key=value: a selector is key=value terms, separated by commas or in repeated -l, which must all match
-! hint: run 'jailops list --help' for usage
+! usage: --selector: the label selector term "role!=web" has invalid label key "role!"
+! hint: letters, digits, '-', '_' and '.', beginning and ending with a letter or digit, at most 63 characters, with an optional prefix and '/' (example.org/tier)
 [exit 2]
 
 $ jailops list -l role=web,role=db -o name
-! usage: label selector names the key "role" twice: an object carries one value for a key
+! usage: --selector: the label selector names the key "role" twice: a selector holds one value for a key
 ! hint: run 'jailops list --help' for usage
 [exit 2]
 
 $ jailops stop -l role=web -l role=db
-! usage: label selector names the key "role" twice: an object carries one value for a key
+! usage: --selector: the label selector names the key "role" twice: a selector holds one value for a key
 ! hint: run 'jailops stop --help' for usage
 [exit 2]
 
 $ jailops logs -l role=web,prod
-! usage: label selector term "prod" is not key=value: a selector is key=value terms, separated by commas or in repeated -l, which must all match
+! usage: --selector: "prod" is not key=value: a label selector is key=value terms, separated by commas or in repeated flags
 ! hint: run 'jailops logs --help' for usage
 [exit 2]
 
