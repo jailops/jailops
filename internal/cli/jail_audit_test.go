@@ -35,9 +35,9 @@ func TestJailAuditCommand(t *testing.T) {
 		t.Fatalf("json: %d %s", code, out)
 	}
 	tr.golden("jail_audit")
-	// the audit did not run: a failure, not a finding
+	// the audit did not run: a failure, not a finding, and no report
 	h.ts.Close()
-	if _, errs, code := h.run("", "jail", "audit", "db"); code != cli.ExitFailure {
-		t.Fatalf("unreachable: %d %s", code, errs)
+	if out, errs, code := h.run("", "jail", "audit", "db"); code != cli.ExitFailure || out != "" || !strings.HasPrefix(errs, "unavailable: cannot reach jailopsd") {
+		t.Fatalf("unreachable: %d %q %q", code, out, errs)
 	}
 }

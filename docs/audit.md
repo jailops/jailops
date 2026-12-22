@@ -101,21 +101,25 @@ while it is read; the audit is a look at one moment, the same as the check befor
 
       #!/bin/sh
       # /usr/local/etc/periodic/daily/460.jailops-audit
+      jails=$(jailops list --project shop -o name) || { echo "the jails of shop were not audited: jailops list failed"; exit 3; }
       rc=0
-      for j in $(jailops list --project shop -o name); do
+      for j in $jails; do
           jailops jail audit "$j" --project shop >/dev/null 2>&1
           case $? in
           0) ;;
-          10) echo "CRITICAL: jail shop/$j: jailops jail audit $j --project shop"; rc=1 ;;
-          *) echo "jail shop/$j was not audited (a Linux jail, busy, or an error): jailops jail audit $j --project shop" ;;
+          10) echo "CRITICAL: jail shop/$j: jailops jail audit $j --project shop"; rc=3 ;;
+          *) echo "jail shop/$j was not audited (a Linux jail, busy, or an error): jailops jail audit $j --project shop"; rc=3 ;;
           esac
       done
       exit $rc
 
   Exit status 10 is a completed audit with a critical finding; any other non-zero status is an audit that did not run
   (the daemon cannot be reached, a Linux jail is refused, a jail another operation holds is `busy`), which the script
-  prints as a plain line. A warning, a vulnerable package among them, does not change the exit status: `jailops doctor`
-  names the jail.
+  prints as a plain line. A daemon that cannot be reached before the loop makes `jailops list` fail, and the script says
+  so instead of auditing nothing. It exits 3 whenever it prints a line, because periodic never masks the output of a
+  script that exits above 2, while `daily_show_success` and `daily_show_info` in periodic.conf can hide 0 and 1
+  ([periodic(8)](https://man.freebsd.org/cgi/man.cgi?query=periodic&sektion=8)). A warning, a vulnerable package among
+  them, does not change the exit status: `jailops doctor` names the jail.
 
 ## What it does not do
 
