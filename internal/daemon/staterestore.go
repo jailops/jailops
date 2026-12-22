@@ -185,6 +185,8 @@ func RestoreState(ctx context.Context, o StateRestoreOptions) (res StateRestoreR
 	if err := sw.replace(cfg.DataDir, dataStage, replacedData, dataEntries); err != nil {
 		return res, err
 	}
+	// the objects directory is swapped whole, not written object by object: the one place besides state.Apply that
+	// changes it (internal/state/apply_static_test.go says why)
 	if err := sw.replace(cfg.StateDir, stateStage, replacedState, stateRecords); err != nil {
 		return res, err
 	}
