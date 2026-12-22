@@ -15,6 +15,8 @@ export function bytesAtStake(scope: RollbackScope, snap: JailSnapshot | undefine
   return needsConfirm(scope) ? (snap?.status.written_bytes ?? 0) : 0
 }
 
+/** The body of the rollback. Scope root goes back to the snapshot of the latest upgrade, which the server finds: it
+ * takes no snapshot name and refuses one. */
 export function request(scope: RollbackScope, snapshot: string | undefined): JailRollback {
-  return { scope, ...(snapshot ? { snapshot } : {}), confirm_data_loss: needsConfirm(scope) }
+  return { scope, ...(snapshot && scope !== 'root' ? { snapshot } : {}), confirm_data_loss: needsConfirm(scope) }
 }

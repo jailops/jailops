@@ -649,6 +649,7 @@ export function demoTransport(opts: DemoOptions = {}): Transport {
       }
       case 'rollback': {
         const r = body as JailRollback
+        if ((r.scope ?? 'root') === 'root' && r.snapshot) return fail(400, { code: 'invalid', message: 'scope root goes back to the snapshot of the latest upgrade and takes no snapshot name', hint: 'name a snapshot with scope data or all' })
         if ((r.scope ?? 'root') !== 'data' && j.status.power === 'running') return fail(409, { code: 'busy', message: `jail "${name}" is running: the root is rolled back while the jail is stopped`, hint: `stop it first: jailops stop ${name}` })
         if ((r.scope === 'data' || r.scope === 'all') && !r.confirm_data_loss) return fail(400, { code: 'data_loss_unconfirmed', message: 'This rollback discards data and was not confirmed.', hint: 'Set confirm_data_loss after showing the bytes to the operator.' })
         return startOp(`Rollback ${name} (${r.scope ?? 'root'})`, { jails: [src] }, 2200, () => {

@@ -155,8 +155,9 @@ the console) before the request is sent: the daemon receives the finished recipe
 Many jails take the same recipe with `-l KEY=VAL` (jails with the label) or `--all` (every jail of the project), instead of a name; a Linux jail is not part of
 a selection. The recipe is rendered once and a file given with `--set-file` is read once. Each jail is done on its own, one after the other, with a block of result
 per jail; a failure on one jail is reported (`jail/NAME: failed: ...`) and the others go on, and the exit code is non-zero if any jail failed.
-With `-o json` or `-o yaml` a selection writes one list, so that a script sees which jail failed: an entry per jail with `jail` and either
-`result` or `error`. `--dry-run` and `--validate` work the same way.
+With `-o json` or `-o yaml` a selection writes one list, so that a script sees which jail failed: an entry per jail with `jail` and one of
+`result`, `operation` (with `--no-wait`) or `error`. A failure is then reported in the list only, and a selection that matches nothing is
+the empty list. `--dry-run` and `--validate` work the same way.
 
     $ jailops jail apply --all -f hardening/ --dry-run
     $ jailops jail apply -l tier=web -f web/ --set-file pg_pass=app.password

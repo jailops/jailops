@@ -1002,7 +1002,7 @@ jailops jail rollback web --scope data --dry-run`,
 	f.StringVar(&snapshot, "snapshot", "", "snapshot to roll back to with --scope data or all (default: the latest)")
 	snapshots := a.completeSnapshots()
 	_ = cmd.RegisterFlagCompletionFunc("snapshot", func(c *cobra.Command, args []string, word string) ([]string, cobra.ShellCompDirective) {
-		if scopeFlag == string(api.RollbackRoot) {
+		if scopeFlag != string(api.RollbackData) && scopeFlag != string(api.RollbackAll) {
 			return cobra.AppendActiveHelp(nil, "--snapshot needs --scope data or all"), cobra.ShellCompDirectiveNoFileComp
 		}
 		return snapshots(c, args, word)

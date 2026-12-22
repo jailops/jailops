@@ -160,8 +160,9 @@ One jail is named. Several are selected by label with -l, or all of the project 
 jails: a Linux jail that is named is refused, with no requirement and no step run, and a Linux jail is not part of a
 selection. The recipe is rendered once, and each jail is done on its own, one after the other, with one block of
 result per jail: a failure is reported for that jail and the run goes on with the others, and the exit code is
-non-zero if any jail failed. With -o json or -o yaml a selection writes one list: an entry per jail with
-its result or its error. --dry-run and --validate work with a selection as with one jail.`,
+non-zero if any jail failed. With -o json or -o yaml a selection writes one list, empty when nothing
+matches: an entry per jail with its result, the operation it started (--no-wait) or its error, which is
+then not repeated on standard error. --dry-run and --validate work with a selection as with one jail.`,
 		Example: `jailops jail apply web -f web/recipe.yaml --dry-run
 jailops jail apply web -f web/
 jailops jail apply db -f postgresql-database-and-role/ --vars db.vars --set-file db_password=app.password
@@ -235,6 +236,9 @@ jailops jail apply -l tier=web -f web/ --set-file tls_key=site.key`,
 				return err
 			}
 			if len(names) == 0 {
+				if a.format == fmtJSON || a.format == fmtYAML {
+					return a.emit([]jailApplied{}, nil, nil, nil)
+				}
 				fprintln(a.env.Stderr, "No jails match.")
 				return nil
 			}
@@ -254,24 +258,28 @@ jailops jail apply -l tier=web -f web/ --set-file tls_key=site.key`,
 		}
 		// the recipe was rendered once, above: the same request goes to every jail
 		req := l.Request(a.dryRun)
-		// with a selection, -o json and -o yaml write one list with an entry per jail: a script sees which one failed
-		list := selected && (a.format == fmtJSON || a.format == fmtYAML) && a.waiting()
-		var applied []jailApplied
+		// with a selection, -o json and -o yaml write one list with an entry per jail: a script sees which one failed,
+		// and the failure is there, not on standard error
+		list := selected && (a.format == fmtJSON || a.format == fmtYAML)
+		applied := []jailApplied{}
 		failed := 0
 		for _, name := range names {
-			res, err := a.applyRecipe(cmd.Context(), c, name, req, selected, list)
+			entry, err := a.applyRecipe(cmd.Context(), c, name, req, selected, list)
 			if !selected {
 				return err
 			}
 			if err != nil {
 				failed++
-				fprintf(a.env.Stderr, "jail/%s: failed: %s\n", name, firstLine(err.Error()))
-				if list {
-					e := a.machineError(err)
-					applied = append(applied, jailApplied{Jail: name, Error: &e})
+				if !list {
+					fprintf(a.env.Stderr, "jail/%s: failed: %s\n", name, firstLine(err.Error()))
+					continue
 				}
-			} else if list {
-				applied = append(applied, jailApplied{Jail: name, Result: res})
+				e := a.machineError(err)
+				entry = jailApplied{Error: &e}
+			}
+			if list {
+				entry.Jail = name
+				applied = append(applied, entry)
 			}
 		}
 		if list {
@@ -294,16 +302,17 @@ jailops jail apply -l tier=web -f web/ --set-file tls_key=site.key`,
 }
 
 // jailApplied is the entry of one jail in the list that jail apply writes for a selection with -o json or -o yaml:
-// the result of the jail, or why it failed.
+// the result of the jail, the operation it started (--no-wait), or why it failed.
 type jailApplied struct {
-	Jail   string           `json:"jail"`
-	Result *api.ApplyResult `json:"result,omitempty"`
-	Error  *api.Error       `json:"error,omitempty"`
+	Jail      string           `json:"jail"`
+	Result    *api.ApplyResult `json:"result,omitempty"`
+	Operation *api.Operation   `json:"operation,omitempty"`
+	Error     *api.Error       `json:"error,omitempty"`
 }
 
-// applyRecipe runs the rendered recipe in one jail and says what the daemon did. With collect it returns the result
-// for the caller's list instead of writing it.
-func (a *app) applyRecipe(ctx context.Context, c *sdk.Client, name string, req api.ApplyRequest, many, collect bool) (*api.ApplyResult, error) {
+// applyRecipe runs the rendered recipe in one jail and says what the daemon did. With collect it returns the entry of
+// the jail for the caller's list instead of writing it.
+func (a *app) applyRecipe(ctx context.Context, c *sdk.Client, name string, req api.ApplyRequest, many, collect bool) (jailApplied, error) {
 	if !a.dryRun {
 		// a jail that jailops-sync keeps (its labels say so) is put back by the next sync: the person should know
 		if j, err := c.Jails().Get(ctx, name); err == nil {
@@ -318,21 +327,25 @@ func (a *app) applyRecipe(ctx context.Context, c *sdk.Client, name string, req a
 	// the global --dry-run is the dry run of the daemon here: it reads the jail and changes nothing
 	h, err := handle(c.Jails().Apply(ctx, name, req))
 	if err != nil {
-		return nil, err
+		return jailApplied{}, err
 	}
 	if !a.waiting() {
-		return nil, a.finishOp(ctx, h, "jail", name, "applying the recipe", nil)
+		if collect {
+			op := h.Info()
+			return jailApplied{Operation: &op}, nil
+		}
+		return jailApplied{}, a.finishOp(ctx, h, "jail", name, "applying the recipe", nil)
 	}
 	v, _, err := a.await(ctx, h)
 	if err != nil {
-		return nil, err
+		return jailApplied{}, err
 	}
 	res, _ := v.(api.ApplyResult)
 	if collect {
-		return &res, nil
+		return jailApplied{Result: &res}, nil
 	}
 	if a.format != fmtTable {
-		return nil, a.emit(res, nil, nil, func() []string { return []string{name} })
+		return jailApplied{}, a.emit(res, nil, nil, func() []string { return []string{name} })
 	}
 	switch {
 	case res.DryRun:
@@ -343,5 +356,5 @@ func (a *app) applyRecipe(ctx context.Context, c *sdk.Client, name string, req a
 	for _, l := range res.Lines() {
 		fprintf(a.env.Stdout, "  %s\n", l)
 	}
-	return nil, nil
+	return jailApplied{}, nil
 }

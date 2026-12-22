@@ -43,7 +43,8 @@ watch(() => props.open, (o) => {
 }, { immediate: true })
 
 // Data and both scopes are data loss: the jail name is typed (tier 3); a root rollback is this dialog alone (tier 2).
-const why = computed(() => (!snapshot.value ? s.rollback.pickSnapshot : needsConfirm(scope.value) && typed.value !== props.jail ? s.rollback.typeFirst(props.jail) : ''))
+// A root rollback goes back to the snapshot of the latest upgrade, which the server finds: no snapshot is picked for it.
+const why = computed(() => (!needsConfirm(scope.value) ? '' : !snapshot.value ? s.rollback.pickSnapshot : typed.value !== props.jail ? s.rollback.typeFirst(props.jail) : ''))
 async function go(): Promise<void> {
   tried.value = true
   if (!ok.value) {
@@ -67,12 +68,6 @@ async function go(): Promise<void> {
 <template>
   <Modal :open="open" :title="s.rollback.title(jail)" @close="emit('close')">
     <form id="rb" @submit.prevent="go">
-      <div class="field">
-        <label for="rb-snap">{{ s.rollback.snapshot }}</label>
-        <select id="rb-snap" v-model="snapshot">
-          <option v-for="x in sorted" :key="x.metadata.name" :value="x.metadata.name">{{ snapshotLabel(x.metadata.name) === x.metadata.name ? `${x.metadata.name} - ${stamp(x.metadata.created_at)}` : snapshotLabel(x.metadata.name) }}</option>
-        </select>
-      </div>
       <fieldset class="field scopes">
         <legend class="label">{{ s.rollback.scope }}</legend>
         <label v-for="sc in scopes" :key="sc" class="scope" :class="{ sel: scope === sc, hot: needsConfirm(sc) }">
@@ -80,6 +75,12 @@ async function go(): Promise<void> {
           <span><strong>{{ scopeText[sc][0] }}</strong><br /><span class="muted">{{ scopeText[sc][1] }}</span></span>
         </label>
       </fieldset>
+      <div v-if="needsConfirm(scope)" class="field">
+        <label for="rb-snap">{{ s.rollback.snapshot }}</label>
+        <select id="rb-snap" v-model="snapshot">
+          <option v-for="x in sorted" :key="x.metadata.name" :value="x.metadata.name">{{ snapshotLabel(x.metadata.name) === x.metadata.name ? `${x.metadata.name} - ${stamp(x.metadata.created_at)}` : snapshotLabel(x.metadata.name) }}</option>
+        </select>
+      </div>
       <Callout v-if="needsConfirm(scope)" tone="danger">
         <p>
           <strong>{{ s.rollback.willLose }}: <span data-test="stake" class="mono">{{ bytes(stake) }}</span></strong>

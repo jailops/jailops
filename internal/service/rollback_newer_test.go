@@ -12,8 +12,8 @@ func TestRollbackDestroyNewerNeedsTheConfirmation(t *testing.T) {
 	_, s := newEnv(t)
 	seedJail(t, s, "web")
 	admin := as(globalAdmin, dtest.SeedProject)
-	for _, scope := range []api.RollbackScope{api.RollbackRoot, api.RollbackAll} {
-		_, err := s.RollbackJail(admin, "web", api.JailRollback{Scope: scope, Snapshot: "s1", DestroyNewer: true})
+	for _, rb := range []api.JailRollback{{Scope: api.RollbackRoot, DestroyNewer: true}, {Scope: api.RollbackAll, Snapshot: "s1", DestroyNewer: true}} {
+		_, err := s.RollbackJail(admin, "web", rb)
 		wantCode(t, err, api.CodeDataLoss)
 	}
 }
@@ -24,8 +24,13 @@ func TestRollbackRootRefusesASnapshot(t *testing.T) {
 	_, s := newEnv(t)
 	seedJail(t, s, "web")
 	admin := as(globalAdmin, dtest.SeedProject)
-	for _, scope := range []api.RollbackScope{"", api.RollbackRoot} {
-		_, err := s.RollbackJail(admin, "web", api.JailRollback{Scope: scope, Snapshot: "s1", ConfirmDataLoss: true})
+	// the request is wrong whatever else it carries: invalid comes first, before the questions of data loss (as the fake)
+	for _, rb := range []api.JailRollback{
+		{Scope: "", Snapshot: "s1", ConfirmDataLoss: true},
+		{Scope: api.RollbackRoot, Snapshot: "s1", ConfirmDataLoss: true},
+		{Scope: api.RollbackRoot, Snapshot: "s1", DestroyNewer: true},
+	} {
+		_, err := s.RollbackJail(admin, "web", rb)
 		wantCode(t, err, api.CodeInvalid)
 	}
 }

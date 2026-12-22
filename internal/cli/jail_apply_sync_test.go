@@ -163,6 +163,26 @@ func TestJailApplySelection(t *testing.T) {
 			list[2].Jail != "c" || list[2].Result == nil || len(list[2].Result.Steps) == 0 {
 			t.Fatalf("%s: %+v", format, list)
 		}
+		// the failure is in the list: stderr does not repeat it as text, and the exit status says it
+		if errs != "" {
+			t.Fatalf("%s: stderr %q", format, errs)
+		}
+	}
+	// a selection that matches nothing is an empty list, not an empty output
+	for format, want := range map[string]string{"json": "[]", "yaml": "[]"} {
+		out, errs, code = h.run("", "jail", "apply", "-l", "tier=none", "-f", recipe, "--set-file", "pw="+pw, "-o", format)
+		if code != 0 || strings.TrimSpace(out) != want || errs != "" {
+			t.Fatalf("%s, no match: exit %d, out %q, stderr %q", format, code, out, errs)
+		}
+	}
+	// --no-wait: one list too, an entry per jail with the operation that was started
+	out, errs, code = h.run("", "--no-wait", "jail", "apply", "--all", "-f", recipe, "--set-file", "pw="+pw, "-o", "json")
+	var started []struct {
+		Jail      string         `json:"jail"`
+		Operation *api.Operation `json:"operation"`
+	}
+	if err := json.Unmarshal([]byte(out), &started); err != nil || code != 0 || len(started) != 3 || started[0].Jail != "a" || started[0].Operation == nil || started[0].Operation.ID == "" {
+		t.Fatalf("--no-wait: exit %d, %v\n%s\nstderr %s", code, err, out, errs)
 	}
 
 	// --validate renders and checks, and sends nothing
