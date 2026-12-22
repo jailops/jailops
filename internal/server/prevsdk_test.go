@@ -16,12 +16,12 @@ import (
 )
 
 // The previous-client test is how a change of the wire that the clients in use cannot follow gets caught: a program
-// built with the client library of an earlier release (testdata/prevsdk, made by scripts/prev-sdk.sh) runs the calls a
+// built with the client library of the last release (testdata/prevsdk, made by scripts/prev-sdk.sh) runs the calls a
 // script or an application makes against the current server, and every one of them must succeed with the same shapes.
 // The server may add members, routes and extensions; it may not remove or rename what that client reads, change a
 // status or an error code it matches, or refuse a request it sends. A break that is meant, before 1.0, is accepted with
-// `just freeze sdk`, which makes today's client library the new baseline; from 1.0 a break needs a new extension name
-// and a major version (docs/api.md, "What is frozen").
+// `just freeze sdk`, which makes today's client library the baseline until the next release is tagged; from 1.0 a break
+// needs a new extension name and a major version (docs/api.md, "What is frozen").
 
 var (
 	prevOnce sync.Once
