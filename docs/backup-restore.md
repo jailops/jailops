@@ -123,7 +123,7 @@ The bundle has two consumers. Both are for a global administrator.
 
     jailops backup state run                      # encrypt with the host key and upload to backup.node, now
     jailops backup state dump                     # write it to backup.state_dump_dir, for a tool of your own
-    jailops backup state dump /var/backups/jailops
+    jailops backup state dump /var/db/jailops-state
 
 - **To the node.** `backup.state_schedule` (default `0 3 * * *`, UTC; `off`, an empty value or a bare key stops it; see
   [configuration.md](configuration.md)) runs it daily with the jitter of the policies, and `backup state run` runs it now. It is a backup unit of its own, no policy's and no
@@ -141,7 +141,8 @@ The bundle has two consumers. Both are for a global administrator.
   `jailops backup state dump` as its `before_backup` hook rather than on a second schedule: a copy taken while a dump runs can
   mix two states, `manifest.json` has the hashes to tell, and the next copy is whole. Dumps and the backup to the node run one
   at a time. A failed scheduled dump is an error in the log and a warning in `jailops doctor` (`backup.recent`, policy
-  `state-dump`). Create the directory for the daemon's user: `install -d -o jailops -g jailops -m 0700 /var/backups/jailops`.
+  `state-dump`). Create the directory for the daemon's user: `install -d -o jailops -g jailops -m 0700 /var/db/jailops-state`. Every directory above it must let
+  that user through: `/var/backups` does not (FreeBSD makes it 0750 for root).
 
 **What is not in it.** `backup.key` (it encrypts the bundle: keep it as section 4 says), its passphrase file, the client certificate
 of the backup node, the objects of volumes backed by a dataset (each comes back with its volume backup, and a stored object would make that restore refuse the name; the objects of volumes of a host directory are in), the operation journal, the helper's own files (`priv.conf`, the snapshots of host files and the pending change
@@ -153,7 +154,58 @@ Certificate files named by `listen.https.cert` and `key` are yours, and the mani
 `data_dir` itself is. Whoever reads the dump directory holds the keys of the host: let only your backup tool read it, and
 encrypt what it copies. The copy that goes to the node is encrypted with the host key before it leaves.
 
-How to put a bundle back on a new host by hand is in [operations.md](operations.md#restoring-the-hosts-state-by-hand).
+#### Restoring the host's state
+
+A host that is rebuilt after its disk is lost should come back as the same host: with its UUID, so that hubs, fleet
+entries and the node know it, with `secrets.key`, so that the sealed values of its jails open, with its users, TOTP and
+tokens, and with the TLS key its clients pinned. `jailopsd restore-state` puts a bundle back. It runs as root while
+`jailopsd` is stopped, because it replaces the database and the keys the daemon holds open; it refuses while the daemon
+runs.
+
+On the new machine, in this order:
+
+1. Install JailOps with the same pool name and run `jailops-setup` ([install.md](install.md)).
+2. Fetch the bundle. From a dump, copy the directory your tool keeps onto the host (for example to
+   `/root/state-bundle`). From the node, the bundle is encrypted with the host key: point `backup:` of `jailopsd.yaml` at
+   the node, enrol the new host there with the scope `restore` and load the key with `jailops backup key import` (the
+   recovery key `JOR1-...`, a copy of `backup.key` or the escrow), as [Restore on a new host](#restore-on-a-new-host)
+   says. The key is the one thing the restore needs that no backup holds.
+3. Stop the daemon and restore:
+
+       service jailopsd stop
+       jailopsd restore-state /root/state-bundle      # from a dump
+       jailopsd restore-state -from-node              # or: list the state backups on the node
+       jailopsd restore-state -from-node ID           # and restore one
+
+   The listing shows every state backup the key opens, newest first, with the UUID of its host; the new host's own (it
+   may have backed itself up already) is marked `(this host)`.
+4. `service jailopsd start`, then `jailops doctor`, then restore the jails and their volumes as in
+   [section 7](#7-restore). Use the tokens and users of the old host from now on: the new host's are gone with its
+   database.
+
+What the restore checks and does:
+
+- **Before anything is replaced**, every file is copied next to its place and compared with the size and sha256 of
+  `manifest.json`, and the database is opened read-only. A file that differs, is missing, or a path the bundle never
+  has refuses the restore, and nothing is changed.
+- **Releases.** A bundle of the same release or an older one is restored as it is, and the next start migrates the
+  database and the objects forward, as after an upgrade in place. A bundle of a newer release, a newer bundle format or a
+  database schema newer than the binary is refused (`version_skew`): upgrade JailOps first.
+- **A host in use.** A host that has objects of its own besides the default storage (projects, networks, images) is
+  refused, so a restore on the wrong machine does nothing; `-replace` restores over it.
+- **Nothing is lost.** What is replaced (the database with its `-wal`, `seal.key`, `secrets.key`, `tls/`, the objects and
+  records of `state_dir`) is moved to `replaced-<time>` in `data_dir` and in `state_dir`. The files get the owner of
+  `data_dir` and `state_dir` (the daemon's user) with mode 0600, their directories 0750. A step that fails puts back what
+  was moved.
+- **Not applied.** `jailopsd.yaml` of the bundle and the host firewall and identity specifications (`host/*.json`) are
+  put in `restored-<time>` of `data_dir` for reference: the new machine may have another pool, interfaces and listeners.
+  Compare them with your configuration, and apply the host specifications with the usual confirmation
+  ([appliance.md](appliance.md)) if the new machine should have them. `backup.key` and the backup catalog stay the new
+  host's.
+
+The tunnels need new keys (`jailops wireguard rotate-keys NAME`), and a Network whose uplink does not exist on the new
+hardware or a Storage whose dataset is missing is reported by `jailops doctor`. **The old host must not run again:** two
+hosts with one identity are not supported.
 
 ## 6. Verify
 

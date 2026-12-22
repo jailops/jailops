@@ -341,4 +341,5 @@ audit log, and never fails the stop.
 
 The host UUID is made once at the first start and kept in the database. A start that cannot read it stops with a message
 instead of making a new one, because backups and the hub know the host by it. To adopt a machine as a new host on purpose,
-remove the `host_uuid` row from the `meta` table; to keep the identity, restore the database from a copy.
+remove the `host_uuid` row from the `meta` table; to keep the identity on a new machine, restore the host's state
+([backup-restore.md](backup-restore.md#restoring-the-hosts-state)).

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"path/filepath"
 
 	"jailops.net/jailops/sdk/api"
 )
@@ -36,4 +37,20 @@ func (r *Meta) Delete(ctx context.Context, key string) error {
 		_, err := tx.ExecContext(ctx, "DELETE FROM meta WHERE key = ?", key)
 		return err
 	})
+}
+
+// HostUUIDOf reads the host UUID of a database file that no process has open, without writing anything next to it (no
+// lock, no shared memory file): a restore of the host's state names the host it replaces. It returns "" when the file
+// has none or cannot be read.
+func HostUUIDOf(ctx context.Context, path string) string {
+	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path)+"?mode=ro&immutable=1")
+	if err != nil {
+		return ""
+	}
+	defer db.Close()
+	var v string
+	if db.QueryRowContext(ctx, "SELECT value FROM meta WHERE key = 'host_uuid'").Scan(&v) != nil {
+		return ""
+	}
+	return v
 }

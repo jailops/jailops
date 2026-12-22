@@ -54,16 +54,16 @@ func (c *Client) HelperVersion() string {
 // CheckHelperVersion refuses a helper that is an older release than the daemon: the daemon asks it for commands it
 // may not know. A helper of the same or a newer release, or a development build on either side, is accepted.
 func CheckHelperVersion(helper, daemon string) error {
-	h, hok := releaseNumber(helper)
-	d, dok := releaseNumber(daemon)
+	h, hok := ReleaseNumber(helper)
+	d, dok := ReleaseNumber(daemon)
 	if !hok || !dok || h >= d {
 		return nil
 	}
 	return api.Errorf(api.CodeVersionSkew, "jailops-priv is release %s, older than jailopsd %s: restart jailops-priv", helper, daemon)
 }
 
-// releaseNumber orders X.Y.Z (with an optional leading v) as one number; ok is false for anything else.
-func releaseNumber(v string) (n int, ok bool) {
+// ReleaseNumber orders X.Y.Z (with an optional leading v) as one number; ok is false for anything else.
+func ReleaseNumber(v string) (n int, ok bool) {
 	parts := strings.Split(strings.TrimPrefix(v, "v"), ".")
 	if len(parts) != 3 {
 		return 0, false

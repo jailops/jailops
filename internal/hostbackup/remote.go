@@ -203,6 +203,10 @@ func (s *Service) remoteFor(ctx context.Context, target string) (Remote, error) 
 // a node whose recorded domain differs from the key is refused by the engine
 // (Remote.KeyDomain) before a session opens.
 func (s *Service) newClient(n NodeConfig, key *keys.Key) (*client.Client, error) {
+	return newNodeClient(n, key)
+}
+
+func newNodeClient(n NodeConfig, key *keys.Key) (*client.Client, error) {
 	cfg := client.Config{Address: nodeAddress(n.Address), Fingerprint: n.Fingerprint, TLS: n.TLS}
 	if n.TLS == nil {
 		if n.CertFile == "" || n.KeyFile == "" {
