@@ -1,7 +1,7 @@
 name: FreeBSD ahead
 
 # Every Sunday and on demand: the end-to-end and the packet filter parts on the FreeBSD that is not the gate. The gate is a RELEASE (15.1, in
-# ci.yml). This workflow looks at what comes after it: the snapshot of stable/15 (15.2 before it is released) and 16.0-CURRENT. It is
+# ci.yml). This workflow looks at what comes after it: the newest STABLE and CURRENT snapshots (found in the snapshot index when the run starts). It is
 # not part of `CI ok`, runs on no pull request and blocks nothing: a red run is news to read.
 #
 # The action of ci.yml (vmactions/freebsd-vm) runs releases only, so the VM is started here with qemu and KVM from the official snapshot
@@ -61,15 +61,31 @@ jobs:
         run: |
           which=${WHICH:-both}
           group=${GROUP:-all}
-          jq -nc --arg which "$which" --arg group "$group" '
-            [ {branch: "stable", version: "15.2-STABLE", port: 2240}, {branch: "current", version: "16.0-CURRENT", port: 2241} ]
+          # the newest snapshot directory of each branch that has an image, so that no version is written down here (15.2-STABLE and
+          # 16.0-CURRENT today). A branch with none is left out with a warning; the index not answering leaves both out: that is the
+          # environment, no failure of the tree, and the run ends with nothing to do
+          base=https://download.freebsd.org/snapshots/VM-IMAGES
+          index=$(curl -fsS --retry 3 --max-time 60 "$base/" || true)
+          newest() {
+            for d in $(printf '%s\n' "$index" | grep -oE "[0-9]+\.[0-9]+-($1)" | sort -uV -r); do
+              if curl -fsS --retry 3 --max-time 60 -o /dev/null "$base/$d/amd64/Latest/CHECKSUM.SHA256"; then echo "$d"; return 0; fi
+            done
+            return 0
+          }
+          stable=$(newest 'STABLE|PRERELEASE|BETA[0-9]*|RC[0-9]*')
+          current=$(newest 'CURRENT')
+          [ -n "$stable" ] || echo "::warning::environment: no STABLE snapshot with an image in the index, nothing tested for it"
+          [ -n "$current" ] || echo "::warning::environment: no CURRENT snapshot with an image in the index, nothing tested for it"
+          jq -nc --arg which "$which" --arg group "$group" --arg stable "$stable" --arg current "$current" '
+            [ {branch: "stable", version: $stable, port: 2240}, {branch: "current", version: $current, port: 2241} ]
+            | map(select(.version != ""))
             | map(select($which == "both" or .branch == $which))
             | map(. as $b | [
                 {group: "e2e",   parts: "e2e:1 e2e:2 e2e:3", pkgs: "curl postgresql17-server"},
                 {group: "pf-ab", parts: "pf:a pf:b",         pkgs: "curl"},
                 {group: "pf-cd", parts: "pf:c pf:d",         pkgs: "curl"}
               ] | map(select($group == "all" or .group == $group) | $b + .))
-            | add' > matrix.json
+            | add // []' > matrix.json
           echo "matrix=$(cat matrix.json)" >> "$GITHUB_OUTPUT"
           cat matrix.json
 
@@ -118,6 +134,7 @@ jobs:
   ahead:
     name: ${{ matrix.branch }} ${{ matrix.group }} (${{ matrix.version }})
     needs: [plan, build]
+    if: needs.plan.outputs.matrix != '[]'
     runs-on: ubuntu-latest
     # two end-to-end shards and a packet filter shard take about an hour; the VM and its download come on top
     timeout-minutes: 150
