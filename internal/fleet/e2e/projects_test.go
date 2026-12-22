@@ -188,6 +188,8 @@ func TestProjectIsDeletedOnlyWhenEmptyAndOwned(t *testing.T) {
 	contains(t, r.out, "owned, undeclared  Jail/web/blog")
 	contains(t, r.out, "blocked            Project/web")
 	contains(t, r.out, "Remaining: Jail/squatter")
+	// The project's mandatory policy goes only with the project: a host deletes no policy its project mandates.
+	contains(t, r.out, "blocked            FirewallPolicy/web/base  (a mandatory policy of project web, which stays)")
 	mustFail(t, run(t, e, "drift"), "drift detected")
 
 	mustOK(t, run(t, e, "sync", "--apply", "--prune", "--force"))
@@ -199,6 +201,9 @@ func TestProjectIsDeletedOnlyWhenEmptyAndOwned(t *testing.T) {
 	}
 	if _, ok := e.Hosts["web2"].Server.JailIn("web", "squatter"); !ok {
 		t.Fatal("a foreign jail was deleted")
+	}
+	if _, err := client(t, e.Hosts["web2"]).Project("web").Firewall().Policies().Get(context.Background(), "base"); err != nil {
+		t.Fatalf("web2: the mandatory policy of the project that stays must stay: %v", err)
 	}
 }
 

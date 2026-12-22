@@ -318,3 +318,95 @@ func TestRunStopsAfterAHostWideFailureOfABackupPolicy(t *testing.T) {
 		})
 	}
 }
+
+// mandatorySetup makes project web, owned by the fleet, with the owned policies it names as mandatory, and the items a
+// plan that prunes them all makes: each policy's delete with Unmandate, then the project's delete.
+func mandatorySetup(t *testing.T, policies ...string) (*plan.Session, *sdk.Client, []plan.Item) {
+	t.Helper()
+	ctx := context.Background()
+	s, _ := session(t, "a")
+	c, err := s.Client(ctx, "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	me := "sync:" + fleetID
+	if _, err := c.Projects().Create(ctx, api.Project{Metadata: api.ObjectMeta{Name: "web", ManagedBy: me}}); err != nil {
+		t.Fatal(err)
+	}
+	var items []plan.Item
+	for _, n := range policies {
+		pol, err := c.Project("web").Firewall().Policies().Create(ctx, api.FirewallPolicy{Metadata: api.ObjectMeta{Name: n, ManagedBy: me}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		items = append(items, plan.Item{Host: "a", Kind: api.KindFirewallPolicy, Project: "web", Name: n, Action: plan.ActionDelete,
+			Unmandate: true, LiveUUID: pol.Metadata.UUID, LiveGeneration: pol.Metadata.Generation})
+	}
+	p, err := c.Projects().Get(ctx, "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Spec.FirewallPolicies = policies
+	if p, err = c.Projects().Update(ctx, "web", p, ""); err != nil {
+		t.Fatal(err)
+	}
+	items = append(items, plan.Item{Host: "a", Kind: api.KindProject, Name: "web", Action: plan.ActionDelete,
+		LiveUUID: p.Metadata.UUID, LiveGeneration: p.Metadata.Generation})
+	return s, c, items
+}
+
+// Every mandatory policy of a pruned project is taken out of its list in a write of its own, reported as an outcome, and
+// the project's delete still checks the generation: the one the plan saw, raised by those writes.
+func TestRunUnmandatesEveryPolicyOfAPrunedProject(t *testing.T) {
+	ctx := context.Background()
+	s, c, items := mandatorySetup(t, "base", "extra")
+	res, err := Run(ctx, s, &plan.Plan{FleetID: fleetID, Hosts: []string{"a"}, Items: items}, Options{Prune: true})
+	if err != nil {
+		t.Fatalf("%v %+v", err, res.Outcomes)
+	}
+	var got []string
+	for _, o := range res.Outcomes {
+		got = append(got, o.Status+" "+o.Item.Ref()+" "+string(o.Item.Action))
+	}
+	want := []string{"ok Project/web update", "ok FirewallPolicy/web/base delete", "ok Project/web update",
+		"ok FirewallPolicy/web/extra delete", "ok Project/web delete"}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("outcomes:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if _, err := c.Projects().Get(ctx, "web"); !api.IsCode(err, api.CodeNotFound) {
+		t.Fatalf("the project is still there: %v", err)
+	}
+}
+
+// A project changed or taken over since the plan was made keeps its mandatory policy: nothing is written.
+func TestRunUnmandatesOnlyThePlannedProject(t *testing.T) {
+	ctx := context.Background()
+	for name, change := range map[string]func(p *api.Project){
+		"changed":    func(p *api.Project) { p.Metadata.Labels = map[string]string{"team": "web"}; p.Spec.Comment = "changed" },
+		"taken over": func(p *api.Project) { p.Metadata.ManagedBy = "sync:other" },
+	} {
+		s, c, items := mandatorySetup(t, "base")
+		p, err := c.Projects().Get(ctx, "web")
+		if err != nil {
+			t.Fatal(err)
+		}
+		change(&p)
+		if _, err := c.Projects().Update(ctx, "web", p, ""); err != nil {
+			t.Fatal(err)
+		}
+		res, err := Run(ctx, s, &plan.Plan{FleetID: fleetID, Hosts: []string{"a"}, Items: items}, Options{Prune: true})
+		if err == nil || len(res.Outcomes) == 0 || res.Outcomes[0].Item.Kind != api.KindProject || res.Outcomes[0].Status != "failed" {
+			t.Fatalf("%s: %v %+v", name, err, res.Outcomes)
+		}
+		if msg := res.Outcomes[0].Err.Error(); !strings.Contains(msg, "since the plan") && !strings.Contains(msg, "since planning") {
+			t.Errorf("%s: %v", name, msg)
+		}
+		after, err := c.Projects().Get(ctx, "web")
+		if err != nil || len(after.Spec.FirewallPolicies) != 1 {
+			t.Errorf("%s: the project lost its mandatory policy: %+v %v", name, after.Spec, err)
+		}
+		if _, err := c.Project("web").Firewall().Policies().Get(ctx, "base"); err != nil {
+			t.Errorf("%s: the policy is gone: %v", name, err)
+		}
+	}
+}

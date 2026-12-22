@@ -231,8 +231,8 @@ func (s *Server) checkMandatoryNew(p, old *api.Project) *api.Error {
 	return nil
 }
 
-// policyDeleteCheck refuses to delete a policy that a jail or a profile names. s.mu is held. (The fake lets a mandatory
-// policy go, which the fleet tests of a project's deletion rely on.)
+// policyDeleteCheck refuses to delete a policy that a jail or a profile names. s.mu is held. A mandatory policy is
+// refused before, by the guard of the policies.
 func (s *Server) policyDeleteCheck(pol *api.FirewallPolicy) *api.Error {
 	project, name := pol.Metadata.Project, pol.Metadata.Name
 	if h := s.policyHolders(project, name); !h.none() {

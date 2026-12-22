@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"jailops.net/jailops/internal/fleet/applylog"
@@ -148,6 +149,22 @@ func Run(ctx context.Context, s *plan.Session, p *plan.Plan, opt Options) (Resul
 			}
 			if err := ctx.Err(); err != nil {
 				return res, err
+			}
+			if it.Unmandate {
+				// its own outcome: a policy delete that fails after this write leaves the project changed
+				j := projectDelete(byHost[host], it.Project)
+				step, err := unmandate(ctx, s, it, byHost[host], j, me)
+				if err != nil {
+					res.add(opt, step, "failed", err)
+					res.add(opt, it, "skipped", errors.New("its project still names it as a mandatory policy"))
+					stopped = true
+					continue
+				}
+				res.add(opt, step, "ok", nil)
+				// the project's own delete expects the generation this write made
+				if byHost[host][j].LiveGeneration > 0 {
+					byHost[host][j].LiveGeneration++
+				}
 			}
 			if err := applyItem(ctx, s, it, me); err != nil {
 				c := contained(it, err)
@@ -301,6 +318,66 @@ func applyItem(ctx context.Context, s *plan.Session, it plan.Item, me string) er
 		return ad.Delete(ctx, c, it.Name, etag)
 	}
 	return fmt.Errorf("action %q is not executable", it.Action)
+}
+
+// projectDelete is the index of the plan's delete of a project among the items of its host, or -1.
+func projectDelete(items []plan.Item, project string) int {
+	for i, it := range items {
+		if it.Kind == api.KindProject && it.Name == project && it.Action == plan.ActionDelete {
+			return i
+		}
+	}
+	return -1
+}
+
+// unmandate takes the firewall policy of a delete item out of the mandatory policies of its project, which the plan
+// deletes too (items[j]). The policy and the project must still be the ones the plan saw: owned, same UUID, same
+// generation (the project's as items[j] expects it, raised by the earlier writes of this kind). It returns the step
+// as an item of its own, for the outcome.
+func unmandate(ctx context.Context, s *plan.Session, it plan.Item, items []plan.Item, j int, me string) (plan.Item, error) {
+	step := plan.Item{Host: it.Host, Kind: api.KindProject, Name: it.Project, Action: plan.ActionUpdate,
+		Details: []string{"take firewall policy " + it.Name + " out of the mandatory policies"}}
+	if j < 0 {
+		return step, fmt.Errorf("the plan does not delete project %s, which names %s as mandatory", it.Project, it.Name)
+	}
+	step.LiveUUID, step.LiveGeneration = items[j].LiveUUID, items[j].LiveGeneration
+	c, err := s.Client(ctx, it.Host)
+	if err != nil {
+		return step, err
+	}
+	pad, err := plan.AdapterFor(it.Kind)
+	if err != nil {
+		return step, err
+	}
+	pol, _, err := pad.Get(ctx, plan.ScopeClient(c, it.Kind, it.Project), it.Name)
+	if err != nil {
+		return step, err
+	}
+	if pol.Meta.ManagedBy != me {
+		return step, fmt.Errorf("ownership of %s changed since planning: managed_by is now %q", it.Ref(), pol.Meta.ManagedBy)
+	}
+	if err := sameAsPlanned(it, pol); err != nil {
+		return step, err
+	}
+	ad, err := plan.AdapterFor(api.KindProject)
+	if err != nil {
+		return step, err
+	}
+	p, etag, err := ad.Get(ctx, c, it.Project)
+	if err != nil {
+		return step, err
+	}
+	if p.Meta.ManagedBy != me {
+		return step, fmt.Errorf("ownership changed since planning: managed_by is now %q", p.Meta.ManagedBy)
+	}
+	if err := sameAsPlanned(step, p); err != nil {
+		return step, err
+	}
+	spec := p.Spec.(api.ProjectSpec)
+	spec.FirewallPolicies = slices.DeleteFunc(slices.Clone(spec.FirewallPolicies), func(n string) bool { return n == it.Name })
+	meta := p.Meta
+	meta.UUID = ""
+	return step, ad.Update(ctx, c, meta, spec, etag)
 }
 
 // sameAsPlanned refuses to change or delete an object other than the one the plan was made for: the generation of an
