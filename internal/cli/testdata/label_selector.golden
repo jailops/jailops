@@ -1,0 +1,40 @@
+$ jailops create web --image freebsd-15 --network lan --storage default --label role=web --label env=prod
+jail/web created
+
+$ jailops create db --image freebsd-15 --network lan --storage default --label role=db --label env=prod
+jail/db created
+
+$ jailops list -l role=web,env=prod -o name
+web
+
+$ jailops list -l role=web -l env=prod -o name
+web
+
+$ jailops --dry-run stop -l role=web,env=prod
+dry-run: would stop jail web
+
+$ jailops list -l role=web, -o name
+! usage: label selector term "" is not key=value: a selector is key=value terms, separated by commas or in repeated -l, which must all match
+! hint: run 'jailops list --help' for usage
+[exit 2]
+
+$ jailops list -l role!=web -o name
+! usage: label selector term "role!=web" is not key=value: a selector is key=value terms, separated by commas or in repeated -l, which must all match
+! hint: run 'jailops list --help' for usage
+[exit 2]
+
+$ jailops list -l role=web,role=db -o name
+! usage: label selector names the key "role" twice: an object carries one value for a key
+! hint: run 'jailops list --help' for usage
+[exit 2]
+
+$ jailops stop -l role=web -l role=db
+! usage: label selector names the key "role" twice: an object carries one value for a key
+! hint: run 'jailops stop --help' for usage
+[exit 2]
+
+$ jailops logs -l role=web,prod
+! usage: label selector term "prod" is not key=value: a selector is key=value terms, separated by commas or in repeated -l, which must all match
+! hint: run 'jailops logs --help' for usage
+[exit 2]
+

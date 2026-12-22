@@ -78,11 +78,7 @@ jailops top -o json | jq '.jails[] | {name, cpu_percent}'`,
 			if interval < topMinInterval {
 				return usagef("the interval is at least %s", topMinInterval)
 			}
-			var labels []string
-			for _, s := range selectors {
-				labels = append(labels, strings.Split(s, ",")...)
-			}
-			opts, err := labelOpts(labels)
+			opts, err := labelOpts(selectors)
 			if err != nil {
 				return err
 			}

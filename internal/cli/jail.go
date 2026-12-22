@@ -360,11 +360,7 @@ func (a *app) jailTargetsOS(cmd *cobra.Command) func(ctx context.Context, args [
 		case all && len(selectors) > 0:
 			return nil, nil, false, usagef("use -l or --all, not both")
 		}
-		var labels []string
-		for _, s := range selectors {
-			labels = append(labels, strings.Split(s, ",")...)
-		}
-		opts, err := labelOpts(labels)
+		opts, err := labelOpts(selectors)
 		if err != nil {
 			return nil, nil, false, err
 		}

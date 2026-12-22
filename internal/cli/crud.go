@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"maps"
 	"os"
 	"os/exec"
 	"path"
@@ -213,14 +214,37 @@ func collect[T any](seq iter.Seq2[T, error]) ([]T, error) {
 	return out, nil
 }
 
-func labelOpts(labels []string) ([]sdk.ListOption, error) {
-	var out []sdk.ListOption
-	for _, l := range labels {
-		k, v, ok := strings.Cut(l, "=")
-		if !ok || k == "" {
-			return nil, usagef("label %q must be key=value", l)
+// selectorLabels reads the values of a label selector flag (-l): key=value terms, separated by commas or in repeated
+// flags, all of which must match. A term that is not key=value or a key named twice would select nothing, so it is
+// refused rather than answered with an empty list. A value with a comma in it cannot be selected this way.
+func selectorLabels(flags []string) (map[string]string, error) {
+	var out map[string]string
+	for _, f := range flags {
+		for _, term := range strings.Split(f, ",") {
+			k, v, ok := strings.Cut(term, "=")
+			if !ok || api.ValidLabelKey(k) != nil {
+				return nil, usagef("label selector term %q is not key=value: a selector is key=value terms, separated by commas or in repeated -l, which must all match", term)
+			}
+			if _, twice := out[k]; twice {
+				return nil, usagef("label selector names the key %q twice: an object carries one value for a key", k)
+			}
+			if out == nil {
+				out = map[string]string{}
+			}
+			out[k] = v
 		}
-		out = append(out, sdk.Label(k, v))
+	}
+	return out, nil
+}
+
+func labelOpts(flags []string) ([]sdk.ListOption, error) {
+	sel, err := selectorLabels(flags)
+	if err != nil {
+		return nil, err
+	}
+	var out []sdk.ListOption
+	for _, k := range slices.Sorted(maps.Keys(sel)) {
+		out = append(out, sdk.Label(k, sel[k]))
 	}
 	return out, nil
 }
@@ -620,7 +644,7 @@ picks its columns and --sort orders its rows (columns: ` + strings.Join(d.column
 			})
 		},
 	}
-	cmd.Flags().StringArrayVarP(&labels, "selector", "l", nil, "only objects with these labels, key=value (repeatable)")
+	cmd.Flags().StringArrayVarP(&labels, "selector", "l", nil, "only objects with these labels, key=value (comma separated or repeated)")
 	cmd.Flags().StringSliceVarP(&columns, "columns", "c", nil, "columns of the table, comma separated: "+strings.Join(d.columns(), ", "))
 	cmd.Flags().StringVar(&sortBy, "sort", "", "order the rows by this column")
 	if d.more != nil {

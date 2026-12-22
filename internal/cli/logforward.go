@@ -163,9 +163,9 @@ func (s *sinkFlags) register(a *app, cmd *cobra.Command, add bool) {
 	f.IntVar(&s.queue, "queue", 0, "lines kept while the receiver is away (default 10000)")
 	f.StringArrayVar(&s.projects, "from-project", nil, "only the jails of this project (repeatable)")
 	f.StringArrayVar(&s.jails, "jail", nil, "only this jail (repeatable)")
-	f.StringArrayVarP(&s.labels, "selector", "l", nil, "only jails with these labels KEY=VALUE (repeatable)")
+	f.StringArrayVarP(&s.labels, "selector", "l", nil, "only jails with these labels KEY=VALUE (comma separated or repeated)")
 	f.StringArrayVar(&s.exJails, "exclude-jail", nil, "leave out this jail (repeatable)")
-	f.StringArrayVar(&s.exLabels, "exclude-selector", nil, "leave out jails with these labels KEY=VALUE (repeatable)")
+	f.StringArrayVar(&s.exLabels, "exclude-selector", nil, "leave out jails with these labels KEY=VALUE (comma separated or repeated)")
 	f.StringArrayVar(&s.files, "file", nil, "file below /var/log to send of every jail instead of messages (repeatable)")
 	f.BoolVar(&s.audit, "audit", false, "send the daemon's audit log too")
 	f.BoolVar(&s.auditOnly, "audit-only", false, "send the audit log and no jail logs")
@@ -178,21 +178,6 @@ func (s *sinkFlags) register(a *app, cmd *cobra.Command, add bool) {
 	for _, n := range []string{"url", "queue", "selector", "exclude-selector", "file"} {
 		_ = cmd.RegisterFlagCompletionFunc(n, completeNone)
 	}
-}
-
-func parseSinkLabels(flag string, l []string) (map[string]string, error) {
-	var out map[string]string
-	for _, p := range l {
-		k, v, ok := strings.Cut(p, "=")
-		if !ok || k == "" {
-			return nil, usagef("--%s takes KEY=VALUE, not %q", flag, p)
-		}
-		if out == nil {
-			out = map[string]string{}
-		}
-		out[k] = v
-	}
-	return out, nil
 }
 
 // apply writes the flags that were given into k.
@@ -228,12 +213,12 @@ func (s *sinkFlags) apply(cmd *cobra.Command, k *api.LogSink) error {
 	}
 	var err error
 	if ch("selector") {
-		if src.Labels, err = parseSinkLabels("selector", s.labels); err != nil {
+		if src.Labels, err = selectorLabels(s.labels); err != nil {
 			return err
 		}
 	}
 	if ch("exclude-selector") {
-		if src.ExcludeLabels, err = parseSinkLabels("exclude-selector", s.exLabels); err != nil {
+		if src.ExcludeLabels, err = selectorLabels(s.exLabels); err != nil {
 			return err
 		}
 	}

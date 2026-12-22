@@ -105,7 +105,7 @@ jailops backup target create usb --kind directory --path /mnt/backup`,
 			var comment string
 			f := cmd.Flags()
 			f.StringVar(&comment, "comment", "", "what the policy is for")
-			f.StringArrayVarP(&selector, "selector", "l", nil, "label selector KEY=VALUE (repeatable)")
+			f.StringArrayVarP(&selector, "selector", "l", nil, "label selector KEY=VALUE (comma separated or repeated)")
 			f.StringArrayVar(&targets, "target", nil, "backup target name (repeatable)")
 			f.StringVar(&schedule, "schedule", "", "five-field cron expression (required without -f)")
 			f.IntVar(&last, "keep-last", 0, "keep the last N backups")
@@ -126,13 +126,12 @@ jailops backup target create usb --kind directory --path /mnt/backup`,
 				if (schedule == "" || len(targets) == 0) && !a.partial {
 					return api.BackupPolicy{}, usagef("--schedule and at least one --target are required (or use -f FILE)")
 				}
-				sel := map[string]string{}
-				for _, s := range selector {
-					k, v, ok := strings.Cut(s, "=")
-					if !ok || k == "" {
-						return api.BackupPolicy{}, usagef("selector %q must be KEY=VALUE", s)
-					}
-					sel[k] = v
+				sel, err := selectorLabels(selector)
+				if err != nil {
+					return api.BackupPolicy{}, err
+				}
+				if sel == nil {
+					sel = map[string]string{}
 				}
 				return api.BackupPolicy{Metadata: api.ObjectMeta{Name: name}, Spec: api.BackupPolicySpec{
 					Comment:  comment,
@@ -228,7 +227,7 @@ func (a *app) backupList() *cobra.Command {
 	a.completeFlag(cmd, "target", listNames(func(ctx context.Context, c *sdk.Client) iterNames {
 		return namesOf(c.Backups().Targets().List(ctx), func(t api.BackupTarget) string { return t.Metadata.Name })
 	}))
-	cmd.Flags().StringArrayVarP(&labels, "selector", "l", nil, "only objects with these labels, key=value (repeatable)")
+	cmd.Flags().StringArrayVarP(&labels, "selector", "l", nil, "only objects with these labels, key=value (comma separated or repeated)")
 	return cmd
 }
 

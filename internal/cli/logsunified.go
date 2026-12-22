@@ -80,7 +80,7 @@ jailops logs forward status`
 	}
 	f := cmd.Flags()
 	f.StringArrayVar(&u.jails, "jail", nil, "merge the logs of this jail (repeatable; default every jail)")
-	f.StringArrayVarP(&u.labels, "selector", "l", nil, "merge the logs of the jails with these labels KEY=VALUE (repeatable)")
+	f.StringArrayVarP(&u.labels, "selector", "l", nil, "merge the logs of the jails with these labels KEY=VALUE (comma separated or repeated)")
 	f.BoolVar(&u.allProjects, "all-projects", false, "read every project you may use, not only the current one")
 	f.StringVar(&u.file, "file", "", "the file to read of every jail (default messages)")
 	_ = cmd.RegisterFlagCompletionFunc("jail", completeKind(a, d))
@@ -111,16 +111,11 @@ func (a *app) readUnified(ctx context.Context, u unifiedOpts, o logOpts) error {
 		return usagef("--since takes an RFC 3339 time or a duration such as 15m, 2h or 1d")
 	}
 	q := api.LogsQuery{Jails: u.jails, File: u.file, Limit: o.limit, Since: o.since, Grep: o.grep}
-	for _, l := range u.labels {
-		k, v, ok := strings.Cut(l, "=")
-		if !ok || k == "" {
-			return usagef("--selector takes KEY=VALUE, not %q", l)
-		}
-		if q.Labels == nil {
-			q.Labels = map[string]string{}
-		}
-		q.Labels[k] = v
+	labels, err := selectorLabels(u.labels)
+	if err != nil {
+		return err
 	}
+	q.Labels = labels
 	if _, err := q.Normalize(); err != nil {
 		return asUsage(err)
 	}
