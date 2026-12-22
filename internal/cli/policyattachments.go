@@ -134,7 +134,7 @@ repeatable) and -l select what is shown; -o wide adds PROJECT; -o name prints th
 	f := cmd.Flags()
 	f.StringArrayVar(&policies, "policy", nil, "only this policy (repeatable)")
 	f.StringArrayVar(&jails, "jail", nil, "only this jail (repeatable)")
-	f.StringArrayVarP(&labels, "selector", "l", nil, "only jails with these labels, key=value (repeatable)")
+	f.StringArrayVarP(&labels, "selector", "l", nil, "only jails with these labels, key=value (comma separated or repeated)")
 	f.StringSliceVarP(&columns, "columns", "c", nil, "columns of the table, comma separated: "+strings.Join(columnNames(attachmentHead), ", "))
 	f.StringVar(&sortBy, "sort", "", "order the rows by this column")
 	a.completeFlag(cmd, "policy", listNames(func(ctx context.Context, c *sdk.Client) iterNames {
