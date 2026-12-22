@@ -56,19 +56,38 @@ func concreteShape(p string) string {
 }
 
 // The fleet tests run against the fake, so a deletion the daemon refuses must be refused by the fake too: a policy stays
-// while its project names it as mandatory, even for a global administrator.
+// while its project names it as mandatory, even for a global administrator; an administrator of the project alone is
+// refused before that (forbidden), as for any change of a mandatory policy.
 func TestFakeAndDaemonKeepAMandatoryPolicy(t *testing.T) {
+	ctx := context.Background()
+	connect := func(url, token string) *sdk.Client {
+		c, err := sdk.Connect(ctx, sdk.Remote(url, sdk.WithRetries(0), sdk.WithToken(token)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { c.Close() })
+		return c
+	}
 	daemon := dtest.New(t, dtest.Options{})
-	srv := fake.New(fake.WithToken("admin"))
+	srv := fake.New(fake.WithToken("admin"), fake.WithIdentity("web-admin", fake.Identity{Permission: api.PermAdmin, Projects: []string{"web"}}))
 	ts := httptest.NewServer(srv)
 	t.Cleanup(func() { ts.Close(); srv.Close() })
-	fc, err := sdk.Connect(context.Background(), sdk.Remote(ts.URL, sdk.WithRetries(0), sdk.WithToken("admin")))
-	if err != nil {
-		t.Fatal(err)
+	sides := map[string]struct {
+		admin   *sdk.Client
+		project func() *sdk.Client // an administrator of project web only
+	}{
+		"daemon": {daemon.Admin, func() *sdk.Client {
+			tok, err := daemon.Admin.Tokens().Create(ctx, api.Token{Metadata: api.ObjectMeta{Name: "web-admin"},
+				Spec: api.TokenSpec{Permission: api.PermAdmin, Projects: []string{"web"}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return connect(daemon.HTTP.URL, tok.Secret)
+		}},
+		"fake": {connect(ts.URL, "admin"), func() *sdk.Client { return connect(ts.URL, "web-admin") }},
 	}
-	t.Cleanup(func() { fc.Close() })
-	for side, c := range map[string]*sdk.Client{"daemon": daemon.Admin, "fake": fc} {
-		ctx := context.Background()
+	for side, sd := range sides {
+		c := sd.admin
 		if _, err := c.Projects().Create(ctx, api.Project{Metadata: api.ObjectMeta{Name: "web"}}); err != nil {
 			t.Fatalf("%s: %v", side, err)
 		}
@@ -76,22 +95,25 @@ func TestFakeAndDaemonKeepAMandatoryPolicy(t *testing.T) {
 		if _, err := pols.Create(ctx, api.FirewallPolicy{Metadata: api.ObjectMeta{Name: "base"}}); err != nil {
 			t.Fatalf("%s: %v", side, err)
 		}
-		p, err := c.Projects().Get(ctx, "web")
-		if err != nil {
-			t.Fatalf("%s: %v", side, err)
+		setMandatory := func(names ...string) {
+			t.Helper()
+			p, err := c.Projects().Get(ctx, "web")
+			if err != nil {
+				t.Fatalf("%s: %v", side, err)
+			}
+			p.Spec.FirewallPolicies = names
+			if _, err := c.Projects().Update(ctx, "web", p, ""); err != nil {
+				t.Fatalf("%s: %v", side, err)
+			}
 		}
-		p.Spec.FirewallPolicies = []string{"base"}
-		if _, err := c.Projects().Update(ctx, "web", p, ""); err != nil {
-			t.Fatalf("%s: %v", side, err)
+		setMandatory("base")
+		if err := sd.project().Project("web").Firewall().Policies().Delete(ctx, "base"); !api.IsCode(err, api.CodeForbidden) {
+			t.Errorf("%s: an administrator of the project alone deleted the mandatory policy or was refused otherwise: %v", side, err)
 		}
 		if err := pols.Delete(ctx, "base"); !api.IsCode(err, api.CodeBusy) {
 			t.Errorf("%s: the mandatory policy of a project was deleted or refused otherwise: %v", side, err)
 		}
-		p, _ = c.Projects().Get(ctx, "web")
-		p.Spec.FirewallPolicies = nil
-		if _, err := c.Projects().Update(ctx, "web", p, ""); err != nil {
-			t.Fatalf("%s: %v", side, err)
-		}
+		setMandatory()
 		if err := pols.Delete(ctx, "base"); err != nil {
 			t.Errorf("%s: a policy that is no longer mandatory stays: %v", side, err)
 		}
