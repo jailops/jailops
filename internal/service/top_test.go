@@ -46,6 +46,9 @@ func (h *hostTools) exec(ctx context.Context, name string, args ...string) ([]by
 	h.mu.Lock()
 	h.calls[name]++
 	block, err, out := h.block[name], h.err[name], h.out[name]
+	if name == "sysctl" && slices.Contains(args, "security.bsd.see_other_uids") {
+		out = h.out["sysctl see"] // whether the processes of jails are visible: by default they are
+	}
 	if name == "ps" && err == nil {
 		b, perr := h.ps.Run(args...)
 		out, err = string(b), perr
@@ -213,6 +216,30 @@ func TestTopWithoutRacctUsesTheProcessList(t *testing.T) {
 		if strings.HasPrefix(c, "rctl") {
 			t.Fatalf("rctl ran although racct is off: %s", c)
 		}
+	}
+}
+
+// A host that hides the processes of jails from the daemon's user (security.bsd.see_other_uids=0 or
+// security.bsd.see_jail_proc=0) gives ps nothing to list, as for a jail without processes: without racct the frame
+// says so and leaves the numbers out instead of showing 0.
+func TestTopOnAHostThatHidesJailProcesses(t *testing.T) {
+	e, s, tools, _ := topEnv(t)
+	startJail(t, e, s, dtest.SeedProject, dtest.WebJail("web"))
+	e.SetSysctl("kern.racct.enable", "0")
+	tools.set("sysctl", fmt.Sprintf(sysctlText, 1, 1, 1))
+	tools.set("sysctl see", "security.bsd.see_other_uids=0\nsecurity.bsd.see_jail_proc=1\n")
+	f, err := s.Top(as(globalAdmin, ""), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j := f.Jails[0]; j.Processes != nil || j.CPUPercent != nil || j.MemoryBytes != nil {
+		t.Fatalf("%+v", j)
+	}
+	if !slices.ContainsFunc(f.Notes, func(n string) bool { return strings.Contains(n, "hides the processes of jails") }) {
+		t.Fatalf("notes: %v", f.Notes)
+	}
+	if n := tools.count("ps"); n != 0 {
+		t.Fatalf("ps ran %d times", n)
 	}
 }
 

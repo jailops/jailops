@@ -139,6 +139,53 @@ func TestJailPS(t *testing.T) {
 	if _, err := JailPS(context.Background(), ps("", fmt.Errorf("ps: %w", loud)), 7, "etimes"); err == nil {
 		t.Fatal("a failure with a message is a failure")
 	}
+	_, exit2 := exec.Command("sh", "-c", "exit 2").Output()
+	if _, err := JailPS(context.Background(), ps("", fmt.Errorf("ps: %w", exit2)), 7, "etimes"); err == nil {
+		t.Fatal("exit status 2 is a failure")
+	}
+	if _, err := JailPS(context.Background(), ps("ELAPSED\n", fmt.Errorf("ps: %w", exit1)), 7, "etimes"); err == nil {
+		t.Fatal("exit status 1 after ps printed something is a failure")
+	}
+	// -J 0 is the host's own processes; and ps without a column prints its default ones
+	for _, c := range []struct {
+		jid  int
+		cols []string
+	}{{0, []string{"pid"}}, {-1, []string{"pid"}}, {7, nil}} {
+		got = nil
+		if _, err := JailPS(context.Background(), ps("1\n", nil), c.jid, c.cols...); err == nil || got != nil {
+			t.Fatalf("jid %d cols %v: %v, ran %q", c.jid, c.cols, err, got)
+		}
+	}
+}
+
+// ExecDirect hands back what the tool printed together with its failure: sysctl -e prints the names it knows and exits 1.
+func TestExecDirectKeepsTheOutputOfAFailure(t *testing.T) {
+	defer func(p string) { toolPaths["sysctl"] = p }(toolPaths["sysctl"])
+	toolPaths["sysctl"] = "/bin/sh"
+	out, err := ExecDirect(context.Background(), "sysctl", "-c", "echo vm.loadavg=1; exit 1")
+	if err == nil || string(out) != "vm.loadavg=1\n" {
+		t.Fatalf("%q %v", out, err)
+	}
+}
+
+// The processes of jails are hidden from an unprivileged user when either sysctl is 0.
+func TestProcsHidden(t *testing.T) {
+	for out, want := range map[string]bool{
+		"security.bsd.see_other_uids=1\nsecurity.bsd.see_jail_proc=1\n": false,
+		"security.bsd.see_other_uids=0\nsecurity.bsd.see_jail_proc=1\n": true,
+		"security.bsd.see_other_uids=1\nsecurity.bsd.see_jail_proc=0\n": true,
+		"": false,
+	} {
+		x := func(_ context.Context, name string, args ...string) ([]byte, error) {
+			if name != "sysctl" || !slices.Equal(args, []string{"-e", "security.bsd.see_other_uids", "security.bsd.see_jail_proc"}) {
+				t.Errorf("%s %q", name, args)
+			}
+			return []byte(out), nil
+		}
+		if got := ProcsHidden(context.Background(), x); got != want {
+			t.Errorf("%q: %v", out, got)
+		}
+	}
 }
 
 func TestExecDirectRefusesATool(t *testing.T) {

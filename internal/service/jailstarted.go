@@ -13,7 +13,8 @@ import (
 // the UPTIME and STARTED of `jailops list -v`), which is otherwise known only for a start the daemon made itself.
 // The kernel keeps no creation time of a jail; the oldest process in it is the nearest: what the start ran (rc and
 // the services it started) is there from the start on. `ps -J JID -o etimes=` (top.JailPS) gives the elapsed seconds
-// of each process of the jail; the largest is taken. A jail without processes, or a host where ps cannot be read, stays without one.
+// of each process of the jail; the largest is taken. A jail without processes, a host that hides them from the daemon's
+// user (top.ProcsHidden: ps finds none) or a ps that fails leaves the jail without one.
 func (s *Service) recoverStartTimes(ctx context.Context) {
 	if s.d.HostExec == nil || s.d.Jails == nil {
 		return

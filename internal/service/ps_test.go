@@ -3,7 +3,9 @@ package service
 import (
 	"fmt"
 	"os/exec"
+	"strconv"
 	"strings"
+	"testing"
 )
 
 // PSProc is one process of the host a PSHost lists: JID 0 is the host itself.
@@ -20,9 +22,12 @@ type PSProc struct {
 // as far as the jail readings use it: -J JID selects the processes of that jail, of every user, with or without a
 // terminal; -a widens the selection to every process of the host, -J or not; -x changes nothing for -J; every -o
 // is one column, and what follows its first = is the header of that column (so `-o pcpu=,rss=` is a single column
-// pcpu with the header ",rss="); a header line is printed when one column has a header; no matching process is
-// exit status 1 without a message.
+// pcpu with the header ",rss="), a column without = has the default header of ps; a header line is printed when
+// one column has a header; no matching process is exit status 1 without a message; a -J that is not a number fails.
 type PSHost struct{ Procs []PSProc }
+
+// psHeaders are the headers ps prints for a column given without =.
+var psHeaders = map[string]string{"pcpu": "%CPU", "rss": "RSS", "etimes": "ELAPSED", "pid": "PID", "comm": "COMMAND"}
 
 func (h PSHost) Run(args ...string) ([]byte, error) {
 	all, jid := false, -1
@@ -31,10 +36,18 @@ func (h PSHost) Run(args ...string) ([]byte, error) {
 		switch a := args[i]; {
 		case a == "-J" && i+1 < len(args):
 			i++
-			fmt.Sscan(args[i], &jid)
+			n, err := strconv.Atoi(args[i])
+			if err != nil {
+				// ps takes a jail's name too; the readings never pass one
+				return nil, fmt.Errorf("ps: Invalid jail id: %s", args[i])
+			}
+			jid = n
 		case a == "-o" && i+1 < len(args):
 			i++
-			k, head, _ := strings.Cut(args[i], "=")
+			k, head, named := strings.Cut(args[i], "=")
+			if !named {
+				head = psHeaders[k]
+			}
 			cols, heads = append(cols, k), append(heads, head)
 		case strings.HasPrefix(a, "-") && !strings.ContainsAny(a, "Jo"):
 			all = all || strings.Contains(a, "a")
@@ -77,4 +90,23 @@ func (h PSHost) Run(args ...string) ([]byte, error) {
 		return nil, fmt.Errorf("ps: %w", err)
 	}
 	return []byte(b.String()), nil
+}
+
+func TestPSHostAnswersLikePS(t *testing.T) {
+	h := PSHost{Procs: []PSProc{{JID: 0, PID: 1, Comm: "init"}, {JID: 3, PID: 40, Comm: "cron"}}}
+	if out, err := h.Run("-J", "3", "-o", "pid", "-o", "comm="); err != nil || string(out) != "PID \n40 cron\n" {
+		t.Fatalf("%q %v", out, err)
+	}
+	if out, err := h.Run("-ax", "-J", "3", "-o", "pid="); err != nil || string(out) != "1\n40\n" {
+		t.Fatalf("-a widens -J: %q %v", out, err)
+	}
+	if out, err := h.Run("-J", "3", "-o", "pid=,comm="); err != nil || string(out) != ",comm=\n40\n" {
+		t.Fatalf("one column: %q %v", out, err)
+	}
+	if _, err := h.Run("-J", "web", "-o", "pid="); err == nil {
+		t.Fatal("a -J that is not a number")
+	}
+	if _, err := h.Run("-J", "4", "-o", "pid="); err == nil {
+		t.Fatal("no process")
+	}
 }
