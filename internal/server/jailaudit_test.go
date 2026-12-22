@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os/exec"
 	"slices"
 	"strconv"
@@ -117,32 +118,39 @@ func TestJailAudit(t *testing.T) {
 	}
 }
 
-// The processes of a running jail come from the host's ps for the jail's id (never with -a or -x, which list every
-// process of the host), nothing runs in the jail: a process as root besides cron, syslogd and sshd warns and is named,
-// one of another user is no finding. A jail that runs nothing passes; a host whose daemon user cannot see the jail's
-// processes (security.bsd.see_other_uids or security.bsd.see_jail_proc is 0) and a stopped jail say why the check was
-// not made.
+// The processes of a running jail come from the host's ps for the jail's id (top.JailPS), nothing runs in the jail: a
+// process as root besides the base's own warns and is named, one of another user is no finding. A jail that runs nothing
+// passes. A host whose daemon user cannot see the jail's processes (security.bsd.see_other_uids, see_other_gids or
+// see_jail_proc is 0), a sysctl that cannot be read, a ps that fails (with what it wrote to stderr) and a stopped jail
+// say why the check was not made. Which exit of ps is a failure is top.TestJailPS's.
 func TestJailAuditRootProcesses(t *testing.T) {
 	var mu sync.Mutex
 	var psArgs [][]string
-	ps := " 0 812 syslogd\n 0 840 cron\n 0 901 sleep\n 1001 902 sleep\n"
-	psExit1 := false // exit status 1 after it printed processes: a failed reading, not an empty jail
-	see := "security.bsd.see_other_uids=1\nsecurity.bsd.see_jail_proc=1\n"
+	ps := " 0 812 1 syslogd\n 0 840 1 cron\n 0 901 1 sleep\n 1001 902 1 sleep\n"
+	psFail := "" // a shell command whose failure ps returns, wrapped as top.ExecDirect wraps it
+	see, sysctlFails := "security.bsd.see_other_uids=1\nsecurity.bsd.see_other_gids=1\nsecurity.bsd.see_jail_proc=1\n", false
 	e := dtest.New(t, dtest.Options{Clients: func(c *daemon.Clients) {
 		c.HostExec = func(_ context.Context, name string, args ...string) ([]byte, error) {
 			mu.Lock()
 			defer mu.Unlock()
-			if name == "sysctl" && slices.Equal(args, []string{"-e", "security.bsd.see_other_uids", "security.bsd.see_jail_proc"}) {
+			if name == "sysctl" && slices.Equal(args, []string{"-e", "security.bsd.see_other_uids", "security.bsd.see_other_gids", "security.bsd.see_jail_proc"}) {
+				if sysctlFails {
+					return nil, errors.New("sysctl: signal: killed")
+				}
 				return []byte(see), nil
 			}
 			if name != "ps" {
 				return nil, errors.New("not scripted")
 			}
 			psArgs = append(psArgs, args)
-			if ps == "" || psExit1 {
-				// what ps does when no process matches: exit status 1 and nothing on stderr
-				_, err := exec.Command("sh", "-c", "exit 1").Output()
-				return []byte(ps), err
+			if ps == "" || psFail != "" {
+				// no process matches: exit status 1 and nothing on stderr
+				sh := psFail
+				if sh == "" {
+					sh = "exit 1"
+				}
+				_, err := exec.Command("sh", "-c", sh).Output()
+				return []byte(ps), fmt.Errorf("ps: %w", err)
 			}
 			return []byte(ps), nil
 		}
@@ -171,6 +179,11 @@ func TestJailAuditRootProcesses(t *testing.T) {
 		t.Fatalf("no processes.root: %+v", a.Checks)
 		return a, api.JailAuditCheck{}
 	}
+	set := func(f func()) {
+		mu.Lock()
+		defer mu.Unlock()
+		f()
+	}
 	a, c := check()
 	if c.Result != api.AuditWarn || c.Detail != "processes that run as root: sleep (pid 901)" || a.Warnings == 0 {
 		t.Fatalf("%+v (%d warning(s))", c, a.Warnings)
@@ -179,38 +192,39 @@ func TestJailAuditRootProcesses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"-J", strconv.Itoa(j.Status.JID), "-o", "uid=", "-o", "pid=", "-o", "comm="}; len(psArgs) != 1 || !slices.Equal(psArgs[0], want) || j.Status.JID == 0 {
+	if want := []string{"-J", strconv.Itoa(j.Status.JID), "-o", "uid=", "-o", "pid=", "-o", "ppid=", "-o", "comm="}; len(psArgs) != 1 || !slices.Equal(psArgs[0], want) || j.Status.JID == 0 {
 		t.Fatalf("ps %v, want %v", psArgs, want)
 	}
 	if len(inJail) != 0 {
 		t.Fatalf("ran in the jail: %v", inJail)
 	}
-	mu.Lock()
-	ps = ""
-	mu.Unlock()
+	set(func() { ps = "" })
 	if _, c = check(); c.Result != api.AuditPass {
 		t.Fatalf("a jail that runs nothing: %+v", c)
 	}
-	mu.Lock()
-	ps, psExit1 = " 0 901 sleep\n", true
-	mu.Unlock()
-	if _, c = check(); c.Result != api.AuditInfo || !strings.Contains(c.Detail, "the host's ps") {
+	// a failed ps: its own words, once
+	set(func() { ps, psFail = "", "echo 'ps: Invalid jail id: 7' >&2; exit 1" })
+	if _, c = check(); c.Result != api.AuditInfo || c.Detail != "not checked: ps: exit status 1: ps: Invalid jail id: 7" {
+		t.Fatalf("ps failed: %+v", c)
+	}
+	set(func() { ps, psFail = " 0 901 1 sleep\n", "exit 1" })
+	if _, c = check(); c.Result != api.AuditInfo || c.Detail != "not checked: ps: exit status 1" {
 		t.Fatalf("ps failed after a line: %+v", c)
 	}
-	mu.Lock()
-	psExit1 = false
-	mu.Unlock()
-	mu.Lock()
-	see = "security.bsd.see_other_uids=0\nsecurity.bsd.see_jail_proc=1\n"
-	mu.Unlock()
-	if _, c = check(); c.Result != api.AuditInfo || !strings.Contains(c.Detail, "security.bsd.see_other_uids is 0") {
-		t.Fatalf("hidden from other users: %+v", c)
+	set(func() { psFail = "" })
+	for _, name := range []string{"security.bsd.see_other_uids", "security.bsd.see_other_gids", "security.bsd.see_jail_proc"} {
+		set(func() {
+			see = strings.ReplaceAll("security.bsd.see_other_uids=1\nsecurity.bsd.see_other_gids=1\nsecurity.bsd.see_jail_proc=1\n", name+"=1", name+"=0")
+		})
+		if _, c = check(); c.Result != api.AuditInfo || c.Detail != "not checked: "+name+" is 0 on the host: the daemon's user does not see the processes of the jail" {
+			t.Fatalf("hidden by %s: %+v", name, c)
+		}
 	}
-	mu.Lock()
-	see = "security.bsd.see_other_uids=1\nsecurity.bsd.see_jail_proc=0\n"
-	mu.Unlock()
-	if _, c = check(); c.Result != api.AuditInfo || !strings.Contains(c.Detail, "security.bsd.see_jail_proc is 0") {
-		t.Fatalf("hidden in jails: %+v", c)
+	// a sysctl that fails without a word is not a host that hides nothing
+	calls := len(psArgs)
+	set(func() { sysctlFails = true })
+	if _, c = check(); c.Result != api.AuditInfo || !strings.Contains(c.Detail, "cannot be read: sysctl: signal: killed") || len(psArgs) != calls {
+		t.Fatalf("sysctl failed: %+v (ps %d -> %d)", c, calls, len(psArgs))
 	}
 	stop, err := e.Admin.Jails().Stop(ctx, "shop")
 	if err != nil {
@@ -219,7 +233,6 @@ func TestJailAuditRootProcesses(t *testing.T) {
 	if _, err := stop.Wait(ctx); err != nil {
 		t.Fatal(err)
 	}
-	calls := len(psArgs)
 	if a, c = check(); a.Running || c.Result != api.AuditInfo || c.Detail != "not checked: the jail is stopped: the processes of a running jail are read" || len(psArgs) != calls {
 		t.Fatalf("stopped: %+v (ps %d -> %d)", c, calls, len(psArgs))
 	}

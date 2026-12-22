@@ -46,7 +46,7 @@ FreeBSD-base: {
 		Vulns:       VulnAudit{DBDays: 1},
 		BaseUpdates: BaseUpdates{Checked: true, At: time.Date(2026, 11, 24, 3, 0, 0, 0, time.UTC)},
 		Params:      ParseJailConf(renderedConf),
-		Processes:   Processes{List: ParsePS(" 0 812 syslogd\n 0 840 cron\n 0 851 sshd\n 80 902 nginx\n")},
+		Processes:   Processes{List: ParsePS(" 0 812 1 syslogd\n 0 840 1 cron\n 0 851 1 sshd\n 80 902 1 nginx\n")},
 	}
 }
 
@@ -213,26 +213,35 @@ func TestStoppedJail(t *testing.T) {
 
 // A process as root that is not one of the base's own (cron, syslogd, sshd, sshd-session, daemon) warns, named by its command
 // with its pids; a process of another user is no finding, whatever its command; a list the host could not read is not
-// checked.
+// checked. A root process with a child of another user is a master that dropped its privileges to its workers (nginx,
+// httpd, php-fpm, postfix's master): INFO and named, no warning, so a stock web server does not warn forever.
 func TestRootProcesses(t *testing.T) {
 	in := freshJail()
-	in.Processes = Processes{List: ParsePS(` 0 812 syslogd
- 0 840 cron
- 0 851 sshd
- 0 860 sshd-session
- 0 870 daemon
- 65534 871 sleep
- 0 901 sleep
- 80 902 nginx
- 0 903 node worker
- 0 904 sleep
- 1001 905 sleep
+	in.Processes = Processes{List: ParsePS(` 0 812 1 syslogd
+ 0 840 1 cron
+ 0 851 1 sshd
+ 0 860 851 sshd-session
+ 22 861 860 sshd-auth
+ 0 870 1 daemon
+ 65534 871 870 sleep
+ 0 901 1 sleep
+ 0 1928 1 nginx
+ 80 1929 1928 nginx
+ 80 1930 1928 nginx
+ 0 903 1 node worker
+ 0 906 903 node worker
+ 0 904 1 sleep
+ 1001 905 1 sleep
 `)}
 	c := results(in, false)["processes.root"]
-	if c.Result != api.AuditWarn || c.Group != GroupSecurity || c.Detail != "processes that run as root: sleep (pid 901, 904), node worker (pid 903)" || !strings.Contains(c.Fix, "its own user") {
+	if c.Result != api.AuditWarn || c.Group != GroupSecurity || c.Detail != "processes that run as root: sleep (pid 901, 904), node worker (pid 903, 906)" || !strings.Contains(c.Fix, "its own user") || !strings.Contains(c.Fix, "jailops expose") {
 		t.Fatalf("%+v", c)
 	}
 	in.Processes.List = slices.DeleteFunc(in.Processes.List, func(p Process) bool { return p.UID == 0 && (p.Command == "sleep" || p.Command == "node worker") })
+	if c := results(in, false)["processes.root"]; c.Result != api.AuditInfo || c.Detail != "a root process hands its work to processes of another user: nginx (pid 1928)" || c.Fix != "" {
+		t.Fatalf("a master with its workers: %+v", c)
+	}
+	in.Processes.List = slices.DeleteFunc(in.Processes.List, func(p Process) bool { return p.Command == "nginx" })
 	if c := results(in, false)["processes.root"]; c.Result != api.AuditPass || c.Fix != "" {
 		t.Fatalf("the base's own and other users: %+v", c)
 	}
@@ -241,6 +250,14 @@ func TestRootProcesses(t *testing.T) {
 	if c := results(in, false)["processes.root"]; c.Result != api.AuditWarn || !strings.Contains(c.Detail, "cron2 (pid 5), sshd- (pid 6), daemon2 (pid 7)") {
 		t.Fatalf("%+v", c)
 	}
+	// the pids of one command are bounded, as the advisories of a package are
+	in.Processes.List = nil
+	for pid := 10; pid < 18; pid++ {
+		in.Processes.List = append(in.Processes.List, Process{UID: 0, PID: pid, PPID: 1, Command: "worker"})
+	}
+	if c := results(in, false)["processes.root"]; c.Detail != "processes that run as root: worker (pid 10, 11, 12, 13, 14 and 3 more)" {
+		t.Fatalf("bounded: %+v", c)
+	}
 	in.Processes = Processes{NotRead: "ps: exit status 1"}
 	if c := results(in, false)["processes.root"]; c.Result != api.AuditInfo || c.Detail != "not checked: ps: exit status 1" {
 		t.Fatalf("not read: %+v", c)
@@ -248,8 +265,8 @@ func TestRootProcesses(t *testing.T) {
 }
 
 func TestParsePS(t *testing.T) {
-	got := ParsePS("  0  12 cron\nUID PID COMMAND\n\n1001 13 my daemon\nx 14 sh\n0 15\n")
-	want := []Process{{UID: 0, PID: 12, Command: "cron"}, {UID: 1001, PID: 13, Command: "my daemon"}}
+	got := ParsePS("  0  12 1 cron\nUID PID PPID COMMAND\n\n1001 13 12 my daemon\nx 14 1 sh\n0 15 1\n")
+	want := []Process{{UID: 0, PID: 12, PPID: 1, Command: "cron"}, {UID: 1001, PID: 13, PPID: 12, Command: "my daemon"}}
 	if !slices.Equal(got, want) {
 		t.Fatalf("%+v", got)
 	}

@@ -2,6 +2,7 @@ package top
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os/exec"
 	"slices"
@@ -170,21 +171,37 @@ func TestExecDirectKeepsTheOutputOfAFailure(t *testing.T) {
 
 // The processes of jails are hidden from an unprivileged user when either sysctl is 0.
 func TestProcsHidden(t *testing.T) {
-	for out, want := range map[string]bool{
-		"security.bsd.see_other_uids=1\nsecurity.bsd.see_jail_proc=1\n": false,
-		"security.bsd.see_other_uids=0\nsecurity.bsd.see_jail_proc=1\n": true,
-		"security.bsd.see_other_uids=1\nsecurity.bsd.see_jail_proc=0\n": true,
-		"": false,
+	for out, want := range map[string]string{
+		"security.bsd.see_other_uids=1\nsecurity.bsd.see_other_gids=1\nsecurity.bsd.see_jail_proc=1\n": "",
+		"security.bsd.see_other_uids=0\nsecurity.bsd.see_other_gids=1\nsecurity.bsd.see_jail_proc=1\n": "security.bsd.see_other_uids",
+		"security.bsd.see_other_uids=1\nsecurity.bsd.see_other_gids=0\nsecurity.bsd.see_jail_proc=1\n": "security.bsd.see_other_gids",
+		"security.bsd.see_other_uids=1\nsecurity.bsd.see_other_gids=1\nsecurity.bsd.see_jail_proc=0\n": "security.bsd.see_jail_proc",
+		"security.bsd.see_other_uids=1\n": "", // sysctl -e skips a name the kernel lacks
+		"":                                "",
 	} {
 		x := func(_ context.Context, name string, args ...string) ([]byte, error) {
-			if name != "sysctl" || !slices.Equal(args, []string{"-e", "security.bsd.see_other_uids", "security.bsd.see_jail_proc"}) {
+			if name != "sysctl" || !slices.Equal(args, []string{"-e", "security.bsd.see_other_uids", "security.bsd.see_other_gids", "security.bsd.see_jail_proc"}) {
 				t.Errorf("%s %q", name, args)
 			}
 			return []byte(out), nil
 		}
-		if got := ProcsHidden(context.Background(), x); got != want {
-			t.Errorf("%q: %v", out, got)
+		if got, err := ProcsHidden(context.Background(), x); got != want || err != nil {
+			t.Errorf("%q: %q %v", out, got, err)
 		}
+	}
+	// sysctl failed without a word: nothing is known, which is not "nothing is hidden"
+	failed := func(context.Context, string, ...string) ([]byte, error) {
+		return nil, errors.New("sysctl: signal: killed")
+	}
+	if got, err := ProcsHidden(context.Background(), failed); err == nil || got != "" {
+		t.Fatalf("a failed sysctl: %q %v", got, err)
+	}
+	// sysctl -e exits 1 for a name this kernel lacks and still prints the others
+	partial := func(context.Context, string, ...string) ([]byte, error) {
+		return []byte("security.bsd.see_other_gids=0\n"), errors.New("sysctl: exit status 1")
+	}
+	if got, err := ProcsHidden(context.Background(), partial); err != nil || got != "security.bsd.see_other_gids" {
+		t.Fatalf("a partial reading: %q %v", got, err)
 	}
 }
 

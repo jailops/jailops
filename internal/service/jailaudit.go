@@ -1,20 +1,19 @@
 package service
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"net/netip"
 	"os"
 	"os/exec"
-	"strconv"
 	"strings"
 	"time"
 
 	"jailops.net/jailops/internal/jailaudit"
 	"jailops.net/jailops/internal/render"
 	"jailops.net/jailops/internal/store"
+	"jailops.net/jailops/internal/top"
 	"jailops.net/jailops/sdk/api"
 )
 
@@ -148,20 +147,19 @@ func (s *Service) JailAudit(ctx context.Context, name string, suggest bool) (api
 	return out, nil
 }
 
-// jailProcesses lists the processes of a running jail with the host's ps (`ps -J JID`, one -o per column; -a would widen
-// it to every process of the host): read on the host, nothing runs in the jail. The daemon's user sees the processes of
-// a jail only while security.bsd.see_other_uids and security.bsd.see_jail_proc are 1, FreeBSD's default; with either
-// at 0, ps finds nothing and exits 1 as for a jail that runs nothing, so the sysctls are read first.
+// jailProcesses lists the processes of a running jail with the host's ps (top.JailPS): read on the host as the
+// daemon's user, nothing runs in the jail. A host that hides the processes of jails from that user (top.ProcsHidden)
+// makes ps find nothing, as for a jail that runs nothing, so it is asked first, and a sysctl that cannot be read is not
+// taken for a host that hides nothing.
 func (s *Service) jailProcesses(ctx context.Context, key string) jailaudit.Processes {
 	if s.d.HostExec == nil || s.d.Jails == nil {
 		return jailaudit.Processes{NotRead: "the host's process list cannot be read here"}
 	}
-	// read as the daemon's user, as ps is; -e prints name=value and skips a name this kernel lacks
-	v, _ := s.d.HostExec(ctx, "sysctl", "-e", "security.bsd.see_other_uids", "security.bsd.see_jail_proc")
-	for _, l := range strings.Split(string(v), "\n") {
-		if name, val, _ := strings.Cut(strings.TrimSpace(l), "="); strings.HasPrefix(name, "security.bsd.see_") && strings.TrimSpace(val) == "0" {
-			return jailaudit.Processes{NotRead: name + " is 0 on the host: the daemon's user does not see the processes of the jail"}
-		}
+	switch name, err := top.ProcsHidden(ctx, s.d.HostExec); {
+	case err != nil:
+		return jailaudit.Processes{NotRead: "whether the host hides the processes of jails cannot be read: " + withStderr(err)}
+	case name != "":
+		return jailaudit.Processes{NotRead: name + " is 0 on the host: the daemon's user does not see the processes of the jail"}
 	}
 	o, ok, err := s.d.Jails.Get(ctx, key)
 	switch {
@@ -169,20 +167,25 @@ func (s *Service) jailProcesses(ctx context.Context, key string) jailaudit.Proce
 		return jailaudit.Processes{NotRead: "the jail's id cannot be read: " + err.Error()}
 	case !ok:
 		return jailaudit.Processes{NotRead: "the jail stopped while it was audited"}
-	case o.JID <= 0:
-		// ps -J 0 lists the processes of the host
-		return jailaudit.Processes{NotRead: "the jail has no id"}
 	}
-	out, err := s.d.HostExec(ctx, "ps", "-J", strconv.Itoa(o.JID), "-o", "uid=", "-o", "pid=", "-o", "comm=")
-	// ps exits 1 without a word when no process matches: a jail that runs nothing
-	var ee *exec.ExitError
-	if errors.As(err, &ee) && ee.ExitCode() == 1 && len(bytes.TrimSpace(ee.Stderr)) == 0 && len(bytes.TrimSpace(out)) == 0 {
-		return jailaudit.Processes{}
-	}
+	out, err := top.JailPS(ctx, s.d.HostExec, o.JID, jailaudit.PSColumns...)
 	if err != nil {
-		return jailaudit.Processes{NotRead: "the host's ps: " + err.Error()}
+		return jailaudit.Processes{NotRead: withStderr(err)}
 	}
 	return jailaudit.Processes{List: jailaudit.ParsePS(string(out))}
+}
+
+// withStderr is the text of a failed tool (top.ExecDirect names the tool: "ps: exit status 2") with what it wrote to
+// stderr, which the error of a command leaves out.
+func withStderr(err error) string {
+	msg := err.Error()
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		if e := strings.TrimSpace(string(ee.Stderr)); e != "" {
+			msg += ": " + e
+		}
+	}
+	return msg
 }
 
 // doctorAudit names the jails whose last audit since the daemon started found something: a critical finding fails, a
