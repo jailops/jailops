@@ -1161,6 +1161,10 @@ func (s *Service) RollbackJail(ctx context.Context, name string, rb api.JailRoll
 		return api.Operation{}, api.Errorf(api.CodeDataLoss, "destroy_newer destroys the snapshots taken after the target").
 			WithHint("set confirm_data_loss with it")
 	}
+	if rb.Scope == api.RollbackRoot && rb.Snapshot != "" {
+		return api.Operation{}, invalid("scope root goes back to the snapshot of the latest upgrade and takes no snapshot name").
+			WithHint("name a snapshot with scope data or all")
+	}
 	opts := lifecycle.RollbackOptions{JailRollback: rb, Stamp: s.stamp()}
 	return s.Submit(ctx, OpSpec{
 		Action: api.OpJailRollback, Description: "Rollback jail " + name, Locks: []string{jailLock(key), anchorLock(key)}, Project: p.Meta.Name,

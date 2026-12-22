@@ -423,6 +423,9 @@ func (s *Server) jailRollback(w http.ResponseWriter, r *http.Request) {
 		var target *api.JailSnapshot
 		switch rb.Scope {
 		case api.RollbackRoot:
+			if rb.Snapshot != "" {
+				return reply{err: api.Errorf(api.CodeInvalid, "scope root goes back to the snapshot of the latest upgrade and takes no snapshot name")}
+			}
 			// the fake's upgrades find nothing newer, so no jail has a snapshot of an upgrade to go back to
 			return reply{err: api.Errorf(api.CodeNotFound, "jail %s has no snapshot from an in-place upgrade to go back to", name)}
 		case api.RollbackData, api.RollbackAll:

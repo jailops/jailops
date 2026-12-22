@@ -1,10 +1,13 @@
 package cli_test
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 
 	"jailops.net/jailops/sdk/api"
 )
@@ -131,6 +134,35 @@ func TestJailApplySelection(t *testing.T) {
 	}
 	if strings.Join(got, " ") != "a b c" || !strings.Contains(out, "jail/c:") {
 		t.Fatalf("calls %v, out:\n%s", got, out)
+	}
+
+	// -o json and yaml with a selection: one list, an entry per jail, with its result or its error, so that a script
+	// sees in the output which jail failed
+	for _, format := range []string{"json", "yaml"} {
+		h.srv.SeedApplyFailure("main", "b", 0, "exit status 1: boom")
+		out, errs, code = h.run("", "jail", "apply", "--all", "-f", recipe, "--set-file", "pw="+pw, "-o", format)
+		if code == 0 {
+			t.Fatalf("%s: exit 0 with a failed jail:\n%s\nstderr %s", format, out, errs)
+		}
+		var list []struct {
+			Jail   string           `json:"jail"`
+			Result *api.ApplyResult `json:"result"`
+			Error  *api.Error       `json:"error"`
+		}
+		var err error
+		if format == "json" {
+			err = json.Unmarshal([]byte(out), &list)
+		} else {
+			err = yaml.Unmarshal([]byte(out), &list)
+		}
+		if err != nil {
+			t.Fatalf("%s: not one list: %v\n%s\nstderr %s", format, err, out, errs)
+		}
+		if len(list) != 3 || list[0].Jail != "a" || list[0].Result == nil || list[0].Error != nil ||
+			list[1].Jail != "b" || list[1].Result != nil || list[1].Error == nil || !strings.Contains(list[1].Error.Message, "boom") ||
+			list[2].Jail != "c" || list[2].Result == nil || len(list[2].Result.Steps) == 0 {
+			t.Fatalf("%s: %+v", format, list)
+		}
 	}
 
 	// --validate renders and checks, and sends nothing

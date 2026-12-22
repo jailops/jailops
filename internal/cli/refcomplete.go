@@ -16,6 +16,8 @@ import (
 // refPlace says which references a place takes.
 type refPlace struct {
 	tag, any, host bool
+	// internet offers the end "internet", a source of a firewall test only.
+	internet bool
 	// noSet leaves address sets out: a place that takes jails and addresses only.
 	noSet bool
 	// flat offers the names at once (jail:web, host and the addresses of the jails) instead of the kinds first:
@@ -33,6 +35,8 @@ var (
 	placeMember = refPlace{selfKind: "set", selfName: firstArg}
 	// placeEnd is one end of a firewall test: a jail, an address or the host, never an address set.
 	placeEnd = refPlace{host: true, noSet: true, flat: true}
+	// placeSource is the source of a firewall test: an end, or the whole Internet.
+	placeSource = refPlace{host: true, internet: true, noSet: true, flat: true}
 )
 
 func firstArg(args []string) string {
@@ -128,6 +132,9 @@ func refWords(word string, p refPlace, rn refNames, self string) []string {
 		}
 		if p.host && strings.HasPrefix("host", word) {
 			out = append(out, "host")
+		}
+		if p.internet && strings.HasPrefix("internet", word) {
+			out = append(out, "internet")
 		}
 		for _, ad := range slices.Compact(slices.Sorted(slices.Values(rn.addrs))) {
 			if strings.HasPrefix(ad, word) {

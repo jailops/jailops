@@ -147,6 +147,21 @@ type errorBody struct {
 
 // printErrorMachine writes err as {"error":{code,message,hint,detail}}.
 func (a *app) printErrorMachine(err error) {
+	v := errorBody{Error: a.machineError(err)}
+	if a.format == fmtYAML {
+		if b, err := toYAML(v); err == nil {
+			_, _ = a.env.Stderr.Write(b)
+		}
+		return
+	}
+	enc := json.NewEncoder(a.env.Stderr)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(v)
+}
+
+// machineError is err as the members of an API error, for -o json and -o yaml.
+func (a *app) machineError(err error) api.Error {
 	var ae *api.Error
 	var ue *usageError
 	var ab *abortError
@@ -175,17 +190,7 @@ func (a *app) printErrorMachine(err error) {
 	default:
 		body = api.Error{Code: "error", Message: err.Error()}
 	}
-	v := errorBody{Error: body}
-	if a.format == fmtYAML {
-		if b, err := toYAML(v); err == nil {
-			_, _ = a.env.Stderr.Write(b)
-		}
-		return
-	}
-	enc := json.NewEncoder(a.env.Stderr)
-	enc.SetEscapeHTML(false)
-	enc.SetIndent("", "  ")
-	_ = enc.Encode(v)
+	return body
 }
 
 // isTransport reports whether err is a failure to reach the daemon (no socket, refused, unreachable, timed out),

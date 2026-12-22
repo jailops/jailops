@@ -42,7 +42,7 @@ type FirewallRule struct {
 	Action    string   `json:"action"`          // allow, deny
 	Direction string   `json:"direction"`       // in, out
 	Proto     string   `json:"proto,omitempty"` // tcp, udp, icmp, icmp6
-	From      []string `json:"from,omitempty"`  // addresses, @address-set, @jail, or tag:<tag>
+	From      []string `json:"from,omitempty"`  // any, host, addresses, set:NAME, jail:NAME or tag:NAME
 	To        []string `json:"to,omitempty"`
 	Ports     []string `json:"ports,omitempty"` // "80", "8000-8100"
 	Log       bool     `json:"log,omitempty"`
@@ -63,13 +63,13 @@ type Redirect struct {
 	JailPort int    `json:"jail_port"`
 }
 
-// AddressSet is a named list of addresses referenced as @name in rules.
+// AddressSet is a named list of addresses referenced as set:NAME in rules.
 type AddressSet struct {
 	Metadata ObjectMeta     `json:"metadata"`
 	Spec     AddressSetSpec `json:"spec"`
 }
 
-// AddressEntry is one member of an address set: an address, a CIDR or @name (a jail of the project, or another set),
+// AddressEntry is one member of an address set: an address, a CIDR, jail:NAME (a jail of the project) or set:NAME (another set),
 // with what it is. The comment is what a reviewer of the firewall reads next to the set's name in a rule: at most 200
 // characters, one line of printable text; it is not part of any rule.
 type AddressEntry struct {
@@ -77,8 +77,8 @@ type AddressEntry struct {
 	Comment string `json:"comment,omitempty"`
 }
 
-// AddressSetSpec lists the members of an address set. A member @name is a jail of the project or another address
-// set; cycles are rejected.
+// AddressSetSpec lists the members of an address set. A member jail:NAME is a jail of the project, set:NAME another
+// address set; cycles are rejected.
 type AddressSetSpec struct {
 	// Comment says what the set is (one line, at most 200 characters, no double quotes or backslashes).
 	Comment string `json:"comment,omitempty"`

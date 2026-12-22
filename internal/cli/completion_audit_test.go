@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -9,6 +10,8 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+
+	"jailops.net/jailops/internal/validate"
 )
 
 // TestEveryFlagAndArgumentIsClassified walks the whole command tree. A flag that is not a switch or a number must
@@ -198,5 +201,56 @@ func TestCompletionStopsAfterTheLastArgument(t *testing.T) {
 				t.Errorf("%s: %d arguments given, offers %v", c.name, n, vals)
 			}
 		}
+	}
+}
+
+// A flag whose help says that another spelling is the same names a flag the command takes: help that promises a flag
+// the parser does not know sends the reader to "unknown flag".
+func TestFlagHelpNamesOnlyFlagsThatExist(t *testing.T) {
+	root := NewRootCommand(&Env{Getenv: func(string) string { return "" }})
+	same := regexp.MustCompile(`\(--([a-z0-9-]+) is the same\)`)
+	var walk func(c *cobra.Command)
+	walk = func(c *cobra.Command) {
+		c.Flags().VisitAll(func(f *pflag.Flag) {
+			for _, m := range same.FindAllStringSubmatch(f.Usage, -1) {
+				if c.Flags().Lookup(m[1]) == nil && c.InheritedFlags().Lookup(m[1]) == nil {
+					t.Errorf("%s --%s: the help says --%s is the same, but the command has no such flag", c.CommandPath(), f.Name, m[1])
+				}
+			}
+		})
+		for _, s := range c.Commands() {
+			walk(s)
+		}
+	}
+	walk(root)
+}
+
+// The ends in the examples of 'firewall test' are ends the server takes: host, internet (a source), jail:NAME or an
+// address. The server refuses the "@" of earlier releases.
+func TestFirewallTestExamplesUseEndsTheServerTakes(t *testing.T) {
+	root := NewRootCommand(&Env{Getenv: func(string) string { return "" }})
+	cmd, _, err := root.Find([]string{"firewall", "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := 0
+	for _, line := range strings.Split(cmd.Example, "\n") {
+		words := strings.Fields(line)
+		for i := 0; i+1 < len(words); i++ {
+			if words[i] != "--from" && words[i] != "--to" {
+				continue
+			}
+			seen++
+			end := words[i+1]
+			if end == "host" || (end == "internet" && words[i] == "--from") {
+				continue
+			}
+			if kind, _, err := validate.ParseEndpoint(end); err != nil || (kind != validate.EndpointJail && kind != validate.EndpointAddr) {
+				t.Errorf("%q: %s %s is not an end of a connection (%v)", line, words[i], end, err)
+			}
+		}
+	}
+	if seen == 0 {
+		t.Fatal("no example names an end")
 	}
 }

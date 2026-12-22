@@ -349,8 +349,10 @@ const (
 
 // JailRollback is the body of POST /api/v1/jails/{name}/rollback.
 type JailRollback struct {
-	Scope    RollbackScope `json:"scope,omitempty"`
-	Snapshot string        `json:"snapshot,omitempty"`
+	Scope RollbackScope `json:"scope,omitempty"`
+	// Snapshot is the target of scope data and all (default: the latest). Scope root finds the snapshot of the latest
+	// upgrade itself and refuses a name.
+	Snapshot string `json:"snapshot,omitempty"`
 	// ConfirmDataLoss must be true for RollbackData and RollbackAll.
 	ConfirmDataLoss bool `json:"confirm_data_loss,omitempty"`
 	// DestroyNewer destroys the snapshots of the rolled-back datasets that were taken after the target (by a backup,
