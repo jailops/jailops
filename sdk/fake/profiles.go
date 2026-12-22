@@ -1,7 +1,9 @@
 package fake
 
 import (
+	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 
 	"jailops.net/jailops/sdk/api"
@@ -30,7 +32,19 @@ func (s *Server) setupProfiles() {
 			}
 			return api.Errorf(api.CodeInvalid, "%v", err)
 		}
-		return nil
+		pols := profilePolicies(p.Spec)
+		for i, n := range pols {
+			if slices.Contains(pols[:i], n) {
+				return api.Errorf(api.CodeInvalid, "firewall.policies: policy %q is listed twice", n).WithDetail("field", fmt.Sprintf("firewall.policies[%d]", i))
+			}
+		}
+		// a host-level profile names the policies of whichever project its jail is in: checked for the jails that use it
+		if p.Metadata.Project != api.HostProfileProject {
+			if e := s.checkPolicyNames(p.Metadata.Project, "", pols, p.Metadata.Name); e != nil {
+				return e
+			}
+		}
+		return s.checkProfileUsers(p)
 	}
 	k.beforeDelete = func(p *api.Profile) *api.Error {
 		for _, j := range s.jails.items {
@@ -85,7 +99,7 @@ func (s *Server) jailConfig(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		spec := j.Spec
-		if _, err := api.ApplyChange(&spec, *ch); err != nil {
+		if _, err := api.ApplyChangeWith(&spec, *ch, s.profilesFor(j.Metadata.Project, spec.Profiles)); err != nil {
 			return reply{err: err.(*api.Error)}
 		}
 		op := s.startOp(rc.project, "jails.config", "Configure jail "+name, map[string][]string{"jails": {"/api/v1/jails/" + name}}, func() (any, *api.Error) {
@@ -94,9 +108,15 @@ func (s *Server) jailConfig(w http.ResponseWriter, r *http.Request) {
 				return nil, notFound("jail", name)
 			}
 			spec := cur.Spec
-			keys, err := api.ApplyChange(&spec, *ch)
+			keys, err := api.ApplyChangeWith(&spec, *ch, s.profilesFor(cur.Metadata.Project, spec.Profiles))
 			if err != nil {
 				return nil, err.(*api.Error)
+			}
+			// checked in the operation against the jail as it is then, as the daemon admits the change there
+			next := *cur
+			next.Spec = spec
+			if e := s.checkJailPolicies(&next, cur); e != nil {
+				return nil, e
 			}
 			if !jsonSame(spec, cur.Spec) {
 				cur.Spec = spec

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/netip"
 	"path"
+	"slices"
 	"strings"
 
 	"jailops.net/jailops/internal/ipam"
@@ -63,7 +64,9 @@ func jailKey(j api.Jail) string {
 }
 
 func (s *Service) buildJail(ctx context.Context, j api.Jail, refs fwRefs) (*jailBuild, error) {
-	j.Spec = s.effective(j)
+	var sources map[string]string
+	j.Spec, sources = api.ExpandedConfig(j.Spec, s.profilesOf(j.Metadata.Project, j.Spec.Profiles))
+	policiesFrom := sources["firewall.policies"]
 	name, id := jailKey(j), j.Metadata.UUID
 	project := j.Metadata.Project
 	if project == "" {
@@ -218,16 +221,24 @@ func (s *Service) buildJail(ctx context.Context, j api.Jail, refs fwRefs) (*jail
 			}
 		}
 	}
-	// Firewall anchor: the project's policies first, then the jail's own.
+	// Firewall anchor: the project's policies first, then the jail's own. A mandatory policy that the jail's list names
+	// as well (stored before a policy that a jail names could no longer be made mandatory) is rendered once, first.
 	var projectPols, ownPols []object[api.FirewallPolicySpec]
+	pr, prErr := s.projKind.get(project)
 	for _, pn := range j.Spec.Firewall.Policies {
+		if prErr == nil && slices.Contains(pr.Spec.FirewallPolicies, pn) {
+			continue
+		}
 		pol, err := s.polKind.p(project).get(pn)
 		if err != nil {
+			if policiesFrom != "jail" && policiesFrom != "" {
+				return nil, fmt.Errorf("firewall policy %q of profile %s: %w", pn, policiesFrom, err)
+			}
 			return nil, fmt.Errorf("firewall policy %q: %w", pn, err)
 		}
 		ownPols = append(ownPols, pol)
 	}
-	if pr, err := s.projKind.get(project); err == nil {
+	if prErr == nil {
 		for _, pn := range pr.Spec.FirewallPolicies {
 			pol, err := s.polKind.p(project).get(pn)
 			if err != nil {

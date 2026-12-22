@@ -319,3 +319,79 @@ func TestApplyChangeAddsAndRemovesListEntries(t *testing.T) {
 		t.Fatalf("a plain change: %v", err)
 	}
 }
+
+// Add and Remove on a list the jail gets from a profile start from the profile's list, and a Remove that the profile
+// would undo is refused.
+func TestApplyChangeWithProfiles(t *testing.T) {
+	profs := []Profile{{Metadata: ObjectMeta{Name: "base"}, Spec: ProfileSpec{Config: map[string]string{"firewall.policies": "ssh,mon"}}}}
+	s := JailSpec{Profiles: []string{"base"}}
+	if _, err := ApplyChangeWith(&s, ConfigChange{Add: map[string]string{"firewall.policies": "web"}}, profs); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(s.Firewall.Policies, ","); got != "ssh,mon,web" {
+		t.Fatalf("add: %q", got)
+	}
+	if _, err := ApplyChangeWith(&s, ConfigChange{Remove: map[string]string{"firewall.policies": "ssh"}}, profs); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(s.Firewall.Policies, ","); got != "mon,web" {
+		t.Fatalf("remove: %q", got)
+	}
+	// own [mon]: taking it out leaves no own list, and the profile's has mon
+	s.Firewall.Policies = []string{"mon"}
+	if _, err := ApplyChangeWith(&s, ConfigChange{Remove: map[string]string{"firewall.policies": "mon"}}, profs); err == nil || !strings.Contains(err.Error(), "profile base") {
+		t.Fatalf("a remove the profile undoes: %v", err)
+	}
+	if got := strings.Join(s.Firewall.Policies, ","); got != "mon" {
+		t.Fatalf("a refused change changed the spec: %q", got)
+	}
+	// own [web]: taking it out gives the profile's list back, without web
+	s.Firewall.Policies = []string{"web"}
+	if _, err := ApplyChangeWith(&s, ConfigChange{Remove: map[string]string{"firewall.policies": "web"}}, profs); err != nil || s.Firewall.Policies != nil {
+		t.Fatalf("remove of the last own: %v %q", err, s.Firewall.Policies)
+	}
+	// without profiles ApplyChange is the jail's own list only
+	var bare JailSpec
+	if _, err := ApplyChange(&bare, ConfigChange{Add: map[string]string{"firewall.policies": "web"}}); err != nil || strings.Join(bare.Firewall.Policies, ",") != "web" {
+		t.Fatalf("bare: %v %q", err, bare.Firewall.Policies)
+	}
+}
+
+// A change that leaves a list the jail gets from a profile as it is writes nothing: the jail keeps following the profile,
+// and nothing asks for a restart.
+func TestApplyChangeWithNoOpKeepsTheProfilesList(t *testing.T) {
+	profs := []Profile{{Metadata: ObjectMeta{Name: "base"}, Spec: ProfileSpec{Config: map[string]string{"firewall.policies": "ssh", "packages": "nginx"}}}}
+	s := JailSpec{Profiles: []string{"base"}}
+	for _, ch := range []ConfigChange{
+		{Add: map[string]string{"firewall.policies": "ssh"}},
+		{Remove: map[string]string{"firewall.policies": "web"}},
+		{Add: map[string]string{"packages": "nginx"}},
+	} {
+		restart, err := ApplyChangeWith(&s, ch, profs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(restart) > 0 || s.Firewall.Policies != nil || s.Packages != nil {
+			t.Fatalf("%+v: restart %q, own %q %q", ch, restart, s.Firewall.Policies, s.Packages)
+		}
+	}
+}
+
+// A change that takes the jail off a profile is checked against the profiles the jail keeps, and a refusal names a
+// host-level profile with --project host.
+func TestApplyChangeWithProfilesThatChange(t *testing.T) {
+	base := Profile{Metadata: ObjectMeta{Name: "base"}, Spec: ProfileSpec{Config: map[string]string{"firewall.policies": "ssh"}}}
+	s := JailSpec{Profiles: []string{"base"}}
+	if _, err := ApplyChangeWith(&s, ConfigChange{Remove: map[string]string{"profiles": "base", "firewall.policies": "ssh"}}, []Profile{base}); err != nil {
+		t.Fatalf("off the profile and its policy in one change: %v", err)
+	}
+	if len(s.Profiles) != 0 || s.Firewall.Policies != nil {
+		t.Fatalf("got %q %q", s.Profiles, s.Firewall.Policies)
+	}
+	base.Metadata.Project = HostProfileProject
+	s = JailSpec{Profiles: []string{"base"}, Firewall: FirewallAttach{Policies: []string{"ssh"}}}
+	_, err := ApplyChangeWith(&s, ConfigChange{Remove: map[string]string{"firewall.policies": "ssh"}}, []Profile{base})
+	if err == nil || !strings.Contains(err.(*Error).Hint, "jailops profile edit base --project host") {
+		t.Fatalf("host-level profile: %v", err)
+	}
+}

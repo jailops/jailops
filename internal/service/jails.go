@@ -313,28 +313,64 @@ func (s *Service) imageFor(spec api.JailSpec) (object[api.ImageSpec], validate.I
 }
 
 // checkJailRefs checks what a jail of a project refers to: its networks, and
-// its firewall policy in the same project. Grants were checked before.
-func (s *Service) checkJailRefs(project string, spec api.JailSpec) error {
+// its firewall policies in the same project. Grants were checked before. spec is
+// the effective spec of jail name; from is where its firewall.policies come from
+// ("jail" or the name of a profile).
+func (s *Service) checkJailRefs(project, name string, spec api.JailSpec, from string) error {
 	for _, a := range spec.Network {
 		if !s.netKind.exists(a.Network) {
 			return notFound("network", a.Network)
 		}
 	}
+	return s.checkPolicyNames(project, name, spec.Firewall.Policies, from)
+}
+
+// checkPolicyNames checks the firewall policies a jail (name) or a profile (from, when it is not "jail" or empty) names
+// in a project: each exists there and is not one of the project's mandatory policies, which are rendered for every jail
+// already (a jail that also named one would have it twice).
+func (s *Service) checkPolicyNames(project, name string, policies []string, from string) error {
+	viaProfile := from != "" && from != "jail"
 	pr, perr := s.projKind.get(project)
-	for _, p := range spec.Firewall.Policies {
+	for _, p := range policies {
 		_, err := s.polKind.p(project).get(p)
 		if err != nil {
-			if api.IsCode(err, api.CodeNotFound) {
-				return notFound("firewall-policy", p)
+			if !api.IsCode(err, api.CodeNotFound) {
+				return err
 			}
-			return err
+			if viaProfile {
+				return api.Errorf(api.CodeNotFound, "firewall policy %q of profile %s does not exist in project %s", p, from, project).
+					WithHint(fmt.Sprintf("create the policy (jailops firewall policy create %s), or take it out of the profile (%s)", p, s.profileEdit(project, from)))
+			}
+			return notFound("firewall-policy", p)
 		}
 		if perr == nil && slices.Contains(pr.Spec.FirewallPolicies, p) {
-			return invalid("firewall policy %q is a mandatory policy of project %s: it is rendered for every jail already", p, project).
-				WithHint("name policies of the jail's own, which add to it")
+			if viaProfile {
+				return invalid("firewall policy %q of profile %s is a mandatory policy of project %s: it is rendered for every jail already", p, from, project).
+					WithHint("take it out of the profile: " + s.profileEdit(project, from))
+			}
+			hint := "name policies of the jail's own, which add to it"
+			if name != "" {
+				// one command that takes every mandatory policy out (a detach of one is refused while another stays)
+				rest := slices.DeleteFunc(slices.Clone(policies), func(n string) bool { return slices.Contains(pr.Spec.FirewallPolicies, n) })
+				cmd := fmt.Sprintf("jailops config set %s firewall.policies %s", name, strings.Join(rest, ","))
+				if len(rest) == 0 {
+					cmd = fmt.Sprintf("jailops config unset %s firewall.policies", name)
+				}
+				hint = "the mandatory policies are rendered first for every jail; take them out of the jail's own list: " + cmd
+			}
+			return invalid("firewall policy %q is a mandatory policy of project %s: it is rendered for every jail already", p, project).WithHint(hint)
 		}
 	}
 	return nil
+}
+
+// profileEdit is the command that edits profile name as a jail of project resolves it: the project's, or the host-level
+// one.
+func (s *Service) profileEdit(project, name string) string {
+	if !s.profKind.p(project).exists(name) && s.profKind.p(api.HostProfileProject).exists(name) {
+		return "jailops profile edit " + name + " --project host"
+	}
+	return "jailops profile edit " + name
 }
 
 func netLocks(spec api.JailSpec) []string {

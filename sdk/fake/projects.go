@@ -226,7 +226,7 @@ func (s *Server) validateProject(p, old *api.Project) *api.Error {
 			return api.Errorf(api.CodeInvalid, "firewall policy %q does not exist in project %q", pn, name)
 		}
 	}
-	return nil
+	return s.checkMandatoryNew(p, old)
 }
 
 func parseRangeOrAddr(v string) (netip.Addr, netip.Addr, error) {
@@ -480,6 +480,8 @@ func (s *Server) setupAccess() {
 		return false
 	}
 	s.backups.visible = func(rc *reqInfo, b *api.Backup) bool { return rc.canProject(projectOr(b.Metadata.Project)) }
+	s.policies.beforeDelete = s.policyDeleteCheck
+	s.policies.decorate = s.usedBy
 	// A project's mandatory firewall policy is for global admins to change.
 	s.policies.guard = func(rc *reqInfo, pol *api.FirewallPolicy, verb string) *api.Error {
 		if verb == "create" || rc.id.Global {

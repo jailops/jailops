@@ -664,7 +664,11 @@
 {
   "error": {
     "code": "busy",
-    "message": "firewall policy \"ssh\" is used by jail \"web\""
+    "detail": {
+      "jails": "web"
+    },
+    "hint": "take it out of each list first: jailops firewall policy detach ssh web",
+    "message": "firewall policy \"ssh\" is attached to jail web"
   },
   "status": "Failure",
   "status_code": 409,

@@ -864,7 +864,12 @@ func TestRenameFirewallObjectsAndProfiles(t *testing.T) {
 		t.Fatal("renamed in a project the identity has no access to")
 	}
 	doRename(t, s)(s.RenamePolicy(as(alphaOnly, dtest.SeedProject), "public", renameOpts("web")))
-	// the mandatory policy of a project is a global administrator's
+	// the mandatory policy of a project is a global administrator's (a policy that a profile names is not made mandatory)
+	tiny, _ := s.GetProfile(alpha, "tiny")
+	delete(tiny.Spec.Config, "firewall.policies")
+	if _, err := s.UpdateProfile(alpha, "tiny", tiny, service.AnyGeneration); err != nil {
+		t.Fatal(err)
+	}
 	p, _ := s.GetProject(as(globalAdmin, ""), dtest.SeedProject)
 	p.Spec.FirewallPolicies = []string{"web"}
 	if _, err := s.UpdateProject(as(globalAdmin, ""), dtest.SeedProject, p, service.AnyGeneration); err != nil {

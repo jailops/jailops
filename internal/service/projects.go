@@ -621,6 +621,12 @@ func (s *Service) UpdateProject(ctx context.Context, name string, in api.Project
 			}
 			return api.Project{}, err
 		}
+		// a jail or a profile that names the policy as well would render it twice, and a jail could not be changed
+		// any more while its list names a mandatory policy (checkPolicyNames)
+		if l := s.policyListers(name, pn); !l.none() {
+			return api.Project{}, api.Errorf(api.CodePreconditionFailed, "firewall policy %q cannot be made mandatory while it is %s", pn, l.describe()).
+				WithHint(l.hint(pn) + "; then make it mandatory")
+		}
 	}
 	if err := s.checkProjectRefs(name, in.Spec, name); err != nil {
 		return api.Project{}, err
@@ -866,7 +872,7 @@ func (s *Service) admit(ctx context.Context, p project, key string, spec *api.Ja
 		return nil, err
 	}
 	api.NormalizeDevices(spec)
-	eff, _ := api.ExpandedConfig(*spec, profs)
+	eff, sources := api.ExpandedConfig(*spec, profs)
 	if err := s.checkSealedEnv(eff.Env); err != nil {
 		return nil, err
 	}
@@ -892,10 +898,12 @@ func (s *Service) admit(ctx context.Context, p project, key string, spec *api.Ja
 	// bpf and dri cross the project boundary: bpf sees the frames on the jail's epair, and dri is the host's single
 	// shared GPU driver that every tenant would then touch. A project admin may grant the jail-confined devices, but
 	// newly granting one of these is a global administrator's to give.
-	var oldDevfs []api.DevfsDevice
+	// what the jail had before the change, its profiles resolved in its project
+	var was api.JailSpec
 	if old != nil {
-		oldDevfs = s.effective(api.Jail{Spec: *old}).Devfs
+		was = s.effective(api.Jail{Metadata: api.ObjectMeta{Project: p.Meta.Name}, Spec: *old})
 	}
+	oldDevfs := was.Devfs
 	if added := addedSensitiveDevices(oldDevfs, eff.Devfs); len(added) > 0 && !isGlobalAdmin(a) {
 		return nil, api.Errorf(api.CodeForbidden, "the %s device is granted by a global administrator only", strings.Join(added, ", ")).
 			WithHint("bpf can read the frames of the jail's link and dri is the host's shared GPU: both reach past the project")
@@ -905,10 +913,8 @@ func (s *Service) admit(ctx context.Context, p project, key string, spec *api.Ja
 	// project admin must not; a global administrator attaches it, as a global administrator wrote it.
 	if !isGlobalAdmin(a) {
 		oldPolicies := map[string]bool{}
-		if old != nil {
-			for _, n := range s.effective(api.Jail{Spec: *old}).Firewall.Policies {
-				oldPolicies[n] = true
-			}
+		for _, n := range was.Firewall.Policies {
+			oldPolicies[n] = true
 		}
 		for _, n := range eff.Firewall.Policies {
 			if oldPolicies[n] {
@@ -921,11 +927,7 @@ func (s *Service) admit(ctx context.Context, p project, key string, spec *api.Ja
 		}
 	}
 	// a forward that the change adds, removes or changes is a global administrator's to give: it takes a port of the host
-	var wasEff api.JailSpec
-	if old != nil {
-		wasEff = s.effective(api.Jail{Spec: *old})
-	}
-	if s.forwardsChange(key, wasEff, eff) {
+	if s.forwardsChange(key, was, eff) {
 		if err := requireGlobalForForward(ctx, "forwarding a host port into a jail"); err != nil {
 			return nil, err
 		}
@@ -935,11 +937,7 @@ func (s *Service) admit(ctx context.Context, p project, key string, spec *api.Ja
 			return nil, err
 		}
 	}
-	var wasVolumes []api.VolumeAttach
-	if old != nil {
-		wasVolumes = s.effective(api.Jail{Spec: *old}).Volumes
-	}
-	if err := s.hostDirAdmission(ctx, p.Meta.Name, eff.Volumes, wasVolumes); err != nil {
+	if err := s.hostDirAdmission(ctx, p.Meta.Name, eff.Volumes, was.Volumes); err != nil {
 		return nil, err
 	}
 	if err := s.checkExposeConflicts(key, eff); err != nil {
@@ -962,7 +960,11 @@ func (s *Service) admit(ctx context.Context, p project, key string, spec *api.Ja
 		return nil, notFound("image", ref.Name)
 	}
 	eff.Storage = spec.Storage
-	if err := s.checkJailRefs(p.Meta.Name, eff); err != nil {
+	_, jailName := validate.SplitQualified(key)
+	if isNew {
+		jailName = "" // nothing to detach from yet
+	}
+	if err := s.checkJailRefs(p.Meta.Name, jailName, eff, sources["firewall.policies"]); err != nil {
 		return nil, err
 	}
 	s.quotaMu.Lock()

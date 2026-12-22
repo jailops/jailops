@@ -26,6 +26,9 @@ func (s *Server) setupJails() {
 		if e := s.checkJail(j, old); e != nil {
 			return e
 		}
+		if e := s.checkJailPolicies(j, old); e != nil {
+			return e
+		}
 		if e := s.checkAttachments(j, old); e != nil {
 			return e
 		}
