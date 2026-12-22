@@ -1021,7 +1021,10 @@ check "delete that network" $J network delete fwd -y
 step "live usage (docs/operations.md, Watching the host): jailops top lists a running jail with its numbers and the host header"
 check "create and start a jail to watch" $J create topjail --project demo --image "$img" --network lan --storage default --start
 waitfor "the jail is in the frame" 30 sh -c "$J top --once --project demo -o json | grep -q '\"name\": \"topjail\"'"
-expect "the frame has the process count of the jail" '"processes": [0-9]+' sh -c "$J top --once --project demo -o json"
+# a running jail has processes (its services): a count of 0 is a reading that missed them. The count is rctl's on a host with
+# kern.racct.enable=1 and ps -J's without it (the SKIPPED line of the limits block above says which); the unit tests of
+# internal/service cover the ps reading either way
+expect_retry "the frame counts the processes of topjail" '^[1-9][0-9]*$' sh -c "$J top --once --project demo | awk '\$1 == \"topjail\" { print \$4 }'"
 expect "the frame has the disk the jail takes" '"disk_bytes": [0-9]+' sh -c "$J top --once --project demo -o json"
 expect "a global identity gets the host header" '"running_jails": [0-9]+' sh -c "$J top --once -o json"
 expect "the table names the jail" 'topjail' sh -c "$J top --once --project demo --sort name"
