@@ -46,6 +46,7 @@ FreeBSD-base: {
 		Vulns:       VulnAudit{DBDays: 1},
 		BaseUpdates: BaseUpdates{Checked: true, At: time.Date(2026, 11, 24, 3, 0, 0, 0, time.UTC)},
 		Params:      ParseJailConf(renderedConf),
+		Processes:   Processes{List: ParsePS(" 0 812 syslogd\n 0 840 cron\n 0 851 sshd\n 80 902 nginx\n")},
 	}
 }
 
@@ -135,7 +136,8 @@ func worstJail() Input {
 		HasPkgDB: true, Running: true, Hostname: "web", Addresses: []string{"10.0.0.5"}, Shell: "/bin/sh",
 		Vulns:       VulnAudit{DBDays: 2, Packages: []VulnPackage{{Name: "sudo", Version: "1.9.1", IDs: []string{"CVE-1", "CVE-2", "CVE-3", "CVE-4", "CVE-5", "CVE-6"}}}},
 		BaseUpdates: BaseUpdates{Checked: true, At: time.Now(), Pending: "3 newer base packages"},
-		Params:      JailParams{Read: true, EnforceStatfs: 1, SecureLevel: &sl, Allow: []string{"mount", "mount.zfs"}, DevfsRuleset: 7}}
+		Params:      JailParams{Read: true, EnforceStatfs: 1, SecureLevel: &sl, Allow: []string{"mount", "mount.zfs"}, DevfsRuleset: 7},
+		Processes:   Processes{List: []Process{{UID: 0, PID: 77, Command: "sleep"}}}}
 }
 
 // Only a security check is ever critical, every finding names its fix, and no fix uses sysrc.
@@ -144,7 +146,7 @@ func TestEveryFindingHasAFixAndOnlySecurityIsCritical(t *testing.T) {
 	want := map[string]api.JailAuditResult{"root.links": api.AuditCritical, "accounts.uid0": api.AuditCritical, "accounts.passwords": api.AuditWarn,
 		"files.setid": api.AuditWarn, "files.sticky_bit": api.AuditWarn, "files.world_writable": api.AuditWarn, "files.unowned": api.AuditWarn,
 		"pkg.repositories": api.AuditWarn, "pkg.base_repository": api.AuditWarn, "pkg.kmods_repository": api.AuditWarn, "pkg.vulnerabilities": api.AuditWarn, "base.updates": api.AuditWarn,
-		"base.checksums": api.AuditWarn, "sshd.config": api.AuditWarn, "jail.enforce_statfs": api.AuditWarn,
+		"base.checksums": api.AuditWarn, "sshd.config": api.AuditWarn, "jail.enforce_statfs": api.AuditWarn, "processes.root": api.AuditWarn,
 		"accounts.root_locked": api.AuditInfo, "periodic.world_kernel": api.AuditInfo, "periodic.output": api.AuditInfo, "cron.jitter": api.AuditInfo,
 		"rc.conf": api.AuditInfo, "shell.prompt": api.AuditInfo, "hosts.block": api.AuditInfo, "volumes.nosuid": api.AuditInfo,
 		"disk.limit": api.AuditInfo, "jail.securelevel": api.AuditInfo, "jail.allow": api.AuditInfo, "jail.devfs_ruleset": api.AuditInfo}
@@ -170,7 +172,7 @@ func TestEveryFindingHasAFixAndOnlySecurityIsCritical(t *testing.T) {
 		"rc.conf": `dumpdev="AUTO", ntpd_enable="YES"`, "sshd.config": "PermitRootLogin yes and PasswordAuthentication yes",
 		"accounts.passwords": "root, guest", "accounts.root_locked": "toor take a password", "files.unowned": "/srv/old (uid 1234)",
 		"pkg.vulnerabilities": "sudo-1.9.1 (CVE-1, CVE-2, CVE-3, CVE-4, CVE-5 and 1 more)", "jail.enforce_statfs": "zfs_delegation",
-		"jail.allow": "allow.mount, allow.mount.zfs", "base.updates": "3 newer base packages"} {
+		"jail.allow": "allow.mount, allow.mount.zfs", "base.updates": "3 newer base packages", "processes.root": "sleep (pid 77)"} {
 		if !strings.Contains(got[id].Detail, sub) {
 			t.Errorf("%s: %q lacks %q", id, got[id].Detail, sub)
 		}
@@ -202,6 +204,54 @@ func TestStoppedJail(t *testing.T) {
 	in.Facts.Mounts = nil
 	if c := results(in, true)["volumes.nosuid"]; c.Result != api.AuditPass {
 		t.Fatalf("%+v", c)
+	}
+	// a stopped jail has no processes to read, and the check says so
+	if c := results(in, false)["processes.root"]; c.Result != api.AuditInfo || c.Detail != "not checked: the jail is stopped: the processes of a running jail are read" {
+		t.Fatalf("processes of a stopped jail: %+v", c)
+	}
+}
+
+// A process as root that is not one of the base's own (cron, syslogd, sshd, sshd-session, daemon) warns, named by its command
+// with its pids; a process of another user is no finding, whatever its command; a list the host could not read is not
+// checked.
+func TestRootProcesses(t *testing.T) {
+	in := freshJail()
+	in.Processes = Processes{List: ParsePS(` 0 812 syslogd
+ 0 840 cron
+ 0 851 sshd
+ 0 860 sshd-session
+ 0 870 daemon
+ 65534 871 sleep
+ 0 901 sleep
+ 80 902 nginx
+ 0 903 node worker
+ 0 904 sleep
+ 1001 905 sleep
+`)}
+	c := results(in, false)["processes.root"]
+	if c.Result != api.AuditWarn || c.Group != GroupSecurity || c.Detail != "processes that run as root: sleep (pid 901, 904), node worker (pid 903)" || !strings.Contains(c.Fix, "its own user") {
+		t.Fatalf("%+v", c)
+	}
+	in.Processes.List = slices.DeleteFunc(in.Processes.List, func(p Process) bool { return p.UID == 0 && (p.Command == "sleep" || p.Command == "node worker") })
+	if c := results(in, false)["processes.root"]; c.Result != api.AuditPass || c.Fix != "" {
+		t.Fatalf("the base's own and other users: %+v", c)
+	}
+	// a command that only looks like a system one is not
+	in.Processes.List = []Process{{UID: 0, PID: 5, Command: "cron2"}, {UID: 0, PID: 6, Command: "sshd-"}, {UID: 0, PID: 7, Command: "daemon2"}}
+	if c := results(in, false)["processes.root"]; c.Result != api.AuditWarn || !strings.Contains(c.Detail, "cron2 (pid 5), sshd- (pid 6), daemon2 (pid 7)") {
+		t.Fatalf("%+v", c)
+	}
+	in.Processes = Processes{NotRead: "ps: exit status 1"}
+	if c := results(in, false)["processes.root"]; c.Result != api.AuditInfo || c.Detail != "not checked: ps: exit status 1" {
+		t.Fatalf("not read: %+v", c)
+	}
+}
+
+func TestParsePS(t *testing.T) {
+	got := ParsePS("  0  12 cron\nUID PID COMMAND\n\n1001 13 my daemon\nx 14 sh\n0 15\n")
+	want := []Process{{UID: 0, PID: 12, Command: "cron"}, {UID: 1001, PID: 13, Command: "my daemon"}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("%+v", got)
 	}
 }
 

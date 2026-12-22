@@ -126,7 +126,7 @@ func TestAuditRootCleanJail(t *testing.T) {
 	// the jail's checks of what the helper reads see nothing wrong in a clean root
 	for _, c := range jailaudit.Evaluate(jailaudit.Input{Facts: f, HasPkgDB: true, Owned: map[string]bool{"/usr/bin/su": true}}, false) {
 		switch c.ID {
-		case "pkg.vulnerabilities", "base.updates", "jail.enforce_statfs": // not the helper's
+		case "pkg.vulnerabilities", "base.updates", "jail.enforce_statfs", "processes.root": // not the helper's
 		default:
 			if c.Result != api.AuditPass {
 				t.Errorf("%s: %s %s", c.ID, c.Result, c.Detail)

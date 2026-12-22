@@ -166,9 +166,9 @@ func (s *Server) jailBase(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// jailAudit answers the audit of a FreeBSD jail: the fake has no root to read, so every check passes; suggest=true adds
-// two suggestions, one a note. A jail labelled audit=critical has a second account with uid 0, for tests of the exit
-// status.
+// jailAudit answers the audit of a FreeBSD jail: the fake has no root to read, so every check passes, except the
+// processes of a stopped jail, which are not checked (INFO), as on a host; suggest=true adds two suggestions, one a
+// note. A jail labelled audit=critical has a second account with uid 0, for tests of the exit status.
 func (s *Server) jailAudit(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	_, j := s.jails.find(r, r.PathValue("name"))
@@ -188,6 +188,12 @@ func (s *Server) jailAudit(w http.ResponseWriter, r *http.Request) {
 		{ID: "pkg.kmods_repository", Group: "security", Result: api.AuditPass, Detail: "FreeBSD-ports-kmods is disabled inside the jail"},
 		{ID: "pkg.vulnerabilities", Group: "security", Result: api.AuditPass, Detail: "pkg audit names no vulnerable package"},
 	}}
+	// the processes are read from a running jail only
+	if a.Running {
+		a.Checks = append(a.Checks, api.JailAuditCheck{ID: "processes.root", Group: "security", Result: api.AuditPass, Detail: "no process runs as root besides the system's own (cron, syslogd, sshd, sshd-session, daemon)"})
+	} else {
+		a.Checks = append(a.Checks, api.JailAuditCheck{ID: "processes.root", Group: "security", Result: api.AuditInfo, Detail: "not checked: the jail is stopped: the processes of a running jail are read"})
+	}
 	if r.URL.Query().Get("suggest") == "true" {
 		a.Checks = append(a.Checks,
 			api.JailAuditCheck{ID: "cron.jitter", Group: "practice", Result: api.AuditPass, Suggestion: true, Detail: `cron starts the jobs of root (periodic among them) at a random second: cron_flags="-J 60"`},
