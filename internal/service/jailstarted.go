@@ -5,13 +5,15 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"jailops.net/jailops/internal/top"
 )
 
 // recoverStartTimes gives the jails that already run when the daemon starts their start time (status.started_at,
 // the UPTIME and STARTED of `jailops list -v`), which is otherwise known only for a start the daemon made itself.
 // The kernel keeps no creation time of a jail; the oldest process in it is the nearest: what the start ran (rc and
-// the services it started) is there from the start on. `ps -ax -J JID -o etimes=` gives the elapsed seconds of each
-// process; the largest is taken. A jail without processes, or a host where ps cannot be read, stays without one.
+// the services it started) is there from the start on. `ps -J JID -o etimes=` (top.JailPS) gives the elapsed seconds
+// of each process of the jail; the largest is taken. A jail without processes, or a host where ps cannot be read, stays without one.
 func (s *Service) recoverStartTimes(ctx context.Context) {
 	if s.d.HostExec == nil || s.d.Jails == nil {
 		return
@@ -31,7 +33,7 @@ func (s *Service) recoverStartTimes(ctx context.Context) {
 	s.mu.RUnlock()
 	for _, w := range list {
 		cctx, cancel := context.WithTimeout(ctx, topCallTimeout)
-		out, err := s.d.HostExec(cctx, "ps", "-ax", "-J", strconv.Itoa(w.jid), "-o", "etimes=")
+		out, err := top.JailPS(cctx, s.d.HostExec, w.jid, "etimes")
 		cancel()
 		if err != nil {
 			continue

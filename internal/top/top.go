@@ -6,7 +6,9 @@ package top
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os/exec"
 	"strconv"
@@ -203,7 +205,24 @@ func Rate(prev, cur uint64, dt time.Duration) (int64, bool) {
 	return int64(float64(cur-prev) / dt.Seconds()), true
 }
 
-// ParsePS reads `ps -ax -J JID -o pcpu=,rss=`: the number of processes of the jail, the CPU they use in percent
+// JailPS lists the processes of one jail with ps(1): `ps -J JID -o COL= ...`, one line per process. -J alone selects every
+// process of the jail, of every user and with or without a terminal; -a would widen it to every process of the host, and
+// each column needs an -o of its own (in `-o pcpu=,rss=` everything after the first = is the header of pcpu). A jail
+// without a process is an empty list: ps exits 1 then and says nothing.
+func JailPS(ctx context.Context, x Exec, jid int, cols ...string) ([]byte, error) {
+	args := []string{"-J", strconv.Itoa(jid)}
+	for _, c := range cols {
+		args = append(args, "-o", c+"=")
+	}
+	out, err := x(ctx, "ps", args...)
+	var ee *exec.ExitError
+	if errors.As(err, &ee) && ee.ExitCode() == 1 && len(bytes.TrimSpace(ee.Stderr)) == 0 && len(bytes.TrimSpace(out)) == 0 {
+		return nil, nil
+	}
+	return out, err
+}
+
+// ParsePS reads `ps -J JID -o pcpu= -o rss=` (JailPS): the number of processes of the jail, the CPU they use in percent
 // of one core and their resident memory in bytes (ps prints kilobytes).
 func ParsePS(out string) (procs int, cpu float64, rssBytes int64) {
 	sc := bufio.NewScanner(strings.NewReader(out))

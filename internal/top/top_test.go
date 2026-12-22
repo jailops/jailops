@@ -2,6 +2,9 @@ package top
 
 import (
 	"context"
+	"fmt"
+	"os/exec"
+	"slices"
 	"testing"
 	"time"
 )
@@ -110,6 +113,31 @@ func TestParsePS(t *testing.T) {
 	}
 	if n, _, _ := ParsePS(""); n != 0 {
 		t.Fatal("a jail with no process")
+	}
+}
+
+// The arguments are those ps(1) of FreeBSD 15.2 answers with the jail's processes alone: -J without -a (which widens it to
+// the whole host), and an -o per column (in "-o pcpu=,rss=" the rest is the header of pcpu). Exit status 1 without a
+// message is a jail without processes; any other failure stays one.
+func TestJailPS(t *testing.T) {
+	var got []string
+	ps := func(out string, err error) Exec {
+		return func(_ context.Context, name string, args ...string) ([]byte, error) {
+			got = append([]string{name}, args...)
+			return []byte(out), err
+		}
+	}
+	out, err := JailPS(context.Background(), ps("0.0 2384\n", nil), 7, "pcpu", "rss")
+	if err != nil || string(out) != "0.0 2384\n" || !slices.Equal(got, []string{"ps", "-J", "7", "-o", "pcpu=", "-o", "rss="}) {
+		t.Fatalf("%q %v %q", out, err, got)
+	}
+	_, exit1 := exec.Command("sh", "-c", "exit 1").Output()
+	if out, err := JailPS(context.Background(), ps("", fmt.Errorf("ps: %w", exit1)), 7, "etimes"); err != nil || len(out) != 0 {
+		t.Fatalf("a jail without processes: %q %v", out, err)
+	}
+	_, loud := exec.Command("sh", "-c", "echo 'ps: bad' >&2; exit 1").Output()
+	if _, err := JailPS(context.Background(), ps("", fmt.Errorf("ps: %w", loud)), 7, "etimes"); err == nil {
+		t.Fatal("a failure with a message is a failure")
 	}
 }
 

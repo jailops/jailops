@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -206,7 +205,7 @@ func (s *Service) takeTopSample(ctx context.Context) *topSample {
 			} else if s.d.HostExec != nil {
 				raw.approximate = true
 				var out []byte
-				if out, err = s.d.HostExec(cctx, "ps", "-ax", "-J", strconv.Itoa(en.jid), "-o", "pcpu=,rss="); err == nil {
+				if out, err = top.JailPS(cctx, s.d.HostExec, en.jid, "pcpu", "rss"); err == nil {
 					n, cpu, rss := top.ParsePS(string(out))
 					raw.cpu, raw.procs, raw.rss = &cpu, &n, &rss
 				}

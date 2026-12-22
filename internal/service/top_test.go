@@ -18,16 +18,16 @@ import (
 
 // hostTools stands for sysctl, netstat and ps of the host: what each prints, and how often each was called.
 type hostTools struct {
-	mu      sync.Mutex
-	out     map[string]string
-	err     map[string]error
-	calls   map[string]int
-	block   map[string]bool
-	psByJID map[string]string
+	mu    sync.Mutex
+	out   map[string]string
+	err   map[string]error
+	calls map[string]int
+	block map[string]bool
+	ps    service.PSHost // the processes of the host, as ps(1) lists them
 }
 
 func newHostTools() *hostTools {
-	return &hostTools{out: map[string]string{}, err: map[string]error{}, calls: map[string]int{}, block: map[string]bool{}, psByJID: map[string]string{}}
+	return &hostTools{out: map[string]string{}, err: map[string]error{}, calls: map[string]int{}, block: map[string]bool{}}
 }
 
 func (h *hostTools) set(name, out string) {
@@ -46,14 +46,9 @@ func (h *hostTools) exec(ctx context.Context, name string, args ...string) ([]by
 	h.mu.Lock()
 	h.calls[name]++
 	block, err, out := h.block[name], h.err[name], h.out[name]
-	if name == "ps" {
-		for i, a := range args {
-			if a == "-J" && i+1 < len(args) {
-				if v, ok := h.psByJID[args[i+1]]; ok {
-					out = v
-				}
-			}
-		}
+	if name == "ps" && err == nil {
+		b, perr := h.ps.Run(args...)
+		out, err = string(b), perr
 	}
 	h.mu.Unlock()
 	if block {
@@ -170,7 +165,7 @@ func TestTopMeasuresRunningJails(t *testing.T) {
 
 // Without racct the numbers come from the process list, say so, and the frame says it once.
 func TestTopWithoutRacctUsesTheProcessList(t *testing.T) {
-	e, s, tools, _ := topEnv(t)
+	e, s, tools, advance := topEnv(t)
 	startJail(t, e, s, dtest.SeedProject, dtest.WebJail("web"))
 	e.SetSysctl("kern.racct.enable", "0")
 	tools.set("sysctl", fmt.Sprintf(sysctlText, 1, 1, 1))
@@ -184,10 +179,26 @@ func TestTopWithoutRacctUsesTheProcessList(t *testing.T) {
 	if jid == "" {
 		t.Fatal("the jail does not run")
 	}
+	var n int
+	fmt.Sscan(jid, &n)
+	// a jail with no process is a reading of nothing (ps exits 1 without a message), not a failure
+	host := []service.PSProc{{JID: 0, PCPU: 50, RSS: 900000}, {JID: 0, PCPU: 10, RSS: 4096}}
 	tools.mu.Lock()
-	tools.psByJID[jid] = " 1.5 1024\n 2.0 2048\n"
+	tools.ps = service.PSHost{Procs: host}
 	tools.mu.Unlock()
 	f, err := s.Top(as(globalAdmin, ""), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j := f.Jails[0]; j.Processes == nil || *j.Processes != 0 || slices.ContainsFunc(f.Notes, func(n string) bool { return strings.Contains(n, "could not be read") }) {
+		t.Fatalf("an empty jail: %+v notes %v", j, f.Notes)
+	}
+	// the host's own processes are not the jail's
+	tools.mu.Lock()
+	tools.ps = service.PSHost{Procs: append(host, service.PSProc{JID: n, PCPU: 1.5, RSS: 1024}, service.PSProc{JID: n, PCPU: 2, RSS: 2048})}
+	tools.mu.Unlock()
+	advance(2 * time.Second) // a frame younger than topMinAge is reused
+	f, err = s.Top(as(globalAdmin, ""), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

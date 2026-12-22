@@ -2,7 +2,7 @@ package service
 
 import (
 	"context"
-	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -20,17 +20,16 @@ func TestRunningJailsGetTheirStartTimeAtDaemonStart(t *testing.T) {
 	jf.Put(jailos.Jail{JID: 8, Name: "alpha_db"})
 	jf.Put(jailos.Jail{JID: 9, Name: "alpha_cache"})
 	s.d.Jails = jf
+	// the host's own processes are older than any jail: a reading that counts them gives every jail the boot time
+	host := PSHost{Procs: []PSProc{{JID: 0, Etimes: 86400}, {JID: 0, Etimes: 86000}, {JID: 7, Etimes: 120}, {JID: 7, Etimes: 3600}, {JID: 7, Etimes: 5}}}
 	s.d.HostExec = func(_ context.Context, name string, args ...string) ([]byte, error) {
-		if name != "ps" || len(args) != 5 || args[3] != "-o" || args[4] != "etimes=" {
+		if name != "ps" {
 			t.Errorf("%s %v", name, args)
 		}
-		switch args[2] {
-		case "7":
-			return []byte("   120\n  3600\n     5\n"), nil
-		case "8":
+		if slices.Contains(args, "8") {
 			t.Error("the start time the daemon recorded is asked again")
 		}
-		return nil, errors.New("ps: exit 1")
+		return host.Run(args...)
 	}
 	mine := now.Add(-time.Minute)
 	s.status["alpha_db"] = jailRuntime{startedAt: mine}
