@@ -8,17 +8,28 @@ import (
 
 // Recipe is what `jailops jail apply` runs inside a running FreeBSD jail: a list of steps, in the order of the list.
 // Every step checks the state it is about and changes only what differs, so a second apply of the same recipe changes
-// nothing. There is no agent in the jail and no convergence: the operator runs it, when they want.
+// nothing. There is no agent in the jail and no convergence: the operator runs it, when they want. Requirements are
+// checked, all of them, before the first step: when one is not met no step runs and nothing is changed.
 type Recipe struct {
-	Steps []RecipeStep `json:"steps"`
+	Requirements []RecipeRequirement `json:"requirements,omitempty"`
+	Steps        []RecipeStep        `json:"steps"`
 }
 
-// RecipeStep is one step: exactly one of Package, File, Sysrc, Service and Run is set. Creates and Unless are the
+// RecipeRequirement is a condition of the jail a recipe needs. Check is a command (argv, never a shell) that runs inside
+// the jail with the login PATH: exit status 0 means the requirement is met. Message tells the administrator what is
+// missing when it is not. JailOps knows nothing about what the command asks.
+type RecipeRequirement struct {
+	Check   []string `json:"check"`
+	Message string   `json:"message"`
+}
+
+// RecipeStep is one step: exactly one of Package, File, Dir, Sysrc, Service and Run is set. Creates and Unless are the
 // guards of a Run step; In names the file of a Sysrc step.
 type RecipeStep struct {
 	// Package lists packages that must be installed; only the missing ones are installed.
 	Package []string          `json:"package,omitempty"`
 	File    *RecipeFile       `json:"file,omitempty"`
+	Dir     *RecipeDir        `json:"dir,omitempty"`
 	Sysrc   map[string]string `json:"sysrc,omitempty"`
 	// In is the file of a Sysrc step, below /etc of the jail: rc.conf (the default) or periodic.conf.
 	In      string         `json:"in,omitempty"`
@@ -43,6 +54,17 @@ type RecipeFile struct {
 	Group string `json:"group,omitempty"`
 }
 
+// RecipeDir makes a directory of the jail. It is never recursive: a missing parent is made root:wheel 0755 (as for a
+// file), a directory that exists is changed only in the mode, owner and group the step names. A new directory is
+// 0755 root:wheel unless the step says otherwise.
+type RecipeDir struct {
+	Path string `json:"path"`
+	// Mode is octal, "0755" or "755".
+	Mode  string `json:"mode,omitempty"`
+	Owner string `json:"owner,omitempty"`
+	Group string `json:"group,omitempty"`
+}
+
 // RecipeService sets the rc.conf variable NAME_enable (Enabled) and starts (Running true) or stops (Running false) the
 // service when it is not already in that state. A service is never restarted.
 type RecipeService struct {
@@ -56,6 +78,24 @@ type ApplyRequest struct {
 	Recipe Recipe `json:"recipe"`
 	// DryRun reads the state and reports what would change; it runs no command in the jail and writes nothing.
 	DryRun bool `json:"dry_run,omitempty"`
+	// Sensitive says that a secret went into the recipe (the client sets it). The daemon then never records the content
+	// of the files, shows no command output of any step in a result, error or operation record, and hides file diffs.
+	Sensitive bool `json:"sensitive,omitempty"`
+}
+
+// RecipeValidateRequest is the body of POST /api/v1/recipes/validate: the rendered recipe (variables replaced, files read
+// into content), as it would be sent to apply. No jail is involved and nothing is read or written on the host.
+type RecipeValidateRequest struct {
+	Recipe    Recipe `json:"recipe"`
+	Sensitive bool   `json:"sensitive,omitempty"`
+}
+
+// RecipeValidateResult is the answer to a recipe that is valid. An invalid one is an error of code invalid that names the
+// step and the field, never a value or the content of a file.
+type RecipeValidateResult struct {
+	Valid        bool `json:"valid"`
+	Steps        int  `json:"steps"`
+	Requirements int  `json:"requirements,omitempty"`
 }
 
 // The Status values of an ApplyStep. A dry run reports WouldChange, WouldCheck and WouldExecute in place of the
@@ -71,9 +111,22 @@ const (
 	StepWouldExecute = "would execute"
 )
 
+// The Status values of an ApplyRequirement. A dry run never runs the command of a requirement. An unmet requirement is
+// not a status of a result: it ends the apply with the error requirement_failed.
+const (
+	RequirementMet        = "met"
+	RequirementNotChecked = "not checked"
+)
+
+// ApplyRequirement is the report of one requirement.
+type ApplyRequirement struct {
+	Message string `json:"message"`
+	Status  string `json:"status"`
+}
+
 // ApplyStep is the report of one step.
 type ApplyStep struct {
-	// Kind is package, file, sysrc, service or run.
+	// Kind is package, file, dir, sysrc, service or run.
 	Kind   string `json:"kind"`
 	Name   string `json:"name"`
 	Status string `json:"status"`
@@ -83,9 +136,10 @@ type ApplyStep struct {
 
 // ApplyResult is the result of the apply operation.
 type ApplyResult struct {
-	Jail   string      `json:"jail"`
-	DryRun bool        `json:"dry_run,omitempty"`
-	Steps  []ApplyStep `json:"steps"`
+	Jail         string             `json:"jail"`
+	DryRun       bool               `json:"dry_run,omitempty"`
+	Requirements []ApplyRequirement `json:"requirements,omitempty"`
+	Steps        []ApplyStep        `json:"steps"`
 }
 
 // Lines renders the steps for a terminal, one per line, and a summary line.
@@ -93,6 +147,9 @@ func (r ApplyResult) Lines() []string {
 	var out []string
 	count := map[string]int{}
 	unguarded := 0
+	for _, rq := range r.Requirements {
+		out = append(out, fmt.Sprintf("%-8s %-38s %s", "require", rq.Message, rq.Status))
+	}
 	for _, st := range r.Steps {
 		count[st.Status]++
 		if st.Status == StepExecuted || st.Status == StepWouldExecute {
