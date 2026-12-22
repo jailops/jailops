@@ -199,10 +199,11 @@ A client reads an answer of a later server and does not break on it:
   `cursor` in it asks for the next page. A list without paging returns everything.
 
 A change that is meant is accepted with `just freeze`, which rewrites the golden files of the server and of the commands
-and the generated types; the diff of those files is what a review reads. A break of the client protocol that is meant
-(the baseline client can no longer follow the server) is accepted with `just freeze sdk`, which also makes today's client
-library the baseline of the previous-client test (`scripts/prev-sdk.sh`; `sh scripts/prev-sdk.sh vX.Y.Z` makes the baseline
-from a tag). A name in `api_extensions` is never removed or renamed. Until 1.0 the freeze says what changed; from 1.0 a
+and the generated types; the diff of those files is what a review reads. The baseline of the previous-client test is the
+client library of the last release: `scripts/prev-sdk.sh` makes it from the newest release tag, `just freeze` and
+`just release-pr` run it, and no one edits it by hand. A break of the client protocol that is meant before 1.0 (the
+baseline client can no longer follow the server) is accepted with `just freeze sdk`, which makes today's client library the
+baseline until the next release is tagged (`sh scripts/prev-sdk.sh --working-tree`). A name in `api_extensions` is never removed or renamed. Until 1.0 the freeze says what changed; from 1.0 a
 change of a frozen surface that breaks a client needs a new extension name and a major version.
 
 ### Which extensions carry the 1.x promise

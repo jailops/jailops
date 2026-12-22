@@ -14,11 +14,11 @@ import (
 	"testing"
 )
 
-// The Go API of the client library only grows. The previous-client baseline (testdata/prevsdk) is the client of an
-// earlier release; every exported name of it (function, method, type, struct field, interface method, constant with its
+// The Go API of the client library only grows. The previous-client baseline (testdata/prevsdk) is the client of the
+// last release; every exported name of it (function, method, type, struct field, interface method, constant with its
 // value, variable) has to be in sdk/ today with the same signature. A new name is fine. A name that goes or changes is a
 // break of every program that imports the library, and fails here until the baseline is made again on purpose
-// (`just freeze sdk`, which is for a release that may break the library).
+// (`just freeze sdk`, for a break that is meant before 1.0; the next release tag replaces that baseline).
 func TestSDKGoAPIOnlyGrows(t *testing.T) {
 	for _, pkg := range []struct{ old, cur string }{
 		{"testdata/prevsdk", "../../sdk"},

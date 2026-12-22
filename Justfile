@@ -116,14 +116,15 @@ gen-ts:
     go run ./scripts/gen-ts
 
 # accept a meant change of the API surface: rewrite the golden files of the freeze and wire tests, the machine output of
-# the commands, the command and flag tree and the generated types. `just freeze sdk` also makes today's client library the baseline of the
-# previous-client test (a break of the client protocol that is meant)
+# the commands, the command and flag tree and the generated types, and keep the baseline of the previous-client test on the
+# client library of the newest release tag. `just freeze sdk` makes today's client library the baseline instead (a break of
+# the client protocol that is meant, before 1.0) until the next release is tagged.
 freeze what="":
     go run ./scripts/gen-ts
     go test ./internal/server -run Freeze -freeze-update -count=1
     go test ./internal/cli -run 'MachineOutput|FreezeCLITree' -update -count=1
     go test ./internal/state -run Freeze -freeze-update -count=1
-    {{ if what == "sdk" { "sh scripts/prev-sdk.sh" } else { "true" } }}
+    sh scripts/prev-sdk.sh {{ if what == "sdk" { "--working-tree" } else { "" } }}
 
 check-ts:
     go run ./scripts/gen-ts -check
@@ -157,8 +158,9 @@ ci: fmt test build-freebsd
 # ── Release ──────────────────────────────────────────────────────────────
 #
 # Two commands and one merge:
-#   1. just release-pr 0.2.0   -> branch release/v0.2.0 with version.txt and, when master lacks it,
-#                                the upgrade fixture of the release before, and a PR (review, full CI)
+#   1. just release-pr 0.2.0   -> branch release/v0.2.0 with version.txt and, when master lacks them,
+#                                the upgrade fixture and the previous-client baseline of the release before, and a PR
+#                                (review, full CI)
 #   2. merge the PR
 #   3. just release 0.2.0      -> waits for CI on master, checks the full run on the tree, signs and pushes the tag, waits for
 #                                the GitHub release, starts the jailops-packages update check and merges its bump PR when it
@@ -191,7 +193,7 @@ release-pr VERSION:
     git show-ref --verify -q "refs/heads/release/v{{VERSION}}" && \
         { echo "x local branch release/v{{VERSION}} left over from a failed run: git checkout master && git branch -D release/v{{VERSION}}"; exit 1; }
     # a failure from here on leaves nothing behind: the branch's changes (version.txt, a fixture) are thrown away with it
-    trap 'git checkout -f master 2>/dev/null; git clean -fdq internal/store/testdata/upgrade 2>/dev/null; git branch -D "release/v{{VERSION}}" 2>/dev/null || true' EXIT
+    trap 'git checkout -f master 2>/dev/null; git clean -fdq internal/store/testdata/upgrade internal/server/testdata/prevsdk 2>/dev/null; git branch -D "release/v{{VERSION}}" 2>/dev/null || true' EXIT
     git checkout -b "release/v{{VERSION}}" origin/master
     # The workflow walkthrough: what master says a jail administrator can do, its steps and the roadmap agree. A task that is
     # missing without a plan stops the release here. The steps run on a FreeBSD host (just e2e-workflows): not here, it takes a while.
@@ -202,12 +204,16 @@ release-pr VERSION:
         scripts/make-upgrade-fixture.sh "$need_fixture"
         git add "internal/store/testdata/upgrade/$need_fixture"
     fi
-    git add version.txt
+    # the previous-client test runs the client library of the release before this one (scripts/prev-sdk.sh: the newest tag)
+    sh scripts/prev-sdk.sh
+    git add version.txt internal/server/testdata/prevsdk
+    baseline=""
+    git diff --cached --quiet -- internal/server/testdata/prevsdk || baseline=", the previous-client baseline of $last"
     git commit -m "Release v{{VERSION}}"
     git push -u origin "release/v{{VERSION}}"
     trap - EXIT
     gh pr create --title "Release v{{VERSION}}" \
-        --body "Bumps version.txt to {{VERSION}}${need_fixture:+, with the upgrade fixture of $need_fixture}. After merge: \`just release {{VERSION}}\` tags master and CI publishes the release." \
+        --body "Bumps version.txt to {{VERSION}}${need_fixture:+, with the upgrade fixture of $need_fixture}${baseline}. After merge: \`just release {{VERSION}}\` tags master and CI publishes the release." \
         || { echo "x branch pushed but PR creation failed: finish with: gh pr create --head release/v{{VERSION}} --title \"Release v{{VERSION}}\""; exit 1; }
     echo "release PR opened: merge it, then run: just release {{VERSION}}"
 
