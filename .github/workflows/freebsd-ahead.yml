@@ -1,8 +1,8 @@
 name: FreeBSD ahead
 
-# Every Sunday and on demand: the end-to-end and the packet filter parts on the FreeBSD that is not the gate. The gate is a RELEASE (15.1, in
-# ci.yml). This workflow looks at what comes after it: the newest STABLE and CURRENT snapshots (found in the snapshot index when the run starts). It is
-# not part of `CI ok`, runs on no pull request and blocks nothing: a red run is news to read.
+# Every Sunday and on demand: the end-to-end and the packet filter parts on the FreeBSD that is not the gate. The gate is a RELEASE (15.2, in
+# ci.yml; 15.1 on the scheduled run of Sunday). This workflow looks at what comes after it: the newest STABLE and CURRENT snapshots (found in
+# the snapshot index when the run starts). It is not part of `CI ok`, runs on no pull request and blocks nothing: a red run is news to read.
 #
 # The action of ci.yml (vmactions/freebsd-vm) runs releases only, so the VM is started here with qemu and KVM from the official snapshot
 # image (scripts/ci-boot-vm.sh: download, sha256, a NoCloud seed that gives root the ssh key, the wait for ssh). The VM is brought to the
@@ -61,8 +61,8 @@ jobs:
         run: |
           which=${WHICH:-both}
           group=${GROUP:-all}
-          # the newest snapshot directory of each branch that has an image, so that no version is written down here (15.2-STABLE and
-          # 16.0-CURRENT today). A branch with none is left out with a warning; the index not answering leaves both out: that is the
+          # the newest snapshot directory of each branch that has an image, so that no version is written down here (a name such as
+          # 15.2-STABLE or 16.0-CURRENT). A branch with none is left out with a warning; the index not answering leaves both out: that is the
           # environment, no failure of the tree, and the run ends with nothing to do
           base=https://download.freebsd.org/snapshots/VM-IMAGES
           index=$(curl -fsS --retry 3 --max-time 60 "$base/" || true)

@@ -1,7 +1,7 @@
 name: Upgrade e2e
 
 # The upgrade guarantee of docs/upgrade-guarantee.md on a real machine, every night and on demand: the newest released packages are
-# installed from pkg.jailops.net on a FreeBSD 15.1 VM, a small fleet is made with their command line, and the packages of this tree
+# installed from pkg.jailops.net on a FreeBSD 15.2 VM, a small fleet is made with their command line, and the packages of this tree
 # replace them with pkg (scripts/ci-freebsd-upgrade.sh): the jails still run, their data, addresses, firewall and volume are as they
 # were, doctor has no new failure, and a jail restarts. When a mirror does not answer in four tries the script ends with exit status
 # 75 and the line SKIPPED, and this workflow reports a notice and stays green (a mirror outage is not a verdict on the code). Any
@@ -22,7 +22,7 @@ concurrency:
 
 jobs:
   upgrade:
-    name: Upgrade in place (FreeBSD 15.1 VM)
+    name: Upgrade in place (FreeBSD 15.2 VM)
     runs-on: ubuntu-latest
     # a VM that hangs ends at fifty minutes
     timeout-minutes: 50
@@ -62,10 +62,10 @@ jobs:
           test -e /dev/kvm || { echo "::error::no /dev/kvm on this runner: the VM would run on TCG"; exit 1; }
           nproc; ls -l /dev/kvm
       # the tag is the one ci.yml uses; docs/ci-supply-chain.md says how to pin it to a commit
-      - uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b   # v1
+      - uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915   # v1.6.1
         with:
           cache-after-prepare: true
-          release: "15.1"
+          release: "15.2"
           usesh: true
           sync: rsync
           # curl is what the script checks the console with and nothing else is needed from the mirror: the image has what the

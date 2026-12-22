@@ -1,7 +1,7 @@
 #!/bin/sh
 # vm-pulse.sh [--update] [PORT...]    run the FreeBSD tests on the test VMs that are not the gate, to see what is coming
 #
-#   sh scripts/vm-pulse.sh              the VMs of 15.2 (2228) and 16-CURRENT (2230)
+#   sh scripts/vm-pulse.sh              the VMs on 2228 (stable/15) and 2230 (CURRENT)
 #   sh scripts/vm-pulse.sh 2230         one VM
 #   sh scripts/vm-pulse.sh --update     first bring each VM to the newest snapshot of its branch (pkg upgrade, a reboot when the kernel changed)
 #
