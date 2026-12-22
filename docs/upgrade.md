@@ -32,7 +32,11 @@ part that runs as root. `service jailopsd stop` stops the helper after the daemo
 first, so `service jailopsd restart` replaces both. `service jailops_priv restart` alone restarts only the helper: the
 daemon, which keeps running, reconnects once it is back, and the requests it makes meanwhile fail. `service jailopsd start`
 also warns while the helper still runs a replaced binary, and a daemon that finds the helper to be an older release than
-itself refuses to start with `version_skew` until the helper restarts.
+itself refuses to start with `version_skew` until the helper restarts. Until the restart, `jailops doctor` warns
+(`daemon.binary`) that the daemon runs a replaced binary. Sessions with a terminal (`jailops shell`, `jailops exec` from
+a terminal, the console of the web interface) keep working meanwhile: the helper starts each from the binary at the path
+it started from, which now holds the new release. Only when that file is gone does such a session answer `version_skew`
+with the hint `service jailopsd restart`.
 Running jails are not stopped by restarting either service: they are kernel jails. Restarting `jailopsd` briefly stops the
 reconcile loop and the API. For a switched-IPv6 network the proxy stops answering while `jailopsd` is down, and announces its addresses
 again when it is back.
