@@ -954,9 +954,10 @@ func ApplyChange(spec *JailSpec, ch ConfigChange) (restartRequired []string, err
 
 // ApplyChangeWith is ApplyChange for a jail with profiles, given in the order the jail lists them. A list key that Add
 // or Remove names and that the jail does not set itself starts from the value the profiles give (ExpandedConfig), so
-// the jail keeps what it had through them: an own list replaces the profiles' list, it does not add to it. A Remove
-// that would leave the jail without a list of its own, so that the profiles' list applies again with the removed value
-// in it, is refused: that value is changed in the profile.
+// the jail keeps what it had through them: an own list replaces the profiles' list, it does not add to it. An Add or
+// Remove that leaves the list as it is writes nothing, so such a jail keeps following its profiles. A Remove that would
+// leave the jail without a list of its own, so that the profiles' list (of the profiles it still has after the change)
+// applies again with the removed value in it, is refused: that value is changed in the profile.
 func ApplyChangeWith(spec *JailSpec, ch ConfigChange, profiles []Profile) (restartRequired []string, err error) {
 	if len(ch.Add) == 0 && len(ch.Remove) == 0 {
 		return ApplyConfig(spec, ch.Set, ch.Unset)
@@ -995,14 +996,18 @@ func ApplyChangeWith(spec *JailSpec, ch ConfigChange, profiles []Profile) (resta
 				cur = inherited[key] // the profiles' list, which the jail then holds as its own
 			}
 			list := splitList(cur)
+			changed := false
 			for _, x := range splitList(m[key]) {
 				i := slices.Index(list, x)
 				switch {
 				case add && i < 0:
-					list = append(list, x)
+					list, changed = append(list, x), true
 				case !add && i >= 0:
-					list = slices.Delete(list, i, i+1)
+					list, changed = slices.Delete(list, i, i+1), true
 				}
+			}
+			if !changed {
+				continue // nothing to write: a list the jail gets from a profile stays the profile's
 			}
 			if len(list) == 0 {
 				unset = append(unset, key)
@@ -1026,16 +1031,22 @@ func ApplyChangeWith(spec *JailSpec, ch ConfigChange, profiles []Profile) (resta
 	if err != nil {
 		return nil, err
 	}
-	after, src := ExpandedConfig(out, profiles)
+	// the profiles the jail still has after the change (it may take the jail off one)
+	kept := slices.DeleteFunc(slices.Clone(profiles), func(p Profile) bool { return !slices.Contains(out.Profiles, p.Metadata.Name) })
+	after, src := ExpandedConfig(out, kept)
 	vals := ConfigValues(after)
 	for _, key := range keysOf(ch.Remove) {
 		if src[key] == "jail" || src[key] == "" {
 			continue
 		}
+		edit := "jailops profile edit " + src[key]
+		if i := slices.IndexFunc(kept, func(p Profile) bool { return p.Metadata.Name == src[key] }); i >= 0 && kept[i].Metadata.Project == HostProfileProject {
+			edit += " --project host"
+		}
 		for _, x := range splitList(ch.Remove[key]) {
 			if slices.Contains(splitList(vals[key]), x) {
 				return nil, cfgErr(key, "%s: %s stays: without a list of its own the jail gets the one of profile %s (%s), which has it", key, x, src[key], vals[key]).
-					WithHint(fmt.Sprintf("take %s out of %s of profile %s (jailops profile edit %s), or take the jail off the profile", x, key, src[key], src[key]))
+					WithHint(fmt.Sprintf("take %s out of %s of profile %s (%s), or take the jail off the profile", x, key, src[key], edit))
 			}
 		}
 	}

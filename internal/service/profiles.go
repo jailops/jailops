@@ -112,6 +112,9 @@ func (s *Service) CreateProfile(ctx context.Context, in api.Profile) (api.Profil
 // the project and is not mandatory there. A host-level profile names the policies of whichever project its jail is in:
 // readmitProfile checks them for each jail that uses it, and a jail that takes it up later is checked when it does.
 func (s *Service) checkProfilePolicies(project, name string, spec api.ProfileSpec) error {
+	if err := validate.PolicyNames("firewall.policies", configList(spec.Config["firewall.policies"])); err != nil {
+		return err
+	}
 	if project == api.HostProfileProject {
 		return nil
 	}
@@ -250,10 +253,11 @@ func (s *Service) readmitProfile(ctx context.Context, proj, name string, spec ap
 		if err := validate.JailSpec(j.Metadata.Name, eff); err != nil {
 			return api.Errorf(api.CodeInvalid, "jail %q would no longer be valid: %v", who, err)
 		}
-		// the policies the profile gives the jail exist in the jail's project and are not mandatory there (a host-level
-		// profile is checked here only, for each project it reaches)
-		if src["firewall.policies"] == name {
-			if err := s.checkPolicyNames(j.Metadata.Project, "", eff.Firewall.Policies, name); err != nil {
+		// the policies the profiles give the jail exist in the jail's project and are not mandatory there (a host-level
+		// profile is checked here only, for each project it reaches): the list of this profile, or the one of an earlier
+		// profile that the edit uncovers
+		if from := src["firewall.policies"]; from != "" && from != "jail" && (from == name || !slices.Equal(eff.Firewall.Policies, s.effective(j).Firewall.Policies)) {
+			if err := s.checkPolicyNames(j.Metadata.Project, "", eff.Firewall.Policies, from); err != nil {
 				var ae *api.Error
 				if errors.As(err, &ae) {
 					c := *ae

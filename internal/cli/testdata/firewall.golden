@@ -89,7 +89,7 @@ spec:
       ports:
         - "22"
 status:
-  used_by: null
+  used_by: []
   mandatory: false
 
 $ jailops firewall policy show documented
@@ -161,7 +161,7 @@ spec:
         - "23"
       disabled: true
 status:
-  used_by: null
+  used_by: []
   mandatory: false
 
 $ jailops firewall policy create nodefaults

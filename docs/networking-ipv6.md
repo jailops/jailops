@@ -431,7 +431,8 @@ stops when its rule goes.
   (a hub), and it names none twice. A policy that a jail or a profile names is not made mandatory: the refusal names them
   and the commands that take it out of their lists. A profile names policies that exist in the project and are not
   mandatory there; a host-level profile is checked for the project of each jail that uses it, and a jail that takes it up
-  in a project without one of its policies is refused with the profile's name. A policy that no jail names is applied nowhere: `policy show` says `Used by: none` and `policy list` has the column USED BY (the jails by name, or `every jail (project)` for a mandatory policy).
+  in a project without one of its policies is refused with the profile's name. A host-level profile holds a policy of a
+  project (against its deletion and against making it mandatory) only while a jail of that project uses the profile. A policy that no jail names is applied nowhere: `policy show` says `Used by: none` and `policy list` has the column USED BY (the jails by name, or `every jail (project)` for a mandatory policy).
 
   **Several policies.** A project has a list of mandatory policies (`jailops project set PROJECT --firewall-policy default
   --firewall-policy monitoring`, `firewall_policies` in a file; an empty value clears the list) and a jail has a list of its

@@ -2,6 +2,8 @@ package service_test
 
 import (
 	"context"
+	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -137,10 +139,10 @@ func TestMandatoryNamedByAJailRendersOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := wait(t, s, op); got.Error == nil || got.Error.Code != api.CodeInvalid || !strings.Contains(got.Error.Hint, "jailops firewall policy detach web-public web") {
+	if got := wait(t, s, op); got.Error == nil || got.Error.Code != api.CodeInvalid || !strings.Contains(got.Error.Hint, "jailops config set web firewall.policies extra") {
 		t.Fatalf("an unrelated change: %+v", got.Error)
 	}
-	op, err = s.ConfigureJail(alpha, "web", api.ConfigChange{Remove: map[string]string{"firewall.policies": "web-public"}}, false)
+	op, err = s.ConfigureJail(alpha, "web", api.ConfigChange{Set: map[string]string{"firewall.policies": "extra"}}, false)
 	mustOp(t, s, op, err)
 }
 
@@ -178,7 +180,7 @@ func TestProfilePoliciesAreChecked(t *testing.T) {
 	j.Spec.Profiles = []string{"everywhere"}
 	_, err = s.CreateJail(alpha, j)
 	wantCode(t, err, api.CodeNotFound)
-	if !strings.Contains(err.Error(), "of profile everywhere") {
+	if !strings.Contains(err.Error(), "of profile everywhere") || !strings.Contains(err.Error(), "jailops profile edit everywhere --project host") {
 		t.Fatalf("host profile: %v", err)
 	}
 }
@@ -258,4 +260,146 @@ func TestOpenInboundWarningSeesTheProfilesPolicies(t *testing.T) {
 	if !slices.ContainsFunc(j.Status.Warnings, func(w string) bool { return strings.Contains(w, "policy ssh allows tcp 22 from set:office") }) {
 		t.Fatalf("warnings: %q", j.Status.Warnings)
 	}
+}
+
+// A host-level profile holds a policy of a project only where a jail of that project uses the profile: another project
+// with a policy of the same name deletes it and makes it mandatory freely.
+func TestHostProfileHoldsAPolicyWhereAJailUsesIt(t *testing.T) {
+	e, s, alpha := profilePolicyEnv(t)
+	if _, err := s.CreateProfile(as(globalAdmin, api.HostProfileProject), api.Profile{Metadata: api.ObjectMeta{Name: "corp"}, Spec: api.ProfileSpec{Config: map[string]string{"firewall.policies": "extra"}}}); err != nil {
+		t.Fatal(err)
+	}
+	mail := dtest.WebJail("mail")
+	mail.Spec.Profiles = []string{"corp"}
+	mkJail(t, e, s, alpha, mail)
+	// a detach that the host-level profile would undo names it with --project host
+	_, err := s.ConfigureJail(alpha, "mail", api.ConfigChange{Remove: map[string]string{"firewall.policies": "extra"}}, false)
+	wantCode(t, err, api.CodeInvalid)
+	if !strings.Contains(err.Error(), "jailops profile edit corp --project host") {
+		t.Fatalf("detach: %v", err)
+	}
+	makeProject(t, e, "beta")
+	beta := as(globalAdmin, "beta")
+	if _, err := s.CreatePolicy(beta, api.FirewallPolicy{Metadata: api.ObjectMeta{Name: "extra"}}); err != nil {
+		t.Fatal(err)
+	}
+	g := as(globalAdmin, "")
+	p, _ := s.GetProject(g, "beta")
+	p.Spec.FirewallPolicies = []string{"extra"}
+	if _, err := s.UpdateProject(g, "beta", p, service.AnyGeneration); err != nil {
+		t.Fatalf("mandatory in a project where no jail uses the host-level profile: %v", err)
+	}
+	p, _ = s.GetProject(g, "beta")
+	p.Spec.FirewallPolicies = nil
+	if _, err := s.UpdateProject(g, "beta", p, service.AnyGeneration); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeletePolicy(beta, "extra", service.AnyGeneration); err != nil {
+		t.Fatalf("delete in a project where no jail uses the host-level profile: %v", err)
+	}
+	err = s.DeletePolicy(alpha, "extra", service.AnyGeneration)
+	wantCode(t, err, api.CodeBusy)
+	if !strings.Contains(err.Error(), "named by host-level profile corp (jail mail gets it from a profile)") || !strings.Contains(err.Error(), "jailops profile edit corp --project host") {
+		t.Fatalf("where a jail uses it: %v", err)
+	}
+}
+
+// An edit of a later profile that stops setting the list gives the jail the list of an earlier one: that list is
+// checked as well, and the refusal names the earlier profile, a host-level one with --project host.
+func TestProfileEditChecksTheListItUncovers(t *testing.T) {
+	e, s, alpha := profilePolicyEnv(t)
+	if _, err := s.CreateProfile(as(globalAdmin, api.HostProfileProject), api.Profile{Metadata: api.ObjectMeta{Name: "wide"}, Spec: api.ProfileSpec{Config: map[string]string{"firewall.policies": "nosuch"}}}); err != nil {
+		t.Fatal(err)
+	}
+	mail := dtest.WebJail("mail")
+	mail.Spec.Profiles = []string{"wide", "base"} // base's list wins
+	mkJail(t, e, s, alpha, mail)
+	base, _ := s.GetProfile(alpha, "base")
+	delete(base.Spec.Config, "firewall.policies")
+	_, err := s.UpdateProfile(alpha, "base", base, service.AnyGeneration)
+	wantCode(t, err, api.CodeNotFound)
+	if !strings.Contains(err.Error(), `jail "alpha/mail" would no longer be rendered: firewall policy "nosuch" of profile wide`) || !strings.Contains(err.Error(), "jailops profile edit wide --project host") {
+		t.Fatalf("uncovered list: %v", err)
+	}
+}
+
+// An operator of a project changes a jail that gets a policy with a raw PF fragment from a project profile: the policy is
+// not new to the jail, so the change is not a global administrator's.
+func TestRawPolicyOfAProfileIsNotNewToItsJail(t *testing.T) {
+	e, s, alpha := profilePolicyEnv(t)
+	if _, err := s.CreatePolicy(alpha, api.FirewallPolicy{Metadata: api.ObjectMeta{Name: "raw"}, Spec: api.FirewallPolicySpec{Raw: "block drop quick on lo0 all\n"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateProfile(alpha, api.Profile{Metadata: api.ObjectMeta{Name: "rawbase"}, Spec: api.ProfileSpec{Config: map[string]string{"firewall.policies": "raw"}}}); err != nil {
+		t.Fatal(err)
+	}
+	web := dtest.WebJail("web")
+	web.Spec.Profiles = []string{"rawbase"}
+	mkJail(t, e, s, alpha, web)
+	ann := as(alphaOnly, dtest.SeedProject)
+	op, err := s.ConfigureJail(ann, "web", api.ConfigChange{Add: map[string]string{"firewall.tags": "x"}}, false)
+	mustOp(t, s, op, err)
+	op, err = s.ConfigureJail(ann, "web", api.ConfigChange{Add: map[string]string{"firewall.policies": "extra"}}, false)
+	mustOp(t, s, op, err)
+}
+
+// A refusal of a policy detail: detail.jails only when a jail holds it, sorted, and detail.profiles.
+func TestPolicyDeleteDetail(t *testing.T) {
+	e, s, alpha := profilePolicyEnv(t)
+	if _, err := s.CreateProfile(alpha, api.Profile{Metadata: api.ObjectMeta{Name: "spare"}, Spec: api.ProfileSpec{Config: map[string]string{"firewall.policies": "extra"}}}); err != nil {
+		t.Fatal(err)
+	}
+	detail := func(name string) map[string]string {
+		t.Helper()
+		var ae *api.Error
+		if err := s.DeletePolicy(alpha, name, service.AnyGeneration); !errors.As(err, &ae) || ae.Code != api.CodeBusy {
+			t.Fatalf("delete %s: %v", name, err)
+		}
+		return ae.Detail
+	}
+	if d := detail("extra"); !maps.Equal(d, map[string]string{"profiles": "spare"}) {
+		t.Fatalf("profile only: %q", d)
+	}
+	web := dtest.WebJail("web")
+	web.Spec.Firewall.Policies = []string{"ssh"}
+	mkJail(t, e, s, alpha, web)
+	if d := detail("ssh"); !maps.Equal(d, map[string]string{"jails": "db,web", "profiles": "base"}) {
+		t.Fatalf("jails and a profile: %q", d)
+	}
+}
+
+// A jail stored with two mandatory policies in its own list (before that was refused): the hint of a refused change is
+// one command that takes all of them out, and it works.
+func TestTwoMandatoryInTheOwnListHaveAWayOut(t *testing.T) {
+	e, s, alpha := profilePolicyEnv(t)
+	web := dtest.WebJail("web")
+	web.Spec.Firewall.Policies = []string{"web-public", "extra", "ssh"}
+	mkJail(t, e, s, alpha, web)
+	if err := service.SetMandatoryRaw(s, dtest.SeedProject, []string{"web-public", "extra"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, ch := range []api.ConfigChange{
+		{Add: map[string]string{"firewall.tags": "x"}},
+		{Remove: map[string]string{"firewall.policies": "web-public"}},
+		{Remove: map[string]string{"firewall.policies": "extra"}},
+	} {
+		op, err := s.ConfigureJail(alpha, "web", ch, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := wait(t, s, op); got.Error == nil || !strings.Contains(got.Error.Hint, "jailops config set web firewall.policies ssh") {
+			t.Fatalf("%+v: %+v", ch, got.Error)
+		}
+	}
+	op, err := s.ConfigureJail(alpha, "web", api.ConfigChange{Set: map[string]string{"firewall.policies": "ssh"}}, false)
+	mustOp(t, s, op, err)
+}
+
+// A profile does not name a policy twice.
+func TestProfileNamesAPolicyOnce(t *testing.T) {
+	_, s, alpha := profilePolicyEnv(t)
+	_, err := s.CreateProfile(alpha, api.Profile{Metadata: api.ObjectMeta{Name: "twice"}, Spec: api.ProfileSpec{Config: map[string]string{"firewall.policies": "ssh,ssh"}}})
+	wantCode(t, err, api.CodeInvalid)
+	_, err = s.CreateProfile(as(globalAdmin, api.HostProfileProject), api.Profile{Metadata: api.ObjectMeta{Name: "twice"}, Spec: api.ProfileSpec{Config: map[string]string{"firewall.policies": "ssh,ssh"}}})
+	wantCode(t, err, api.CodeInvalid)
 }

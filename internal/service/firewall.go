@@ -256,7 +256,7 @@ func (s *Service) DeletePolicy(ctx context.Context, name string, expect int64) e
 	// Every user is named, so one refusal tells what to change: a profile that names the policy holds it too, or a jail
 	// created with that profile later would fail on a policy that is gone.
 	if l := s.policyListers(p.Meta.Name, name); !l.none() {
-		return api.Errorf(api.CodeBusy, "firewall policy %q is %s", name, l.describe()).WithHint(l.hint(name)).WithDetail("jails", strings.Join(append(append([]string(nil), l.own...), l.viaProfile...), ","))
+		return l.detail(api.Errorf(api.CodeBusy, "firewall policy %q is %s", name, l.describe()).WithHint(l.hint(name)))
 	}
 	return ks.delete(ctx, name, expect)
 }
@@ -266,17 +266,34 @@ type policyListers struct {
 	own          []string // jails whose own list names it
 	viaProfile   []string // jails that get it from a profile
 	profiles     []string // profiles of the project that name it
-	hostProfiles []string // host-level profiles that name it (for the jails of every project)
+	hostProfiles []string // host-level profiles that name it and that a jail of the project uses
+}
+
+// detail adds the jails and the profiles that hold the policy to a refusal, each sorted, when there are any.
+func (l policyListers) detail(e *api.Error) *api.Error {
+	jails := append(append([]string(nil), l.own...), l.viaProfile...)
+	sort.Strings(jails)
+	for k, v := range map[string][]string{"jails": jails, "profiles": l.profiles, "host_profiles": l.hostProfiles} {
+		if len(v) > 0 {
+			e = e.WithDetail(k, strings.Join(v, ","))
+		}
+	}
+	return e
 }
 
 func (l policyListers) none() bool {
 	return len(l.own)+len(l.viaProfile)+len(l.profiles)+len(l.hostProfiles) == 0
 }
 
-// policyListers says who names policy name of project.
+// policyListers says who names policy name of project. A host-level profile counts where a jail of the project uses it,
+// as its policies are checked (readmitProfile, admit): in another project it names a policy of that project.
 func (s *Service) policyListers(project, name string) policyListers {
 	var l policyListers
+	used := map[string]bool{} // the profiles the jails of the project use
 	for _, j := range s.projectJails(project) {
+		for _, n := range j.Spec.Profiles {
+			used[n] = true
+		}
 		switch {
 		case slices.Contains(j.Spec.Firewall.Policies, name):
 			l.own = append(l.own, j.Metadata.Name)
@@ -295,7 +312,12 @@ func (s *Service) policyListers(project, name string) policyListers {
 		sort.Strings(out)
 		return out
 	}
-	l.profiles, l.hostProfiles = naming(project), naming(api.HostProfileProject)
+	l.profiles = naming(project)
+	for _, n := range naming(api.HostProfileProject) {
+		if used[n] {
+			l.hostProfiles = append(l.hostProfiles, n)
+		}
+	}
 	return l
 }
 

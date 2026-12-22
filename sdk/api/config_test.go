@@ -324,7 +324,7 @@ func TestApplyChangeAddsAndRemovesListEntries(t *testing.T) {
 // would undo is refused.
 func TestApplyChangeWithProfiles(t *testing.T) {
 	profs := []Profile{{Metadata: ObjectMeta{Name: "base"}, Spec: ProfileSpec{Config: map[string]string{"firewall.policies": "ssh,mon"}}}}
-	var s JailSpec
+	s := JailSpec{Profiles: []string{"base"}}
 	if _, err := ApplyChangeWith(&s, ConfigChange{Add: map[string]string{"firewall.policies": "web"}}, profs); err != nil {
 		t.Fatal(err)
 	}
@@ -354,5 +354,44 @@ func TestApplyChangeWithProfiles(t *testing.T) {
 	var bare JailSpec
 	if _, err := ApplyChange(&bare, ConfigChange{Add: map[string]string{"firewall.policies": "web"}}); err != nil || strings.Join(bare.Firewall.Policies, ",") != "web" {
 		t.Fatalf("bare: %v %q", err, bare.Firewall.Policies)
+	}
+}
+
+// A change that leaves a list the jail gets from a profile as it is writes nothing: the jail keeps following the profile,
+// and nothing asks for a restart.
+func TestApplyChangeWithNoOpKeepsTheProfilesList(t *testing.T) {
+	profs := []Profile{{Metadata: ObjectMeta{Name: "base"}, Spec: ProfileSpec{Config: map[string]string{"firewall.policies": "ssh", "packages": "nginx"}}}}
+	s := JailSpec{Profiles: []string{"base"}}
+	for _, ch := range []ConfigChange{
+		{Add: map[string]string{"firewall.policies": "ssh"}},
+		{Remove: map[string]string{"firewall.policies": "web"}},
+		{Add: map[string]string{"packages": "nginx"}},
+	} {
+		restart, err := ApplyChangeWith(&s, ch, profs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(restart) > 0 || s.Firewall.Policies != nil || s.Packages != nil {
+			t.Fatalf("%+v: restart %q, own %q %q", ch, restart, s.Firewall.Policies, s.Packages)
+		}
+	}
+}
+
+// A change that takes the jail off a profile is checked against the profiles the jail keeps, and a refusal names a
+// host-level profile with --project host.
+func TestApplyChangeWithProfilesThatChange(t *testing.T) {
+	base := Profile{Metadata: ObjectMeta{Name: "base"}, Spec: ProfileSpec{Config: map[string]string{"firewall.policies": "ssh"}}}
+	s := JailSpec{Profiles: []string{"base"}}
+	if _, err := ApplyChangeWith(&s, ConfigChange{Remove: map[string]string{"profiles": "base", "firewall.policies": "ssh"}}, []Profile{base}); err != nil {
+		t.Fatalf("off the profile and its policy in one change: %v", err)
+	}
+	if len(s.Profiles) != 0 || s.Firewall.Policies != nil {
+		t.Fatalf("got %q %q", s.Profiles, s.Firewall.Policies)
+	}
+	base.Metadata.Project = HostProfileProject
+	s = JailSpec{Profiles: []string{"base"}, Firewall: FirewallAttach{Policies: []string{"ssh"}}}
+	_, err := ApplyChangeWith(&s, ConfigChange{Remove: map[string]string{"firewall.policies": "ssh"}}, []Profile{base})
+	if err == nil || !strings.Contains(err.(*Error).Hint, "jailops profile edit base --project host") {
+		t.Fatalf("host-level profile: %v", err)
 	}
 }

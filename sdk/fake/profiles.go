@@ -1,7 +1,9 @@
 package fake
 
 import (
+	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 
 	"jailops.net/jailops/sdk/api"
@@ -30,11 +32,19 @@ func (s *Server) setupProfiles() {
 			}
 			return api.Errorf(api.CodeInvalid, "%v", err)
 		}
-		// a host-level profile names the policies of whichever project its jail is in: checked when a jail takes it up
-		if p.Metadata.Project != api.HostProfileProject {
-			return s.checkPolicyNames(p.Metadata.Project, "", profilePolicies(p.Spec), p.Metadata.Name)
+		pols := profilePolicies(p.Spec)
+		for i, n := range pols {
+			if slices.Contains(pols[:i], n) {
+				return api.Errorf(api.CodeInvalid, "firewall.policies: policy %q is listed twice", n).WithDetail("field", fmt.Sprintf("firewall.policies[%d]", i))
+			}
 		}
-		return nil
+		// a host-level profile names the policies of whichever project its jail is in: checked for the jails that use it
+		if p.Metadata.Project != api.HostProfileProject {
+			if e := s.checkPolicyNames(p.Metadata.Project, "", pols, p.Metadata.Name); e != nil {
+				return e
+			}
+		}
+		return s.checkProfileUsers(p)
 	}
 	k.beforeDelete = func(p *api.Profile) *api.Error {
 		for _, j := range s.jails.items {
@@ -92,11 +102,6 @@ func (s *Server) jailConfig(w http.ResponseWriter, r *http.Request) {
 		if _, err := api.ApplyChangeWith(&spec, *ch, s.profilesFor(j.Metadata.Project, spec.Profiles)); err != nil {
 			return reply{err: err.(*api.Error)}
 		}
-		next := *j
-		next.Spec = spec
-		if e := s.checkJailPolicies(&next, j); e != nil {
-			return reply{err: e}
-		}
 		op := s.startOp(rc.project, "jails.config", "Configure jail "+name, map[string][]string{"jails": {"/api/v1/jails/" + name}}, func() (any, *api.Error) {
 			cur := s.jails.items[key]
 			if cur == nil {
@@ -106,6 +111,12 @@ func (s *Server) jailConfig(w http.ResponseWriter, r *http.Request) {
 			keys, err := api.ApplyChangeWith(&spec, *ch, s.profilesFor(cur.Metadata.Project, spec.Profiles))
 			if err != nil {
 				return nil, err.(*api.Error)
+			}
+			// checked in the operation against the jail as it is then, as the daemon admits the change there
+			next := *cur
+			next.Spec = spec
+			if e := s.checkJailPolicies(&next, cur); e != nil {
+				return nil, e
 			}
 			if !jsonSame(spec, cur.Spec) {
 				cur.Spec = spec

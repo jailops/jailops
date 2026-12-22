@@ -51,10 +51,12 @@ admins). The policy itself is not deleted: 'jailops firewall policy delete' does
 			if len(args) == 0 {
 				return nil, nil
 			}
+			// the server says which jails name the policy, their own list or their profile's
+			pol, _ := c.Firewall().Policies().Get(ctx, args[0])
 			jails, err := collect(c.Jails().List(ctx))
 			var out []string
 			for _, j := range jails {
-				if slices.Contains(jailPolicies(ctx, c, j), args[0]) != attach {
+				if slices.Contains(pol.Status.UsedBy, j.Metadata.Name) != attach {
 					out = append(out, j.Metadata.Name)
 				}
 			}
@@ -147,23 +149,18 @@ func (a *app) policyOnJail(ctx context.Context, c *sdk.Client, policy, jail stri
 	a.say("jail/%s: policy %s %s\n", jail, policy, verb)
 	if from != "" {
 		a.say("jail/%s: its own list is now %s, in place of the one of profile %s\n", jail, strings.Join(res.Jail.Spec.Firewall.Policies, ","), from)
+	} else if !attach && len(res.Jail.Spec.Firewall.Policies) == 0 && len(res.Jail.Spec.Profiles) > 0 {
+		// the last policy of its own is gone: the jail gets the list of its profile again
+		if ex, err := c.Jails().Expanded(ctx, jail); err == nil {
+			if p := ex.Sources["firewall.policies"]; p != "" && p != "jail" {
+				a.say("jail/%s: it has no list of its own now and gets the one of profile %s again: %s\n", jail, p, strings.Join(ex.Jail.Spec.Firewall.Policies, ","))
+			}
+		}
 	}
 	for _, w := range res.Jail.Status.Warnings {
 		fprintf(a.env.Stderr, "warning: %s\n", w)
 	}
 	return nil
-}
-
-// jailPolicies are the policies a jail names: its own list or, when it has none, the one its profiles give.
-func jailPolicies(ctx context.Context, c *sdk.Client, j api.Jail) []string {
-	if len(j.Spec.Firewall.Policies) > 0 || len(j.Spec.Profiles) == 0 {
-		return j.Spec.Firewall.Policies
-	}
-	ex, err := c.Jails().Expanded(ctx, j.Metadata.Name)
-	if err != nil {
-		return nil
-	}
-	return ex.Jail.Spec.Firewall.Policies
 }
 
 // policyMandatory adds or removes one policy of the project's mandatory list.

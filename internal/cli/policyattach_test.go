@@ -250,7 +250,7 @@ func TestPolicyAttachOnAProfileJail(t *testing.T) {
 		t.Fatalf("got\n%s\nwant\n%s", out, want)
 	}
 	run("policy ssh-office detached", "firewall", "policy", "detach", "ssh-office", "db")
-	run("policy web-public detached", "firewall", "policy", "detach", "web-public", "db")
+	run("jail/db: it has no list of its own now and gets the one of profile base again: ssh-office", "firewall", "policy", "detach", "web-public", "db")
 	out, _, _ = h.run("", "firewall", "policy", "attachments", "--jail", "db", "-o", "csv", "-c", "jail,policy,source")
 	if want := "JAIL,POLICY,SOURCE\ndb,floor,project\ndb,ssh-office,profile:base\n"; out != want {
 		t.Fatalf("back to the profile: got\n%s", out)

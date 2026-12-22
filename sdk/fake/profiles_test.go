@@ -2,7 +2,10 @@ package fake_test
 
 import (
 	"context"
+	"errors"
+	"maps"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -82,4 +85,92 @@ func serve(t *testing.T, s *fake.Server) string {
 	ts := httptest.NewServer(s)
 	t.Cleanup(ts.Close)
 	return ts.URL
+}
+
+// The fake checks the references to firewall policies as the daemon does: a host-level profile holds a policy only in a
+// project where a jail uses it, a refusal names who holds it in its detail, a profile names a policy once, an edit of a
+// host-level profile is checked for the jails that use it, and a change of a jail is checked in its operation.
+func TestFakePolicyReferences(t *testing.T) {
+	s := fake.New()
+	defer s.Close()
+	webProject(s)
+	shopSpec := api.ProjectSpec{Networks: []api.ProjectNetwork{{Network: "lan"}}, Storage: []api.ProjectStorage{{Storage: "default"}}}
+	s.SeedProject(api.Project{Metadata: api.ObjectMeta{Name: "shop"}, Spec: shopSpec})
+	s.SeedImage(api.Image{Metadata: api.ObjectMeta{Name: "img"}})
+	ctx := context.Background()
+	c, err := sdk.Connect(ctx, sdk.Remote(serve(t, s)), sdk.WithProject("web"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	shop, host := c.Project("shop"), c.Project(api.HostProfileProject)
+	for _, pc := range []*sdk.Client{c, shop} {
+		for _, n := range []string{"ssh", "extra"} {
+			if _, err := pc.Firewall().Policies().Create(ctx, api.FirewallPolicy{Metadata: api.ObjectMeta{Name: n}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	corp := api.Profile{Metadata: api.ObjectMeta{Name: "corp"}, Spec: api.ProfileSpec{Config: map[string]string{"firewall.policies": "extra"}}}
+	if _, err := host.Profiles().Create(ctx, corp); err != nil {
+		t.Fatal(err)
+	}
+	mkJail := func(name string, spec api.JailSpec) {
+		t.Helper()
+		spec.Image, spec.Storage, spec.Network = "img", "default", []api.NetworkAttach{{Network: "lan"}}
+		op, err := c.Jails().Create(ctx, sdk.NewJail(name, spec))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := op.Wait(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mkJail("mail", api.JailSpec{Profiles: []string{"corp"}})
+	if err := shop.Firewall().Policies().Delete(ctx, "extra"); err != nil {
+		t.Fatalf("a project where no jail uses the host-level profile: %v", err)
+	}
+	var ae *api.Error
+	err = c.Firewall().Policies().Delete(ctx, "extra")
+	if errors.As(err, &ae) {
+		delete(ae.Detail, "request_id")
+	}
+	if ae == nil || ae.Code != api.CodeBusy || !maps.Equal(ae.Detail, map[string]string{"jails": "mail", "host_profiles": "corp"}) || !strings.Contains(ae.Hint, "jailops profile edit corp --project host") {
+		t.Fatalf("where a jail uses it: %v %q", err, ae.Detail)
+	}
+	if pol, err := c.Firewall().Policies().Get(ctx, "extra"); err != nil || !slices.Equal(pol.Status.UsedBy, []string{"mail"}) {
+		t.Fatalf("used by: %v %q", err, pol.Status.UsedBy)
+	}
+	if _, err := c.Profiles().Create(ctx, api.Profile{Metadata: api.ObjectMeta{Name: "twice"}, Spec: api.ProfileSpec{Config: map[string]string{"firewall.policies": "ssh,ssh"}}}); !api.IsCode(err, api.CodeInvalid) {
+		t.Fatalf("a policy twice: %v", err)
+	}
+	corp.Spec.Config["firewall.policies"] = "nosuch"
+	if _, err := host.Profiles().Update(ctx, "corp", corp, ""); !api.IsCode(err, api.CodeNotFound) || !strings.Contains(err.Error(), `jail "web/mail" would no longer be rendered`) || !strings.Contains(err.Error(), "--project host") {
+		t.Fatalf("a host-level profile edit: %v", err)
+	}
+	// an edit of a later profile that uncovers the list of an earlier one checks that list
+	if _, err := host.Profiles().Create(ctx, api.Profile{Metadata: api.ObjectMeta{Name: "wide"}, Spec: api.ProfileSpec{Config: map[string]string{"firewall.policies": "nosuch"}}}); err != nil {
+		t.Fatal(err)
+	}
+	over := api.Profile{Metadata: api.ObjectMeta{Name: "over"}, Spec: api.ProfileSpec{Config: map[string]string{"firewall.policies": "ssh"}}}
+	if _, err := c.Profiles().Create(ctx, over); err != nil {
+		t.Fatal(err)
+	}
+	mkJail("pair", api.JailSpec{Profiles: []string{"wide", "over"}})
+	over.Spec.Config = map[string]string{"resources.memory": "1G"}
+	if _, err := c.Profiles().Update(ctx, "over", over, ""); !api.IsCode(err, api.CodeNotFound) || !strings.Contains(err.Error(), `"nosuch" of profile wide`) {
+		t.Fatalf("an uncovered list: %v", err)
+	}
+	// a jail stored with two mandatory policies of its own: the change is refused in its operation, with one command
+	mkJail("web", api.JailSpec{Firewall: api.FirewallAttach{Policies: []string{"ssh", "extra", "mon"}}})
+	webSpec := api.ProjectSpec{Networks: shopSpec.Networks, Storage: shopSpec.Storage, FirewallPolicies: []string{"ssh", "extra"}}
+	s.SeedProject(api.Project{Metadata: api.ObjectMeta{Name: "web"}, Spec: webSpec})
+	for _, ch := range []api.ConfigChange{{Add: map[string]string{"firewall.tags": "x"}}, {Remove: map[string]string{"firewall.policies": "ssh"}}} {
+		op, err := c.Jails().ChangeConfig(ctx, "web", ch, false)
+		if err != nil {
+			t.Fatalf("refused before the operation: %v", err)
+		}
+		if _, err := op.Wait(ctx); !errors.As(err, &ae) || !strings.Contains(ae.Hint, "jailops config set web firewall.policies mon") {
+			t.Fatalf("%+v in the operation: %v", ch, err)
+		}
+	}
 }

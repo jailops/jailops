@@ -339,23 +339,38 @@ func (s *Service) checkPolicyNames(project, name string, policies []string, from
 			}
 			if viaProfile {
 				return api.Errorf(api.CodeNotFound, "firewall policy %q of profile %s does not exist in project %s", p, from, project).
-					WithHint(fmt.Sprintf("create the policy (jailops firewall policy create %s), or take it out of the profile (jailops profile edit %s)", p, from))
+					WithHint(fmt.Sprintf("create the policy (jailops firewall policy create %s), or take it out of the profile (%s)", p, s.profileEdit(project, from)))
 			}
 			return notFound("firewall-policy", p)
 		}
 		if perr == nil && slices.Contains(pr.Spec.FirewallPolicies, p) {
 			if viaProfile {
 				return invalid("firewall policy %q of profile %s is a mandatory policy of project %s: it is rendered for every jail already", p, from, project).
-					WithHint(fmt.Sprintf("take it out of the profile: jailops profile edit %s", from))
+					WithHint("take it out of the profile: " + s.profileEdit(project, from))
 			}
 			hint := "name policies of the jail's own, which add to it"
 			if name != "" {
-				hint = fmt.Sprintf("the mandatory policies are rendered first for every jail; take it out of the jail's own list: jailops firewall policy detach %s %s", p, name)
+				// one command that takes every mandatory policy out (a detach of one is refused while another stays)
+				rest := slices.DeleteFunc(slices.Clone(policies), func(n string) bool { return slices.Contains(pr.Spec.FirewallPolicies, n) })
+				cmd := fmt.Sprintf("jailops config set %s firewall.policies %s", name, strings.Join(rest, ","))
+				if len(rest) == 0 {
+					cmd = fmt.Sprintf("jailops config unset %s firewall.policies", name)
+				}
+				hint = "the mandatory policies are rendered first for every jail; take them out of the jail's own list: " + cmd
 			}
 			return invalid("firewall policy %q is a mandatory policy of project %s: it is rendered for every jail already", p, project).WithHint(hint)
 		}
 	}
 	return nil
+}
+
+// profileEdit is the command that edits profile name as a jail of project resolves it: the project's, or the host-level
+// one.
+func (s *Service) profileEdit(project, name string) string {
+	if !s.profKind.p(project).exists(name) && s.profKind.p(api.HostProfileProject).exists(name) {
+		return "jailops profile edit " + name + " --project host"
+	}
+	return "jailops profile edit " + name
 }
 
 func netLocks(spec api.JailSpec) []string {

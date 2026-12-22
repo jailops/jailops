@@ -406,7 +406,9 @@ $ jailops firewall policy list -o json
       ]
     },
     "status": {
-      "used_by": null,
+      "used_by": [
+        "web"
+      ],
       "mandatory": false
     }
   }
@@ -433,7 +435,8 @@ $ jailops firewall policy list -o yaml
         ports:
           - "22"
   status:
-    used_by: null
+    used_by:
+      - web
     mandatory: false
 
 $ jailops firewall policy show ssh -o json
@@ -465,7 +468,9 @@ $ jailops firewall policy show ssh -o json
     ]
   },
   "status": {
-    "used_by": null,
+    "used_by": [
+      "web"
+    ],
     "mandatory": false
   }
 }
@@ -491,7 +496,8 @@ spec:
       ports:
         - "22"
 status:
-  used_by: null
+  used_by:
+    - web
   mandatory: false
 
 $ jailops firewall policy attachments -o json
