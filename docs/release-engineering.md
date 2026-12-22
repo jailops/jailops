@@ -16,10 +16,10 @@ JailOps that depend on a FreeBSD version fit together. The maintainers read it. 
   ([upgrade.md](upgrade.md#nightly-auto-upgrade)); a jail's own update policy upgrades it in place inside its release. A new release is explicit: upgrade the host, then
   `jailops jail upgrade NAME --release`, and an image of the new release for new jails ([upgrade.md](upgrade.md#a-new-release-move-the-jails)).
 - **The gate of the continuous integration is a VM of the newest supported release, FreeBSD 15.2,** that runs the
-  end-to-end and packet filter suites every night, by hand and on the pull request of a release
-  ([ci-supply-chain.md](ci-supply-chain.md) lists the workflows). The release before it, 15.1 while FreeBSD supports it,
-  takes the scheduled run of Sunday instead, so two releases cost the minutes of one. Other releases are brought in by
-  the steps below.
+  end-to-end and packet filter suites six nights a week, by hand and on the pull request of a release
+  ([ci-supply-chain.md](ci-supply-chain.md) lists the workflows); `just release` wants a green run of the gate. The
+  release before it, 15.1 while FreeBSD supports it, takes the run of Sunday's schedule entry instead, so two releases
+  cost the minutes of one. Other releases are brought in by the steps below.
 - **Pages holds the newest two versions of every package per ABI; the archive in GitHub Releases holds every file ever
   published** ([retention in jailops-packages](https://github.com/jailops/jailops-packages/blob/master/docs/RETENTION.md)).
 - **The host check is `jailops doctor`:** it fails below 15.1 ([supported-versions.md](supported-versions.md)).
@@ -92,8 +92,8 @@ in one `pkg upgrade`:
 
 ## What to do, by event
 
-The dates come from FreeBSD's [release engineering page](https://www.freebsd.org/releng/) (15.2 in December 2026,
-16.0 in December 2027, as read on 2026-11-19). The steps hang on events, so they hold when a date moves.
+The dates come from FreeBSD's [release engineering page](https://www.freebsd.org/releng/) (15.2 on December 15, 2026, 15.3 in June 2027,
+16.0 in December 2027, as read on 2026-12-22). The steps hang on events, so they hold when a date moves.
 
 ### A snapshot of the next minor release or of the next major appears
 
@@ -110,9 +110,13 @@ The dates come from FreeBSD's [release engineering page](https://www.freebsd.org
 
 ### At the release of a minor release (15.2)
 
-1. Make the release the gate of the VM jobs of `ci.yml` (the release that step `h` of the job `changes` picks, and the
-   choice of a run by hand), and give the release before it the scheduled run of Sunday. When the VM action has no image
-   of it yet, keep the snapshot job and change the gate when the image exists.
+1. Make the release the gate of the VM jobs. In `ci.yml`: `gate=` in step `h` of the job `changes` (which `just release`
+   reads too), the release before it in the line of Sunday's schedule entry, and the options and the default of the input
+   `freebsd` of a run by hand. The `release:` of `linux-e2e.yml` and `upgrade-e2e.yml`, and the release the header of
+   `freebsd-ahead.yml` names as the gate. When the pinned `vmactions/freebsd-vm` has no image of the release (its
+   `conf/` directory), pin the first version that has one in all three workflows
+   ([ci-supply-chain.md](ci-supply-chain.md#pinning-an-action-to-a-commit)); when no version has one yet, keep the
+   snapshot job and change the gate when the image exists.
 2. Raise the newest tested release of `jailops doctor` (`newestTestedMinor`), so that `host.release` says OK on it.
 3. Update the matrix in [supported-versions.md](supported-versions.md): the new row, and FreeBSD's end date for the minor
    release before it.
@@ -133,7 +137,8 @@ The dates come from FreeBSD's [release engineering page](https://www.freebsd.org
 
 ### When a minor release ends (15.1 on March 31, 2027)
 
-1. Drop it from the VM jobs: the scheduled run of Sunday runs the gate again.
+1. Drop it from the VM jobs: in `ci.yml`, the line of Sunday's schedule entry in step `h` of the job `changes` (the run
+   of Sunday runs the gate again), and the release from the options of the input `freebsd` and from its description.
 2. Move its row to "works, not supported".
 3. Nothing changes in the packages: they keep installing.
 

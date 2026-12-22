@@ -35,7 +35,7 @@ The gate is a RELEASE (15.2 today; 15.1 takes the scheduled run of Sunday while 
 
 With `--update` a VM gets `pkg upgrade` and a reboot when the installed kernel is not the running one; a VM that cannot be updated says so in the summary and is tested as it is, so a snapshot that is broken for a few days is not taken for a failure of JailOps.
 
-A failure there is something to read, not a reason to hold a change. The rhythm: the gate (a RELEASE) runs every night in CI. The coming release and CURRENT run every Sunday in CI too, in the workflow `freebsd-ahead.yml`: it boots the snapshot image of `stable/15` and of 16.0-CURRENT with qemu on the runner (`scripts/ci-boot-vm.sh`), brings it to the newest packages of its branch, runs the end-to-end shards and the packet filter shards one after the other (`scripts/ci-ahead-run.sh`) and writes a table of the parts, with the result and the minutes of each, to the summary of the run:
+A failure there is something to read, not a reason to hold a change. The rhythm: the gate (a RELEASE) runs six nights a week in CI, and the release before it, while FreeBSD supports it, the night of Sunday's schedule entry. The coming release and CURRENT run every Sunday in CI too, in the workflow `freebsd-ahead.yml`: it boots the snapshot image of `stable/15` and of 16.0-CURRENT with qemu on the runner (`scripts/ci-boot-vm.sh`), brings it to the newest packages of its branch, runs the end-to-end shards and the packet filter shards one after the other (`scripts/ci-ahead-run.sh`) and writes a table of the parts, with the result and the minutes of each, to the summary of the run:
 
     gh workflow run freebsd-ahead.yml                    # both branches now
     gh workflow run freebsd-ahead.yml -f which=current   # one branch
