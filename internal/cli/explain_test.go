@@ -5,6 +5,7 @@ import (
 	"go/parser"
 	"go/token"
 	"strconv"
+	"strings"
 	"testing"
 
 	"jailops.net/jailops/sdk/api"
@@ -91,8 +92,24 @@ func TestExitCodesPerAPICode(t *testing.T) {
 			t.Errorf("%s via ExitCode: %d", c, got)
 		}
 	}
-	distinct := map[int]bool{ExitUsage: true, ExitAuth: true, ExitNotFound: true, ExitConflict: true, ExitUnsupported: true, ExitInternal: true, ExitFailure: true}
-	if len(distinct) != 7 {
+	distinct := map[int]bool{}
+	for _, c := range allExitCodes {
+		distinct[c] = true
+	}
+	if len(distinct) != 12 {
 		t.Fatal("exit codes are not distinct")
+	}
+}
+
+// allExitCodes are the exit statuses of the CLI, as the freeze lists them.
+var allExitCodes = []int{ExitOK, ExitFailure, ExitUsage, ExitAuth, ExitNotFound, ExitConflict, ExitUnsupported, ExitInternal,
+	ExitUndecided, ExitBlocked, ExitCritical, ExitNotRun}
+
+// The EXIT STATUS of `jailops --help` and of every man page names every exit status.
+func TestExitStatusListsEveryCode(t *testing.T) {
+	for _, c := range allExitCodes {
+		if !strings.Contains("\n"+exitStatus, "\n"+strconv.Itoa(c)+"\t") {
+			t.Errorf("exit status %d is not in the EXIT STATUS list", c)
+		}
 	}
 }

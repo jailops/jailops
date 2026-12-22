@@ -9,6 +9,11 @@ import (
 	"jailops.net/jailops/sdk/api"
 )
 
+// ExitCritical is the exit status of 'jail audit' when a check is CRITICAL: the audit ran and found something. Every
+// other non-zero status is an audit that did not run, as for every other command, so that a script can tell the two
+// apart.
+const ExitCritical = 10
+
 // jailAudit is 'jail audit NAME': the read-only audit of a FreeBSD jail (docs/audit.md).
 func (a *app) jailAudit(d *kindDesc[api.Jail]) *cobra.Command {
 	var suggest bool
@@ -34,7 +39,8 @@ world/kernel comparison, cron jitter, rc.conf knobs that do nothing in a jail, r
 the JailOps block of /etc/hosts, volumes mounted nosuid, the disk limit and the size of the root, securelevel, the
 allow.* parameters and the devfs ruleset.
 
-The exit status is 0 when no check is CRITICAL (WARN included) and 1 when one is. Operator in the project.`,
+The exit status is 0 when no check is CRITICAL (WARN included) and 10 when one is; any other non-zero status is an
+audit that did not run. Operator in the project.`,
 		Example: `jailops jail audit web
 jailops jail audit web --suggest
 jailops jail audit web -o json`,
@@ -88,7 +94,7 @@ jailops jail audit web -o json`,
 				fprintf(a.env.Stdout, "\njail/%s: %d critical, %d warning(s)\n", r.Jail, r.Critical, r.Warnings)
 			}
 			if r.Critical > 0 {
-				return &exitError{code: ExitFailure}
+				return &exitError{code: ExitCritical}
 			}
 			return nil
 		},

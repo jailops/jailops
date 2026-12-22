@@ -41,7 +41,7 @@ Fix:
   accounts.uid0: remove each account (jailops exec db -- pw userdel NAME) unless you made it on purpose, and find out how it got there
 
 jail/db: 1 critical, 0 warning(s)
-[exit 1]
+[exit 10]
 
 $ jailops jail audit db -o json
 {
@@ -83,5 +83,5 @@ $ jailops jail audit db -o json
     }
   ]
 }
-[exit 1]
+[exit 10]
 

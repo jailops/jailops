@@ -4,7 +4,8 @@ Start with `jailops doctor`. It prints one line per check, `ok`, `warn`, `fail` 
 example without FreeBSD), with a hint on the next line when there is one. `jailops explain CODE` explains an error code and
 `jailops explain` lists them. Errors print as `code: message` with a hint; the exit codes are 0 ok, 1 failure, 2 usage or invalid,
 3 auth, 4 not found, 5 conflict, 6 unsupported, 7 internal. `jailops firewall test` adds two: 0 the connection would pass, 9 it would be
-blocked, 8 the test cannot say. `jailops exec` returns the status of the command that ran in the jail, and 125 when
+blocked, 8 the test cannot say. `jailops jail audit` adds one: 10 the audit found something critical. `jailops exec`
+returns the status of the command that ran in the jail, and 125 when
 JailOps itself failed before or while running it (a wrong invocation stays 2). With `-o json` or `-o yaml` an error is written to standard error as
 `{"error": {"code", "message", "hint", "detail"}}`: the code is an API error code, or `usage`, `aborted`, `cancelled`, `unavailable` or `error` for a failure of the CLI itself.
 

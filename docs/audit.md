@@ -9,11 +9,11 @@ mounted for the read and unmounted after it; the jail is never started or stoppe
     jailops jail audit web --suggest
     jailops jail audit web -o json
 
-The exit status is 0 when no check is `CRITICAL` (`WARN` included) and 1 when one is, so a script can act on it. The
-route is `GET /api/v1/jails/{name}/audit` (extension `jail_audit`; `?suggest=true` for the suggestions),
-`c.Jails().Audit` and `c.Jails().AuditWith` in the SDK; it needs the operator role in the project, never readonly,
-because the helper reads the tenant's files as root of the host (`/etc/master.passwd` among them). Each audit is
-written to the audit log.
+The exit status is 0 when no check is `CRITICAL` (`WARN` included) and 10 when one is, so a script can act on it; any
+other non-zero status is an audit that did not run. The route is `GET /api/v1/jails/{name}/audit` (extension
+`jail_audit`; `?suggest=true` for the suggestions), `c.Jails().Audit` and `c.Jails().AuditWith` in the SDK; it needs the
+operator role in the project, never readonly, because the helper reads the tenant's files as root of the host
+(`/etc/master.passwd` among them). Each audit is written to the audit log.
 
 ## What it checks
 
@@ -101,20 +101,25 @@ while it is read; the audit is a look at one moment, the same as the check befor
 
       #!/bin/sh
       # /usr/local/etc/periodic/daily/460.jailops-audit
+      jails=$(jailops list --project shop -o name) || { echo "the jails of shop were not audited: jailops list failed"; exit 3; }
       rc=0
-      for j in $(jailops list --project shop -o name); do
+      for j in $jails; do
           jailops jail audit "$j" --project shop >/dev/null 2>&1
           case $? in
           0) ;;
-          1) echo "CRITICAL: jail shop/$j: jailops jail audit $j --project shop"; rc=1 ;;
-          *) echo "jail shop/$j was not audited (a Linux jail, busy, or an error): jailops jail audit $j --project shop" ;;
+          10) echo "CRITICAL: jail shop/$j: jailops jail audit $j --project shop"; rc=3 ;;
+          *) echo "jail shop/$j was not audited (a Linux jail, busy, or an error): jailops jail audit $j --project shop"; rc=3 ;;
           esac
       done
       exit $rc
 
-  Exit status 1 is a completed audit with a critical finding; any other non-zero status is an audit that did not run
-  (a Linux jail is refused, a jail another operation holds is `busy`), which the script prints as a plain line. A
-  warning, a vulnerable package among them, does not change the exit status: `jailops doctor` names the jail.
+  Exit status 10 is a completed audit with a critical finding; any other non-zero status is an audit that did not run
+  (the daemon cannot be reached, a Linux jail is refused, a jail another operation holds is `busy`), which the script
+  prints as a plain line. A daemon that cannot be reached before the loop makes `jailops list` fail, and the script says
+  so instead of auditing nothing. It exits 3 whenever it prints a line, because periodic never masks the output of a
+  script that exits above 2, while `daily_show_success` and `daily_show_info` in periodic.conf can hide 0 and 1
+  ([periodic(8)](https://man.freebsd.org/cgi/man.cgi?query=periodic&sektion=8)). A warning, a vulnerable package among
+  them, does not change the exit status: `jailops doctor` names the jail.
 
 ## What it does not do
 

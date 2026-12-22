@@ -77,6 +77,10 @@ const exitStatus = `0	success
 5	conflict: already exists, changed meanwhile, busy, in use
 6	unsupported, or not managed by JailOps on this host
 7	internal error of the server
+8	jailops firewall test: the test cannot say
+9	jailops firewall test: the connection would be blocked
+10	jailops jail audit: a critical finding
+125	jailops exec: JailOps failed, the command did not run
 N	jailops exec: the exit status of the command it ran`
 
 // section renders an annotation of name-tab-text lines as an indented two-column list.
