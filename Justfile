@@ -207,7 +207,7 @@ release-pr VERSION:
     git push -u origin "release/v{{VERSION}}"
     trap - EXIT
     gh pr create --title "Release v{{VERSION}}" \
-        --body "Bumps version.txt to {{VERSION}} ${need_fixture:+, with the upgrade fixture of $need_fixture}. After merge: \`just release {{VERSION}}\` tags master and CI publishes the release." \
+        --body "Bumps version.txt to {{VERSION}}${need_fixture:+, with the upgrade fixture of $need_fixture}. After merge: \`just release {{VERSION}}\` tags master and CI publishes the release." \
         || { echo "x branch pushed but PR creation failed: finish with: gh pr create --head release/v{{VERSION}} --title \"Release v{{VERSION}}\""; exit 1; }
     echo "release PR opened: merge it, then run: just release {{VERSION}}"
 

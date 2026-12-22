@@ -18,7 +18,8 @@ describe('rollback', () => {
     const snap = { status: { written_bytes: 99 } } as never
     expect(bytesAtStake('root', snap)).toBe(0)
     expect(bytesAtStake('data', snap)).toBe(99)
-    expect(request('root', 's').confirm_data_loss).toBe(false)
+    // scope root goes back to the snapshot of the latest upgrade: a snapshot name is never sent with it (the server refuses one)
+    expect(request('root', 's')).toEqual({ scope: 'root', confirm_data_loss: false })
     expect(request('data', 's')).toEqual({ scope: 'data', snapshot: 's', confirm_data_loss: true })
     expect(needsConfirm('all')).toBe(true)
   })

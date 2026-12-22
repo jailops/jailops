@@ -431,6 +431,12 @@ func TestSnapshotRollbackUpgrade(t *testing.T) {
 	if _, err := c.Jails().Rollback(ctx, "web", api.JailRollback{}); !api.IsCode(err, api.CodeNotFound) {
 		t.Fatalf("got %v", err)
 	}
+	// Scope root takes no snapshot name: refused as invalid before anything else, as the daemon does.
+	for _, rb := range []api.JailRollback{{Snapshot: "before"}, {Scope: api.RollbackRoot, Snapshot: "before", DestroyNewer: true}} {
+		if _, err := c.Jails().Rollback(ctx, "web", rb); !api.IsCode(err, api.CodeInvalid) {
+			t.Fatalf("%+v: got %v", rb, err)
+		}
+	}
 	// Data loss must be confirmed.
 	_, err = c.Jails().Rollback(ctx, "web", api.JailRollback{Scope: api.RollbackAll, Snapshot: "before"})
 	if !api.IsCode(err, api.CodeDataLoss) {

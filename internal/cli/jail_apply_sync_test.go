@@ -1,10 +1,13 @@
 package cli_test
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 
 	"jailops.net/jailops/sdk/api"
 )
@@ -131,6 +134,55 @@ func TestJailApplySelection(t *testing.T) {
 	}
 	if strings.Join(got, " ") != "a b c" || !strings.Contains(out, "jail/c:") {
 		t.Fatalf("calls %v, out:\n%s", got, out)
+	}
+
+	// -o json and yaml with a selection: one list, an entry per jail, with its result or its error, so that a script
+	// sees in the output which jail failed
+	for _, format := range []string{"json", "yaml"} {
+		h.srv.SeedApplyFailure("main", "b", 0, "exit status 1: boom")
+		out, errs, code = h.run("", "jail", "apply", "--all", "-f", recipe, "--set-file", "pw="+pw, "-o", format)
+		if code == 0 {
+			t.Fatalf("%s: exit 0 with a failed jail:\n%s\nstderr %s", format, out, errs)
+		}
+		var list []struct {
+			Jail   string           `json:"jail"`
+			Result *api.ApplyResult `json:"result"`
+			Error  *api.Error       `json:"error"`
+		}
+		var err error
+		if format == "json" {
+			err = json.Unmarshal([]byte(out), &list)
+		} else {
+			err = yaml.Unmarshal([]byte(out), &list)
+		}
+		if err != nil {
+			t.Fatalf("%s: not one list: %v\n%s\nstderr %s", format, err, out, errs)
+		}
+		if len(list) != 3 || list[0].Jail != "a" || list[0].Result == nil || list[0].Error != nil ||
+			list[1].Jail != "b" || list[1].Result != nil || list[1].Error == nil || !strings.Contains(list[1].Error.Message, "boom") ||
+			list[2].Jail != "c" || list[2].Result == nil || len(list[2].Result.Steps) == 0 {
+			t.Fatalf("%s: %+v", format, list)
+		}
+		// the failure is in the list: stderr does not repeat it as text, and the exit status says it
+		if errs != "" {
+			t.Fatalf("%s: stderr %q", format, errs)
+		}
+	}
+	// a selection that matches nothing is an empty list, not an empty output
+	for format, want := range map[string]string{"json": "[]", "yaml": "[]"} {
+		out, errs, code = h.run("", "jail", "apply", "-l", "tier=none", "-f", recipe, "--set-file", "pw="+pw, "-o", format)
+		if code != 0 || strings.TrimSpace(out) != want || errs != "" {
+			t.Fatalf("%s, no match: exit %d, out %q, stderr %q", format, code, out, errs)
+		}
+	}
+	// --no-wait: one list too, an entry per jail with the operation that was started
+	out, errs, code = h.run("", "--no-wait", "jail", "apply", "--all", "-f", recipe, "--set-file", "pw="+pw, "-o", "json")
+	var started []struct {
+		Jail      string         `json:"jail"`
+		Operation *api.Operation `json:"operation"`
+	}
+	if err := json.Unmarshal([]byte(out), &started); err != nil || code != 0 || len(started) != 3 || started[0].Jail != "a" || started[0].Operation == nil || started[0].Operation.ID == "" {
+		t.Fatalf("--no-wait: exit %d, %v\n%s\nstderr %s", code, err, out, errs)
 	}
 
 	// --validate renders and checks, and sends nothing

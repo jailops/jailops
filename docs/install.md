@@ -67,7 +67,8 @@ offline, and asks the server for what a name or a value can be: jails, volumes, 
 firewall policies, address sets, backups, users and sessions of the project you work in; the values of a flag or a
 configuration key (`jailops config set web boot.autostart <Tab>`); the ends of `jailops firewall test` (`jail:web`, `host`,
 the addresses of the jails); files where a flag names one (`-f`, `--passphrase-file`) and nothing where you type a new name
-or free text (a second Tab says what is expected). Without a server the shell just gets no names. For a binary installed by
+or free text. At the name of a new object of a `create` command (`jailops volume create <Tab>`) a second Tab says what is
+expected. Without a server the shell just gets no names. For a binary installed by
 hand, `jailops completion bash|zsh|fish` prints the script (`jailops completion --help` says where to put it). The packages also install man pages: `man jailops`, `man jailops-jail-list` and so on for every command of
 `jailops` and `jailops-sync` (client package), `man jailopsd` and `man jailops-priv` (host package), `man jailops-backupd`
 (backup node package, which installs the completion of `jailops-backupd` too).

@@ -313,7 +313,15 @@ func TestCompletionEverywhere(t *testing.T) {
 		{[]string{"--host", ""}, "host-b\n", ""},
 		{[]string{"--remote", ""}, "local\n", ""},
 		{[]string{"-o", ""}, "csv\n", ""},
-		{[]string{"jail", "rollback", "web", "--snapshot", ""}, "s1\n", ""},
+		{[]string{"jail", "rollback", "web", "--scope", "data", "--snapshot", ""}, "s1\n", ""},
+		// scope root (the default) takes no snapshot: nothing is offered
+		{[]string{"jail", "rollback", "web", "--snapshot", ""}, "", "s1"},
+		{[]string{"jail", "rollback", "web", "--scope", "both", "--snapshot", ""}, "", "s1"},
+		{[]string{"jail", "rollback", "web", "--scope", "all", "--snapshot", ""}, "s1\n", ""},
+		{[]string{"firewall", "test", "--from", ""}, "internet\n", ""},
+		{[]string{"firewall", "test", "--from", "i"}, "internet\n", ""},
+		// internet is a source only
+		{[]string{"firewall", "test", "--from", "host", "--to", ""}, "host\n", "internet"},
 	} {
 		out, _, code := h.run("", append([]string{"__complete"}, c.args...)...)
 		if code != 0 || !strings.Contains(out, c.want) || (c.none != "" && strings.Contains(out, c.none)) {

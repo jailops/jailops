@@ -1645,7 +1645,7 @@ export const en = {
     log: 'Log',
     disabled: 'Disabled',
     disabledHint: 'A disabled rule keeps its place and number and shows in the anchor as a comment, but it is not loaded.',
-    addrHint: 'Comma separated: addresses, @address-set or tag:name. Empty means any.',
+    addrHint: 'Comma separated: addresses, set:NAME, jail:NAME or tag:NAME. Empty means any.',
     portsHint: 'Comma separated: 80, 8000-8100.',
     raw: 'Raw PF fragment (admin only)',
     save: 'Save policy',

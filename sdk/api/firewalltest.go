@@ -2,8 +2,9 @@ package api
 
 // FirewallTestRequest asks whether a new connection would pass the firewall (POST /api/v1/firewall/test).
 type FirewallTestRequest struct {
-	// From and To are a jail of the project (@web), a single address, or host (the host's own address on the
-	// gateway of the jail's network). A set is not an endpoint: name a jail or an address.
+	// From and To are a jail of the project (jail:web), a single address, or host (the host's own address on the
+	// gateway of the jail's network); From can also be internet (any address outside the networks of JailOps). A set
+	// is not an endpoint: name a jail or an address.
 	From string `json:"from"`
 	To   string `json:"to"`
 	// Proto is tcp (the default), udp, icmp or icmp6.

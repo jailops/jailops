@@ -346,7 +346,7 @@ func (a *app) jailTargets(cmd *cobra.Command) func(ctx context.Context, args []s
 func (a *app) jailTargetsOS(cmd *cobra.Command) func(ctx context.Context, args []string) ([]string, map[string]api.OS, bool, error) {
 	var selectors []string
 	var all bool
-	cmd.Flags().StringArrayVarP(&selectors, "selector", "l", nil, "act on the jails carrying these labels, key=value (comma separated or repeated), instead of naming them (--label is the same)")
+	cmd.Flags().StringArrayVarP(&selectors, "selector", "l", nil, "act on the jails carrying these labels, key=value (comma separated or repeated), instead of naming them")
 	cmd.Flags().BoolVar(&all, "all", false, "act on every jail of the project")
 	return func(ctx context.Context, args []string) ([]string, map[string]api.OS, bool, error) {
 		switch {
@@ -901,7 +901,8 @@ them with it, and asks for the same confirmation as the data loss.
 Before a data or all rollback the command shows how many bytes were written since the
 snapshot, which is what would be lost, and asks you to type the jail name. In a
 script, pass --confirm-data-loss once you have decided; -y does not apply to
-data loss. Without --snapshot the most recent snapshot is used.`,
+data loss. --snapshot names the target of a data or all rollback; without it the most recent
+snapshot is used. Scope root takes no --snapshot.`,
 		Example: `jailops jail rollback web
 jailops jail rollback web --scope data --snapshot before-upgrade
 jailops jail rollback web --scope all --confirm-data-loss
@@ -916,6 +917,9 @@ jailops jail rollback web --scope data --dry-run`,
 			case api.RollbackRoot, api.RollbackData, api.RollbackAll:
 			default:
 				return usagef("--scope must be root, data or all, not %q", scopeFlag)
+			}
+			if scope == api.RollbackRoot && snapshot != "" {
+				return usagef("--snapshot needs --scope data or all: scope root goes back to the snapshot of the last in-place upgrade, which it finds itself")
 			}
 			ctx := cmd.Context()
 			c, err := a.connect(ctx)
@@ -995,8 +999,14 @@ jailops jail rollback web --scope data --dry-run`,
 	f := cmd.Flags()
 	f.StringVar(&scopeFlag, "scope", "root", "what to roll back: root (to the snapshot of the last in-place upgrade), data (the delegated dataset, to a snapshot) or all (root and delegated dataset, to a snapshot)")
 	enumFlag(cmd, "scope", string(api.RollbackRoot), string(api.RollbackData), string(api.RollbackAll))
-	f.StringVar(&snapshot, "snapshot", "", "snapshot to roll back to (default: the latest)")
-	_ = cmd.RegisterFlagCompletionFunc("snapshot", a.completeSnapshots())
+	f.StringVar(&snapshot, "snapshot", "", "snapshot to roll back to with --scope data or all (default: the latest)")
+	snapshots := a.completeSnapshots()
+	_ = cmd.RegisterFlagCompletionFunc("snapshot", func(c *cobra.Command, args []string, word string) ([]string, cobra.ShellCompDirective) {
+		if scopeFlag != string(api.RollbackData) && scopeFlag != string(api.RollbackAll) {
+			return cobra.AppendActiveHelp(nil, "--snapshot needs --scope data or all"), cobra.ShellCompDirectiveNoFileComp
+		}
+		return snapshots(c, args, word)
+	})
 	f.BoolVar(&confirmLoss, "confirm-data-loss", false, "confirm that data written since the snapshot may be destroyed")
 	f.BoolVar(&destroyNewer, "destroy-newer", false, "also destroy the snapshots taken after the target, which a rollback otherwise refuses over (asks for the same confirmation)")
 	return cmd

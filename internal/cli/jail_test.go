@@ -250,6 +250,18 @@ func TestJailRollbackThick(t *testing.T) {
 	if rb.Scope != api.RollbackRoot || rb.Snapshot != "" || !rb.ConfirmDataLoss {
 		t.Fatalf("request: %+v", rb)
 	}
+
+	// --snapshot names the target of a data or all rollback. Scope root goes back to the snapshot of the last upgrade
+	// only, so a snapshot named with it is a usage error before any question or request, not a rollback to another
+	// snapshot than the one named.
+	tr.ok("jail", "snapshot", "create", "web", "before-change")
+	sent := len(h.mutations())
+	for _, args := range [][]string{{"--snapshot", "before-change"}, {"--scope", "root", "--snapshot", "jo-pre-upgrade-100"}} {
+		_, errs, code = h.run("web\n", append([]string{"jail", "rollback", "web"}, args...)...)
+		if code != 2 || !strings.Contains(errs, "--scope data or all") || len(h.mutations()) != sent {
+			t.Fatalf("%v: exit %d, %d requests sent: %s", args, code, len(h.mutations())-sent, errs)
+		}
+	}
 }
 
 func TestJailUpgrade(t *testing.T) {

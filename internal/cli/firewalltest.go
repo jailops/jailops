@@ -52,7 +52,7 @@ Exit status: 0 the connection would pass, 9 it would be blocked, 8 the test cann
 jailops firewall test --from jail:web --to jail:db --port 5433
 jailops firewall test --from 192.0.2.7 --to jail:web --port 443
 jailops firewall test --from internet --to jail:web --port 443
-jailops firewall test --from host --to @db --proto icmp
+jailops firewall test --from host --to jail:db --proto icmp
 jailops firewall test --from jail:web --to 198.51.100.9 --proto udp --port 53 -o json`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -87,7 +87,7 @@ jailops firewall test --from jail:web --to 198.51.100.9 --proto udp --port 53 -o
 		},
 	}
 	f := cmd.Flags()
-	f.StringVar(&from, "from", "", "where the connection starts: jail:NAME, an address or host")
+	f.StringVar(&from, "from", "", "where the connection starts: jail:NAME, an address, host or internet")
 	f.StringVar(&to, "to", "", "where it goes: jail:NAME, an address or host")
 	f.StringVar(&proto, "proto", "tcp", "tcp, udp, icmp or icmp6")
 	f.IntVar(&port, "port", 0, "destination port of tcp and udp")
@@ -96,12 +96,8 @@ jailops firewall test --from jail:web --to 198.51.100.9 --proto udp --port 53 -o
 	f.StringVar(&family, "family", "", "test only IPv4 (4) or IPv6 (6); default: every family the two ends have in common")
 	enumFlag(cmd, "proto", "tcp", "udp", "icmp", "icmp6")
 	enumFlag(cmd, "family", "4", "6")
-	ends := a.refCompleter(placeEnd)
-	for _, name := range []string{"from", "to"} {
-		_ = cmd.RegisterFlagCompletionFunc(name, func(c *cobra.Command, args []string, t string) ([]string, cobra.ShellCompDirective) {
-			return ends(c, args, t)
-		})
-	}
+	_ = cmd.RegisterFlagCompletionFunc("from", a.refCompleter(placeSource))
+	_ = cmd.RegisterFlagCompletionFunc("to", a.refCompleter(placeEnd))
 	return cmd
 }
 

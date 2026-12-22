@@ -26,7 +26,7 @@ It does the work, and four things about it are wrong on a JailOps host:
 - **`pkg upgrade -y` takes everything the enabled repositories offer**: the base system (`FreeBSD-*` from
   `FreeBSD-base`), the third-party packages, and the JailOps packages from the `jailops` repository, in one run.
   The second rule of [lifecycle.md](lifecycle.md) is one thing at a time, each with its way back, and JailOps itself
-  is a step of its own with its changelog read first ([3.4](lifecycle.md#34-jailops-itself)). `-r REPO` names the
+  is a step of its own with its release page read first ([3.4](lifecycle.md#34-jailops-itself)). `-r REPO` names the
   repository a `pkg upgrade` takes packages from
   ([pkg-upgrade(8)](https://man.freebsd.org/cgi/man.cgi?query=pkg-upgrade&sektion=8)): one line per repository, and
   no line for `jailops`.
@@ -52,7 +52,7 @@ daily` at 03:01 ([crontab of releng/15.1](https://cgit.freebsd.org/src/tree/usr.
     #!/bin/sh
     # Nightly update of host1: the patch level of the base system, the third-party packages of the host, the next
     # generation of the image for new jails, and every jail of each project upgraded in place, base and packages.
-    # JailOps itself is not in it: it is upgraded by hand, with its changelog read first (docs/lifecycle.md, 3.4).
+    # JailOps itself is not in it: it is upgraded by hand, with its release page read first (docs/lifecycle.md, 3.4).
     #
     # On:  sysrc -f /etc/periodic.conf daily_jail_upgrade_enable=YES
     # Off: sysrc -f /etc/periodic.conf daily_jail_upgrade_enable=NO
@@ -369,7 +369,7 @@ with the script around it. What differs from the move to 15.2, in the order it m
   `host1` is a pkgbase host already; `jailops doctor` (`host.pkgbase`) says so.
 - **A new package ABI, `FreeBSD:16`.** Every package comes from a `FreeBSD:16` build: the third-party packages of the
   host and of every jail, and the JailOps packages from `pkg.jailops.net`. The host moves when both repositories
-  serve it; the release of JailOps that runs on 16 names it in its changelog.
+  serve it; the release of JailOps that runs on 16 names it on its release page.
 - **The host's upgrade is the Handbook's major upgrade in a boot environment**, as [3.3](lifecycle.md#33-a-major-release-of-the-host-15-to-16)
   writes it with the Handbook's commands (`bectl create`, `bectl mount`, `env ABI=FreeBSD:16:amd64 pkg-static -c
   /mnt/upgrade upgrade -r FreeBSD-base`, `bectl activate -t`, the reboot, `pkg upgrade` after it; `pkg prime-origins`
