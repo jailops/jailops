@@ -2,15 +2,18 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/netip"
 	"os"
+	"os/exec"
 	"strings"
 	"time"
 
 	"jailops.net/jailops/internal/jailaudit"
 	"jailops.net/jailops/internal/render"
 	"jailops.net/jailops/internal/store"
+	"jailops.net/jailops/internal/top"
 	"jailops.net/jailops/sdk/api"
 )
 
@@ -24,12 +27,13 @@ type auditNote struct {
 var hostVulnXML = jailaudit.HostVulnXML
 
 // JailAudit answers GET /api/v1/jails/{name}/audit: a read-only audit of a FreeBSD jail, running or stopped
-// (docs/audit.md). The root helper reads the jail's root on the host and pkg audit reads a copy of its package
-// database (lifecycle.AuditRoot); the jail parameters come from the jail.conf JailOps renders, the pending base
-// packages from the last update check. Nothing is changed, nothing runs in the jail, and the jail is neither stopped
-// nor started; a stopped jail's root is mounted for the read and unmounted after it. suggest adds the suggestions.
-// Operator: the helper reads the tenant's files as root of the host. Audited. An audit with a critical finding sends
-// the event jail-audit-critical; the doctor names the jails whose last audit found something (jail.audit).
+// (docs/audit.md). The root helper reads the jail's root on the host and pkg audit reads a copy of its package database
+// (lifecycle.AuditRoot); the jail parameters come from the jail.conf JailOps renders, the pending base packages from
+// the last update check, the processes of a running jail from the host's ps (jailProcesses). Nothing is changed,
+// nothing runs in the jail, and the jail is neither stopped nor started; a stopped jail's root is mounted for the read
+// and unmounted after it. suggest adds the suggestions. Operator: the helper reads the tenant's files as root of the
+// host. Audited. An audit with a critical finding sends the event jail-audit-critical; the doctor names the jails whose
+// last audit found something (jail.audit).
 func (s *Service) JailAudit(ctx context.Context, name string, suggest bool) (api.JailAudit, error) {
 	p, key, err := s.jailRef(ctx, name)
 	if err != nil {
@@ -69,6 +73,9 @@ func (s *Service) JailAudit(ctx context.Context, name string, suggest bool) (api
 	in := jailaudit.Input{Jail: name, Facts: ra.Facts, HasPkgDB: ra.HasPkgDB, Owned: ra.Owned, Packages: ra.Packages, BasePackages: ra.BasePackages,
 		UsedBytes: s.jailsDiskUsed(ctx, []string{key})[key], DiskLimit: j.Spec.Resources.Disk, Running: running, Shell: j.Spec.Shell, Prompt: j.Spec.Prompt,
 		Vulns: vulns}
+	if running {
+		in.Processes = s.jailProcesses(actx, key)
+	}
 	in.Hostname = j.Spec.Hostname
 	if in.Hostname == "" {
 		in.Hostname = j.Metadata.Name
@@ -138,6 +145,47 @@ func (s *Service) JailAudit(ctx context.Context, name string, suggest bool) (api
 		s.emitIn(ctx, p.Meta.Name, "jail-audit-critical", "/api/v1/jails/"+name)
 	}
 	return out, nil
+}
+
+// jailProcesses lists the processes of a running jail with the host's ps (top.JailPS): read on the host as the
+// daemon's user, nothing runs in the jail. A host that hides the processes of jails from that user (top.ProcsHidden)
+// makes ps find nothing, as for a jail that runs nothing, so it is asked first, and a sysctl that cannot be read is not
+// taken for a host that hides nothing.
+func (s *Service) jailProcesses(ctx context.Context, key string) jailaudit.Processes {
+	if s.d.HostExec == nil || s.d.Jails == nil {
+		return jailaudit.Processes{NotRead: "the host's process list cannot be read here"}
+	}
+	switch name, err := top.ProcsHidden(ctx, s.d.HostExec); {
+	case err != nil:
+		return jailaudit.Processes{NotRead: "whether the host hides the processes of jails cannot be read: " + withStderr(err)}
+	case name != "":
+		return jailaudit.Processes{NotRead: name + " is 0 on the host: the daemon's user does not see the processes of the jail"}
+	}
+	o, ok, err := s.d.Jails.Get(ctx, key)
+	switch {
+	case err != nil:
+		return jailaudit.Processes{NotRead: "the jail's id cannot be read: " + err.Error()}
+	case !ok:
+		return jailaudit.Processes{NotRead: "the jail stopped while it was audited"}
+	}
+	out, err := top.JailPS(ctx, s.d.HostExec, o.JID, jailaudit.PSColumns...)
+	if err != nil {
+		return jailaudit.Processes{NotRead: withStderr(err)}
+	}
+	return jailaudit.Processes{List: jailaudit.ParsePS(string(out))}
+}
+
+// withStderr is the text of a failed tool (top.ExecDirect names the tool: "ps: exit status 2") with what it wrote to
+// stderr, which the error of a command leaves out.
+func withStderr(err error) string {
+	msg := err.Error()
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		if e := strings.TrimSpace(string(ee.Stderr)); e != "" {
+			msg += ": " + e
+		}
+	}
+	return msg
 }
 
 // doctorAudit names the jails whose last audit since the daemon started found something: a critical finding fails, a

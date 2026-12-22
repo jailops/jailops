@@ -11,6 +11,7 @@ accounts.uid0          PASS     root and toor are the only accounts with uid 0
 pkg.base_repository    PASS     FreeBSD-base is disabled inside the jail; the host upgrades the base
 pkg.kmods_repository   PASS     FreeBSD-ports-kmods is disabled inside the jail
 pkg.vulnerabilities    PASS     pkg audit names no vulnerable package
+processes.root         INFO     not checked: the jail is stopped: the processes of a running jail are read
 
 jail/web: 0 critical, 0 warning(s)
 
@@ -21,6 +22,7 @@ accounts.uid0          PASS     root and toor are the only accounts with uid 0
 pkg.base_repository    PASS     FreeBSD-base is disabled inside the jail; the host upgrades the base
 pkg.kmods_repository   PASS     FreeBSD-ports-kmods is disabled inside the jail
 pkg.vulnerabilities    PASS     pkg audit names no vulnerable package
+processes.root         INFO     not checked: the jail is stopped: the processes of a running jail are read
 cron.jitter            PASS     suggestion: cron starts the jobs of root (periodic among them) at a random second: cron_flags="-J 60"
 disk.limit             INFO     suggestion: the jail has no disk limit: it can fill its storage
 
@@ -36,6 +38,7 @@ accounts.uid0          CRITICAL   accounts with uid 0 besides root and toor: bac
 pkg.base_repository    PASS       FreeBSD-base is disabled inside the jail; the host upgrades the base
 pkg.kmods_repository   PASS       FreeBSD-ports-kmods is disabled inside the jail
 pkg.vulnerabilities    PASS       pkg audit names no vulnerable package
+processes.root         INFO       not checked: the jail is stopped: the processes of a running jail are read
 
 Fix:
   accounts.uid0: remove each account (jailops exec db -- pw userdel NAME) unless you made it on purpose, and find out how it got there
@@ -80,6 +83,12 @@ $ jailops jail audit db -o json
       "group": "security",
       "result": "pass",
       "detail": "pkg audit names no vulnerable package"
+    },
+    {
+      "id": "processes.root",
+      "group": "security",
+      "result": "info",
+      "detail": "not checked: the jail is stopped: the processes of a running jail are read"
     }
   ]
 }

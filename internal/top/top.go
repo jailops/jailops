@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -227,19 +228,26 @@ func JailPS(ctx context.Context, x Exec, jid int, cols ...string) ([]byte, error
 	return out, err
 }
 
-// ProcsHidden reports whether the processes of jails are hidden from the unprivileged user the tools run as:
-// security.bsd.see_other_uids=0 hides the processes of other users (the jail's run as root), security.bsd.see_jail_proc=0
-// those of jails. ps -J then finds nothing and exits 1, as for a jail without processes, so a caller asks this first.
-// A sysctl that cannot be read hides nothing.
-func ProcsHidden(ctx context.Context, x Exec) bool {
-	out, _ := x(ctx, "sysctl", "-e", "security.bsd.see_other_uids", "security.bsd.see_jail_proc")
+// HidingSysctls are the sysctls that hide the processes of jails from the unprivileged user the tools run as when one
+// is 0: security.bsd.see_other_uids hides the processes of other users (a jail's run as root), see_other_gids those of
+// other groups, see_jail_proc those of jails. ps -J then finds nothing and exits 1, as for a jail without processes.
+var HidingSysctls = []string{"security.bsd.see_other_uids", "security.bsd.see_other_gids", "security.bsd.see_jail_proc"}
+
+// ProcsHidden names the first of HidingSysctls that is 0 on the host ("" when none is), so a caller asks this before
+// it reads an empty ps -J as a jail without processes. sysctl -e prints the names this kernel has and skips the others;
+// a sysctl that fails without printing anything is an error: then nothing is known.
+func ProcsHidden(ctx context.Context, x Exec) (string, error) {
+	out, err := x(ctx, "sysctl", append([]string{"-e"}, HidingSysctls...)...)
+	if err != nil && len(bytes.TrimSpace(out)) == 0 {
+		return "", err
+	}
 	for _, line := range strings.Split(string(out), "\n") {
 		name, val, _ := strings.Cut(strings.TrimSpace(line), "=")
-		if strings.HasPrefix(name, "security.bsd.see_") && strings.TrimSpace(val) == "0" {
-			return true
+		if slices.Contains(HidingSysctls, name) && strings.TrimSpace(val) == "0" {
+			return name, nil
 		}
 	}
-	return false
+	return "", nil
 }
 
 // ParsePS reads `ps -J JID -o pcpu= -o rss=` (JailPS): the number of processes of the jail, the CPU they use in percent
