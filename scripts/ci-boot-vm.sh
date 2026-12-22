@@ -177,7 +177,8 @@ update() {
 	# the base packages of a branch carry a newer __FreeBSD_version than the kernel that runs until the reboot: without IGNORE_OSVERSION
 	# pkg refuses the whole base repository ("packages for wrong OS version") and the VM stays behind its branch
 	if ! out=$(sshq "$port" "$key" 'env IP_VERSION=4 IGNORE_OSVERSION=yes pkg update -f >/dev/null 2>&1 && env ASSUME_ALWAYS_YES=yes IGNORE_OSVERSION=yes pkg upgrade -y 2>&1' 2>&1); then
-		echo "environment: the VM did not update: $(echo "$out" | tail -1) (tested as it is)"; return 0
+		# the kernel check below still runs: the image may have installed a kernel at its first boot that it does not run
+		echo "environment: the VM did not update: $(echo "$out" | tail -1) (tested as it is)"; out=
 	fi
 	# a new kernel runs after a reboot, and the modules of the new one do not load into the old one (pf.ko with it): two snapshots of one
 	# branch have the same version string, so freebsd-version cannot tell. The build line of the kernel can (stable/15-n287500-9f3c66d7719b):

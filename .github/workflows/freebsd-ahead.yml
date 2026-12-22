@@ -61,20 +61,31 @@ jobs:
         run: |
           which=${WHICH:-both}
           group=${GROUP:-all}
-          # the newest snapshot directory of each branch, so that no version is written down here: it is 15.2-STABLE and 16.0-CURRENT today
-          index=$(curl -fsS --retry 3 --max-time 60 https://download.freebsd.org/snapshots/VM-IMAGES/)
-          stable=$(printf '%s\n' "$index" | grep -o '[0-9][0-9]*\.[0-9][0-9]*-STABLE' | sort -uV | tail -1)
-          current=$(printf '%s\n' "$index" | grep -o '[0-9][0-9]*\.[0-9][0-9]*-CURRENT' | sort -uV | tail -1)
-          [ -n "$stable" ] && [ -n "$current" ] || { echo "::error::no STABLE or CURRENT directory in the snapshot index"; exit 1; }
+          # the newest snapshot directory of each branch that has an image, so that no version is written down here (15.2-STABLE and
+          # 16.0-CURRENT today). A branch with none is left out with a warning; the index not answering leaves both out: that is the
+          # environment, no failure of the tree, and the run ends with nothing to do
+          base=https://download.freebsd.org/snapshots/VM-IMAGES
+          index=$(curl -fsS --retry 3 --max-time 60 "$base/" || true)
+          newest() {
+            for d in $(printf '%s\n' "$index" | grep -oE "[0-9]+\.[0-9]+-($1)" | sort -uV -r); do
+              if curl -fsS --retry 3 --max-time 60 -o /dev/null "$base/$d/amd64/Latest/CHECKSUM.SHA256"; then echo "$d"; return 0; fi
+            done
+            return 0
+          }
+          stable=$(newest 'STABLE|PRERELEASE|BETA[0-9]*|RC[0-9]*')
+          current=$(newest 'CURRENT')
+          [ -n "$stable" ] || echo "::warning::environment: no STABLE snapshot with an image in the index, nothing tested for it"
+          [ -n "$current" ] || echo "::warning::environment: no CURRENT snapshot with an image in the index, nothing tested for it"
           jq -nc --arg which "$which" --arg group "$group" --arg stable "$stable" --arg current "$current" '
             [ {branch: "stable", version: $stable, port: 2240}, {branch: "current", version: $current, port: 2241} ]
+            | map(select(.version != ""))
             | map(select($which == "both" or .branch == $which))
             | map(. as $b | [
                 {group: "e2e",   parts: "e2e:1 e2e:2 e2e:3", pkgs: "curl postgresql17-server"},
                 {group: "pf-ab", parts: "pf:a pf:b",         pkgs: "curl"},
                 {group: "pf-cd", parts: "pf:c pf:d",         pkgs: "curl"}
               ] | map(select($group == "all" or .group == $group) | $b + .))
-            | add' > matrix.json
+            | add // []' > matrix.json
           echo "matrix=$(cat matrix.json)" >> "$GITHUB_OUTPUT"
           cat matrix.json
 
@@ -123,6 +134,7 @@ jobs:
   ahead:
     name: ${{ matrix.branch }} ${{ matrix.group }} (${{ matrix.version }})
     needs: [plan, build]
+    if: needs.plan.outputs.matrix != '[]'
     runs-on: ubuntu-latest
     # two end-to-end shards and a packet filter shard take about an hour; the VM and its download come on top
     timeout-minutes: 150
