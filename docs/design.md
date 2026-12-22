@@ -516,7 +516,7 @@ independent objects, which the fleet repository may keep equal. The scope of a s
 re-key it and alter what clients and the fleet repository read), so these kinds keep the value `fleet`.
 
 The same name on two hosts, also a project name, is two local objects. A project that spans hosts is a definition that the hub
-applies to each host under one UUID (section 12); there is no shared project identity until cluster mode.
+applies to each host under one UUID (section 12); there is no shared project identity.
 
 A replicated authority, a log from which the local files would be a projection, is the business of cluster mode, which is
 not built (section 11): enabling it would import the fleet objects of the host as its first commands, and leaving it would
@@ -1066,9 +1066,10 @@ fault injection and a conformance suite that is also run against a real S3 servi
 ## 10. Multi-host
 
 Hosts are independent and authoritative for their own jails. A **hub** is a mode of `jailopsd`:
-it keeps a registry of remotes (address, pinned fingerprint), forwards requests over mTLS and
-aggregates the UI. If the hub is down the hosts keep working. Moving a jail between hosts is cold:
-snapshot, send, stop, incremental send, start, verify. There is no live migration, and JailOps
+it keeps a registry of remotes (address, pinned fingerprint) and forwards requests over mTLS; one console for all the
+hosts comes after 1.0 ([roadmap.md](roadmap.md)). If the hub is down the hosts keep working. A jail moves between hosts as a
+file today (`jail export` and `jail import`); `jail move` as one command comes after 1.0 and is cold: snapshot, send, stop,
+incremental send, start, verify. There is no live migration, and JailOps
 never assumes shared storage.
 
 ## 11. Cluster mode (Raft)
@@ -1106,7 +1107,7 @@ it is built.
 
 Cluster mode is a mode beside standalone, not a replacement. A host without a cluster behaves exactly as it does today:
 the direct committer of `internal/state` is the default and the local files and SQLite are the whole truth. Four things
-stay true so that cluster mode can be added without a break of stored state or of the API:
+stay true so that cluster mode, which is not planned, could be added without a break of stored state or of the API:
 
 - Every change of an object goes through `state.Apply(Command)`. The serialised `Command` is frozen by golden tests
   (`internal/state`), applying it is deterministic (no clock, randomness or environment inside), and a test fails when anything
@@ -1117,9 +1118,9 @@ stay true so that cluster mode can be added without a break of stored state or o
 - The API surface is frozen by the contract tests ([api.md](api.md)); cluster mode adds an extension, never changes a member.
 
 **A network is a property of a host.** Its uplink, its range and the NDP proxy differ per host, so one replicated network
-object cannot hold them. A network stays an object of one host, and when cluster mode exists a fleet template may sit on top
+object cannot hold them. A network stays an object of one host, and if cluster mode is ever built a fleet template may sit on top
 of it, with the networks still made on each host. Users and tokens are fleet objects in the API but live in the local
-database today; they move into the state objects, with a real generation counter, before cluster mode is built.
+database today; they would move into the state objects, with a real generation counter, before any cluster mode is built.
 
 ### 11.2 What must be separated before a replicated committer exists
 
@@ -1237,7 +1238,7 @@ table. UNVERIFIED markers elsewhere in this document stay until the item they na
 | 4 | `zfs send -R` of clones, raw send of encrypted datasets and bookmarks work for replication | Prototype 4 | Settled for the primitives (18, 4); replication between hosts has no API or CLI yet (open, below) |
 | 5 | NDP proxy on a switched /64 (MAC choice, unicast NUD, MLD, routing, host connectivity) | Prototype 5, redone through the helper | Settled on amd64 (18.10, 18.11); limits in section 5 |
 | 6 | Alpine runs under the Linuxulator; addresses survive the epair's vnet move | Prototype 6 | Settled on arm64 (18, 6); Debian in 18.7 |
-| 7 | Choice of Raft library | Prototype 7 | Settled: hashicorp/raft (18.5); cluster mode itself is not built (M7) |
+| 7 | Choice of Raft library | Prototype 7 | Settled: hashicorp/raft (18.5); cluster mode itself is not built and not planned (M7) |
 | 8 | `LOCAL_PEERCRED` peer checks, BPF ioctls and `x/net/route` work from pure Go on FreeBSD | Prototypes 1 and 5 | Settled (18, 1; 18.10) |
 | 9 | ctime and inode are stable across ZFS snapshots of a live dataset | Prototype 9 | Settled (18, 9 capture) |
 | 10 | `zfs diff -FHt` is reliable enough to drive the accelerator | Prototype 9 | Settled with limits (hard links are not reported by name); the accelerator is open, below |
@@ -1257,7 +1258,7 @@ Open:
 | A new FreeBSD release in place | `jailops jail upgrade NAME --release` is built; the order of operations and the kernel compatibility of 15.1 to 15.2 with a real 15.2 image, and of 15.x to 16.0, are still to run on FreeBSD ([lifecycle.md](lifecycle.md#35-a-freebsd-jail)) |
 | Ethernet-level spoofing | `ether` rules did not evaluate on the test host; ARP, NDP and MAC spoofing are not blocked below IP |
 | amd64 beyond the proxy host | The clean-install end-to-end run passes on amd64; Linux jails and backups ran on arm64 only |
-| FreeBSD 15.2 and later | Each new minor release must pass the PF traffic matrix and the clean-install run before it is called supported |
+| FreeBSD 15.3 and later | Each new minor release must pass the PF traffic matrix and the clean-install run before it is called supported (15.2 has; it is the gate of CI, [supported-versions.md](supported-versions.md)) |
 | The `zfs diff` accelerator | Not built (L1 capture); the stat walk is used |
 | Chunk poisoning within a key domain | The node checks a blob's unkeyed trailer only and stores chunks create-only, so a host of the key domain can plant a self-consistent blob under the id of another host's chunk; hosts find it in a deep verify or a restore, and an administrator of the node removes it (`jailops-backupd quarantine add`). A node that refuses it itself needs a format change (a per-chunk proof the node can check without the key, or a chunk namespace per host): designed only, not built ([backup-restore.md](backup-restore.md#who-trusts-whom-hosts-that-share-a-node)) |
 | Replication between hosts | The primitives work (`internal/replicate` is a library); no API route or CLI command exists, so nothing a user can type replicates a jail |
@@ -1278,7 +1279,7 @@ Open:
 | `sysvipc` and the console log | `sysvmsg/sysvsem/sysvshm = new` and `exec.consolelog` are rendered, accepted by the helper and tested against fakes; PostgreSQL's `initdb` in a jail with them, and a forgejo start (daemon(8) without `-f`) no longer holding `jail -c`, have not been run on a host |
 | Helper audit pid | The helper's audit lines do not carry the daemon's pid (`pid: 0`) |
 | Generic `zfs send`/`receive` through the helper socket | About 0.4 MB/s; cause not found, bypassed by `zfs.replicate` |
-| Cluster mode (M7) | Not built |
+| Cluster mode (M7) | Not built and not planned ([roadmap.md](roadmap.md#not-planned)) |
 | IPv6 into a jail from the internet over a routed prefix | The test host has no IPv6 route to it |
 | Providers that filter by MAC address or limit neighbor discovery; hundreds of proxied addresses | Not tried |
 | Fleet examples on a real host | `examples/` are applied to in-memory hosts and checked with the daemon's validators; no example has been applied to a real host. `build: true` (first image build through `jailops-sync`) and an IPv6 network created by sync are fake-tested only |
@@ -1446,8 +1447,9 @@ and starts. It passed on the FreeBSD 15.1 arm64 test host. What it and the trial
 
 The signed repository was also served over HTTPS by nginx with `nginx/pkg.jailops.net.conf` of the website
 repository, and `pkg update`, `rquery` and `fetch` used it (the signature is checked against the public key).
-`pkg.jailops.net` serves both ABIs (amd64 and aarch64) over HTTPS, and the upgrade run (`scripts/ci-freebsd-upgrade.sh`)
-installs the released packages from it on FreeBSD amd64.
+`pkg.jailops.net` serves the repositories of both architectures (`FreeBSD:15:amd64` and `FreeBSD:15:aarch64`) over HTTPS, and
+the upgrade run (`scripts/ci-freebsd-upgrade.sh`) installs the released packages from it on FreeBSD amd64; the aarch64 packages
+are served and not installed by a run.
 
 ### 18.5 Prototype 7: the Raft library, on FreeBSD
 
