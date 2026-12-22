@@ -67,6 +67,7 @@ func TestFreezeCLITree(t *testing.T) {
 		fmt.Sprintf("    %d not found", cli.ExitNotFound), fmt.Sprintf("    %d conflict", cli.ExitConflict),
 		fmt.Sprintf("    %d unsupported", cli.ExitUnsupported), fmt.Sprintf("    %d internal", cli.ExitInternal),
 		fmt.Sprintf("    %d firewall test: undecided", cli.ExitUndecided), fmt.Sprintf("    %d firewall test: blocked", cli.ExitBlocked),
+		fmt.Sprintf("    %d jail audit: critical finding", cli.ExitCritical),
 		fmt.Sprintf("    %d exec: jailops failed, the command did not run", cli.ExitNotRun))
 	got := strings.Join(lines, "\n") + "\n"
 	file := filepath.Join("testdata", "freeze", "cli_tree.golden")

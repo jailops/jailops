@@ -1058,4 +1058,5 @@ exit codes
     7 internal
     8 firewall test: undecided
     9 firewall test: blocked
+    10 jail audit: critical finding
     125 exec: jailops failed, the command did not run

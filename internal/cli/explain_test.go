@@ -91,8 +91,9 @@ func TestExitCodesPerAPICode(t *testing.T) {
 			t.Errorf("%s via ExitCode: %d", c, got)
 		}
 	}
-	distinct := map[int]bool{ExitUsage: true, ExitAuth: true, ExitNotFound: true, ExitConflict: true, ExitUnsupported: true, ExitInternal: true, ExitFailure: true}
-	if len(distinct) != 7 {
+	distinct := map[int]bool{ExitUsage: true, ExitAuth: true, ExitNotFound: true, ExitConflict: true, ExitUnsupported: true, ExitInternal: true, ExitFailure: true,
+		ExitUndecided: true, ExitBlocked: true, ExitCritical: true, ExitNotRun: true}
+	if len(distinct) != 11 {
 		t.Fatal("exit codes are not distinct")
 	}
 }
