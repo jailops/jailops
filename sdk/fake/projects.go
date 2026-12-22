@@ -484,11 +484,16 @@ func (s *Server) setupAccess() {
 	s.policies.decorate = s.usedBy
 	// A project's mandatory firewall policy is for global admins to change.
 	s.policies.guard = func(rc *reqInfo, pol *api.FirewallPolicy, verb string) *api.Error {
-		if verb == "create" || rc.id.Global {
+		p := s.project(pol.Metadata.Project)
+		if verb == "create" || p == nil || !slices.Contains(p.Spec.FirewallPolicies, pol.Metadata.Name) {
 			return nil
 		}
-		if p := s.project(pol.Metadata.Project); p != nil && slices.Contains(p.Spec.FirewallPolicies, pol.Metadata.Name) {
+		if !rc.id.Global {
 			return api.Errorf(api.CodeForbidden, "the mandatory firewall policy of project %q can only be changed by a global admin", p.Metadata.Name)
+		}
+		if verb == "delete" { // as the daemon: not even a global admin deletes a policy while the project mandates it
+			return api.Errorf(api.CodeBusy, "firewall policy %q is a mandatory policy of project %q", pol.Metadata.Name, p.Metadata.Name).
+				WithHint("take it out of spec.firewall_policies of the project first")
 		}
 		return nil
 	}

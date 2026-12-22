@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"jailops.net/jailops/internal/fleet/applylog"
@@ -298,9 +299,38 @@ func applyItem(ctx context.Context, s *plan.Session, it plan.Item, me string) er
 		if err := sameAsPlanned(it, live); err != nil {
 			return err
 		}
+		if it.Unmandate {
+			if err := unmandate(ctx, s, it, me); err != nil {
+				return err
+			}
+		}
 		return ad.Delete(ctx, c, it.Name, etag)
 	}
 	return fmt.Errorf("action %q is not executable", it.Action)
+}
+
+// unmandate takes a firewall policy out of the mandatory policies of its project, which the plan deletes too.
+func unmandate(ctx context.Context, s *plan.Session, it plan.Item, me string) error {
+	c, err := s.Client(ctx, it.Host)
+	if err != nil {
+		return err
+	}
+	ad, err := plan.AdapterFor(api.KindProject)
+	if err != nil {
+		return err
+	}
+	p, etag, err := ad.Get(ctx, c, it.Project)
+	if err != nil {
+		return err
+	}
+	if p.Meta.ManagedBy != me {
+		return fmt.Errorf("ownership of project %s changed since planning: managed_by is now %q", it.Project, p.Meta.ManagedBy)
+	}
+	spec := p.Spec.(api.ProjectSpec)
+	spec.FirewallPolicies = slices.DeleteFunc(slices.Clone(spec.FirewallPolicies), func(n string) bool { return n == it.Name })
+	meta := p.Meta
+	meta.UUID = ""
+	return ad.Update(ctx, c, meta, spec, etag)
 }
 
 // sameAsPlanned refuses to change or delete an object other than the one the plan was made for: the generation of an

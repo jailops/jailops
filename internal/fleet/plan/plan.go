@@ -22,6 +22,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -89,6 +90,10 @@ type Item struct {
 	// a project's mandatory firewall policy can only be set once the policy
 	// exists, and the policy lives in the project.
 	Post *api.ProjectSpec
+	// Unmandate, on the delete of a firewall policy, first takes the policy out of its project's
+	// spec.firewall_policies: the daemon deletes no policy its project mandates. The plan sets it only when it deletes
+	// the project too.
+	Unmandate bool
 }
 
 // Ref is "Kind/name", or "Kind/project/name" for a project-level kind.
@@ -331,6 +336,7 @@ func planHost(ctx context.Context, s *Session, opt Options, host string) ([]Item
 			}
 		}
 	}
+	mandatoryPolicies(deletes, live, desired)
 	// Deletes run last and in reverse dependency order.
 	sort.SliceStable(deletes, func(i, j int) bool {
 		return model.Order(deletes[i].Kind) > model.Order(deletes[j].Kind)
@@ -377,6 +383,36 @@ func protectProjects(deletes []Item, live map[config.Key]Live, me string) {
 			deletes[i].Details = []string{"project is not empty; sync deletes only empty projects. Remaining: " + strings.Join(rest, ", ")}
 			deletes[i].Dangers = nil
 		}
+	}
+}
+
+// mandatoryPolicies lets the mandatory firewall policy of an undeclared project go only with the project: apply takes
+// it out of the project's list first (Unmandate), so the project's own delete cannot expect the generation it planned
+// for (its UUID still identifies it). While the project stays, its mandatory policies stay too.
+func mandatoryPolicies(deletes []Item, live map[config.Key]Live, desired map[config.Key]*config.Object) {
+	projectAt := map[string]int{}
+	for i, d := range deletes {
+		if d.Kind == api.KindProject {
+			projectAt[d.Name] = i
+		}
+	}
+	for i, d := range deletes {
+		pk := config.Key{Kind: api.KindProject, Name: d.Project}
+		if d.Kind != api.KindFirewallPolicy || d.Action != ActionDelete || desired[pk] != nil {
+			continue
+		}
+		if ps, _ := live[pk].Spec.(api.ProjectSpec); !slices.Contains(ps.FirewallPolicies, d.Name) {
+			continue
+		}
+		j, ok := projectAt[d.Project]
+		if !ok || deletes[j].Action != ActionDelete {
+			deletes[i].Action, deletes[i].Dangers = ActionBlocked, nil
+			deletes[i].Details = []string{"a mandatory policy of project " + d.Project + ", which stays"}
+			continue
+		}
+		deletes[i].Unmandate = true
+		deletes[i].Details = append(deletes[i].Details, "taken out of the project's mandatory policies first")
+		deletes[j].LiveGeneration = 0
 	}
 }
 
