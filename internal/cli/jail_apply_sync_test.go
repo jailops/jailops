@@ -185,6 +185,12 @@ func TestJailApplySelection(t *testing.T) {
 		t.Fatalf("--no-wait: exit %d, %v\n%s\nstderr %s", code, err, out, errs)
 	}
 
+	// the fake runs the started operations in the background of the request: they have called apply when they have ended
+	// (an operation that failed has ended too), and only then is the number of calls one to compare with
+	for _, s := range started {
+		h.run("", "op", "wait", s.Operation.ID)
+	}
+
 	// --validate renders and checks, and sends nothing
 	before = len(h.srv.ApplyCalls())
 	if out, _, code = h.run("", "jail", "apply", "--all", "-f", recipe, "--set-file", "pw="+pw, "--validate"); code != 0 || !strings.Contains(out, "recipe is valid") || len(h.srv.ApplyCalls()) != before {
