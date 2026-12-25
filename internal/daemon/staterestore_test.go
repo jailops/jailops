@@ -214,12 +214,32 @@ func TestRestoreRefusesABundleThatDoesNotMatchItsManifest(t *testing.T) {
 		"a missing file": func(t *testing.T, dir string, m *api.StateManifest) {
 			os.Remove(filepath.Join(dir, "tls", "server.key"))
 		},
-		"a link instead of a file": func(t *testing.T, dir string, m *api.StateManifest) {
-			p := filepath.Join(dir, "secrets.key")
-			os.Remove(p)
-			if err := os.Symlink("/etc/passwd", p); err != nil {
+		// the links point at files of the right size and sha256: the link itself is refused
+		"a link to the same file in the bundle": func(t *testing.T, dir string, m *api.StateManifest) {
+			linkTo(t, filepath.Join(dir, "secrets.key"), ".secrets.key")
+		},
+		"a link to the same directory in the bundle": func(t *testing.T, dir string, m *api.StateManifest) {
+			linkTo(t, filepath.Join(dir, "tls"), ".tls")
+		},
+		"a link to the same file outside the bundle": func(t *testing.T, dir string, m *api.StateManifest) {
+			linkTo(t, filepath.Join(dir, "secrets.key"), filepath.Join(t.TempDir(), "secrets.key"))
+		},
+		"a linked directory": func(t *testing.T, dir string, m *api.StateManifest) {
+			linkTo(t, filepath.Join(dir, "tls"), filepath.Join(t.TempDir(), "tls"))
+		},
+		"no schema": func(t *testing.T, dir string, m *api.StateManifest) {
+			setUserVersion(t, filepath.Join(dir, "jailops.db"), 0)
+			raw, err := os.ReadFile(filepath.Join(dir, "jailops.db"))
+			if err != nil {
 				t.Fatal(err)
 			}
+			sum := sha256.Sum256(raw)
+			for i, f := range m.Files {
+				if f.Path == "jailops.db" {
+					m.Files[i].Size, m.Files[i].SHA256 = int64(len(raw)), hex.EncodeToString(sum[:])
+				}
+			}
+			m.Schema = 0
 		},
 		"a path out of the bundle": func(t *testing.T, dir string, m *api.StateManifest) {
 			m.Files = append(m.Files, api.StateFile{Path: "../escape", Size: 1, SHA256: strings.Repeat("0", 64)})
@@ -306,7 +326,7 @@ func TestRestoreRefusesAHostInUseUnlessTold(t *testing.T) {
 	put(t, filepath.Join(cfg.StateDir, "objects", "Project", "p1.json"), "{}", 0o600)
 	before := digest(t, cfg.DataDir)
 	_, err := RestoreState(context.Background(), restoreOpts(cfg, bundle))
-	if !api.IsCode(err, api.CodePreconditionFailed) || !strings.Contains(err.Error(), "1 Network") || !strings.Contains(err.Error(), "--replace") {
+	if !api.IsCode(err, api.CodePreconditionFailed) || !strings.Contains(err.Error(), "1 Network") || !strings.Contains(err.Error(), "-replace") || strings.Contains(err.Error(), "--replace") {
 		t.Fatalf("restored over a host in use: %v", err)
 	}
 	sameTree(t, before, digest(t, cfg.DataDir))
@@ -512,11 +532,11 @@ func TestRestoreAsRootGivesTheFilesToTheDaemonsUser(t *testing.T) {
 	// the files were given away in their stage, before the rename: the path below the stage is the path below the
 	// directory they are in now
 	given := map[string]bool{}
-	stage := ".state-restore-20261201T100000Z"
 	for p := range chowned {
 		for _, base := range []string{cfg.DataDir, cfg.StateDir} {
-			if rel, ok := strings.CutPrefix(p, filepath.Join(base, stage)+"/"); ok {
-				given[filepath.Join(base, rel)] = true
+			rel, ok := strings.CutPrefix(p, base+"/")
+			if stage, below, _ := strings.Cut(rel, "/"); ok && strings.HasPrefix(stage, ".state-restore-") {
+				given[filepath.Join(base, below)] = true
 			}
 		}
 	}
@@ -539,11 +559,148 @@ func TestRestoreAsRootGivesTheFilesToTheDaemonsUser(t *testing.T) {
 func TestARestoreThatFailsHalfwayPutsTheFilesBack(t *testing.T) {
 	bundle := bundleOf(t, newBundleRig(t))
 	cfg := freshHost(t)
-	// the place for the replaced records of state_dir is taken: the data_dir half is done when it fails
-	put(t, filepath.Join(cfg.StateDir, "replaced-20261201T100000Z"), "in the way", 0o600)
+	// the first rename in state_dir fails: the data_dir half is done by then
+	restoreRename = func(from, to string) error {
+		if strings.HasPrefix(to, cfg.StateDir+string(filepath.Separator)) && !strings.Contains(to, "replaced-") {
+			return fmt.Errorf("injected: rename %s", to)
+		}
+		return os.Rename(from, to)
+	}
+	t.Cleanup(func() { restoreRename = os.Rename })
 	before := digest(t, cfg.DataDir)
-	if _, err := RestoreState(context.Background(), restoreOpts(cfg, bundle)); err == nil {
-		t.Fatal("the restore went through")
+	if _, err := RestoreState(context.Background(), restoreOpts(cfg, bundle)); err == nil || !strings.Contains(err.Error(), "injected") {
+		t.Fatalf("the restore went through: %v", err)
 	}
 	sameTree(t, before, digest(t, cfg.DataDir))
+}
+
+// linkTo moves the file or directory p to target (relative to the directory of p, or absolute) and puts a symbolic link
+// to it at p.
+func linkTo(t *testing.T, p, target string) {
+	t.Helper()
+	moved := target
+	if !filepath.IsAbs(target) {
+		moved = filepath.Join(filepath.Dir(p), target)
+	}
+	if err := os.Rename(p, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, p); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Two restores in the same second, and directories an earlier one left, are kept apart: a restore never writes into,
+// nor removes, a directory it did not make.
+func TestRestoresInTheSameSecondKeepEachOthersFiles(t *testing.T) {
+	cfg := freshHost(t)
+	earlier := filepath.Join(cfg.DataDir, "restored-20261201T100000Z")
+	put(t, filepath.Join(earlier, "jailopsd.yaml"), "an earlier restore's reference", 0o600)
+	put(t, filepath.Join(cfg.DataDir, ".state-restore-20261201T100000Z", "left"), "a crashed run's stage", 0o600)
+	// a failed restore leaves the earlier one's reference alone
+	bad := bundleOf(t, newBundleRig(t))
+	put(t, filepath.Join(bad, "seal.key"), "changed", 0o600)
+	if _, err := RestoreState(context.Background(), restoreOpts(cfg, bad)); !api.IsCode(err, api.CodeInvalid) {
+		t.Fatalf("a changed bundle: %v", err)
+	}
+	if got := readFile(t, filepath.Join(earlier, "jailopsd.yaml")); got != "an earlier restore's reference" {
+		t.Fatalf("the earlier reference: %q", got)
+	}
+	first, err := RestoreState(context.Background(), restoreOpts(cfg, bundleOf(t, newBundleRig(t))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	keep := map[string]map[string]string{}
+	for _, d := range append([]string{earlier, first.Reference}, first.Replaced...) {
+		keep[d] = digest(t, d)
+	}
+	o := restoreOpts(cfg, bundleOf(t, newBundleRig(t)))
+	o.Replace = true // the host now has the objects of the first restore
+	second, err := RestoreState(context.Background(), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range append([]string{second.Reference}, second.Replaced...) {
+		if _, ok := keep[d]; ok {
+			t.Errorf("the second restore used %s again", d)
+		}
+	}
+	for d, before := range keep {
+		sameTree(t, before, digest(t, d))
+	}
+	if readFile(t, filepath.Join(cfg.DataDir, ".state-restore-20261201T100000Z", "left")) != "a crashed run's stage" {
+		t.Error("a directory the restore did not make was changed")
+	}
+}
+
+// The backup credentials of this host are never in a bundle: when the configuration keeps them in data_dir/tls, which the
+// restore replaces, they stay where they are.
+func TestRestoreKeepsTheBackupCredentialsInTLS(t *testing.T) {
+	cfg := freshHost(t)
+	tlsDir := filepath.Join(cfg.DataDir, "tls")
+	cfg.Backup = &BackupConf{KeyPath: filepath.Join(tlsDir, "backup.key"), PassphraseFile: filepath.Join(tlsDir, "backup", "pass")}
+	cfg.Backup.Node.CertFile, cfg.Backup.Node.KeyFile = filepath.Join(tlsDir, "node.crt"), filepath.Join(cfg.DataDir, "node.key")
+	creds := map[string]string{cfg.Backup.KeyPath: "host key", cfg.Backup.PassphraseFile: "pass", cfg.Backup.Node.CertFile: "client cert"}
+	for p, v := range creds {
+		put(t, p, v, 0o600)
+	}
+	if _, err := RestoreState(context.Background(), restoreOpts(cfg, bundleOf(t, newBundleRig(t)))); err != nil {
+		t.Fatal(err)
+	}
+	for p, v := range creds {
+		if raw, err := os.ReadFile(p); err != nil || string(raw) != v {
+			t.Errorf("%s after the restore: %q %v", p, raw, err)
+		}
+	}
+	if readFile(t, filepath.Join(tlsDir, "server.key")) != "key" {
+		t.Error("tls/ is not the bundle's")
+	}
+}
+
+// state_dir may be data_dir itself: the records and the files of data_dir have different names there.
+func TestRestoreWithStateDirEqualToDataDir(t *testing.T) {
+	cfg := freshHost(t)
+	cfg.StateDir = cfg.DataDir
+	if _, err := RestoreState(context.Background(), restoreOpts(cfg, bundleOf(t, newBundleRig(t)))); err != nil {
+		t.Fatal(err)
+	}
+	if readFile(t, filepath.Join(cfg.DataDir, "objects", "Network", "lan.json")) != "{}" || readFile(t, filepath.Join(cfg.DataDir, "seal.key")) != "seal-key\n" {
+		t.Fatal("the bundle is not in place")
+	}
+}
+
+// The directories of state_dir need a path below them in the manifest and the files of state_dir are named exactly: a
+// file where a directory belongs, or the other way round, never replaces one.
+func TestRestorablePaths(t *testing.T) {
+	for p, want := range map[string]bool{
+		"jailops.db": true, "tls/server.key": true, "state/objects/Network/lan.json": true, "state/shell/web.json": true,
+		"state/migrated-forwards.json": true, "state/host-dir-lost.json": true, "host/identity.json": true,
+		"state/objects": false, "state/shell": false, "state/updates": false, "state/image-upgrades": false,
+		"state/migrated-forwards.json/foo": false, "state/host-dir-lost.json/x": false, "state/boot-id": false, "tls": false,
+		"../x": false, "/etc/passwd": false, "tls/../seal.key": false,
+	} {
+		if restorablePath(p) != want {
+			t.Errorf("%s: %v, want %v", p, !want, want)
+		}
+	}
+}
+
+// A database without a schema (an empty file is one) is no database of a host.
+func TestAnEmptyDatabaseIsRefused(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "jailops.db")
+	put(t, p, "", 0o600)
+	if err := checkBundleDatabase(context.Background(), p, 0); !api.IsCode(err, api.CodeInvalid) {
+		t.Fatalf("an empty database: %v", err)
+	}
+	// and a manifest that names no schema is refused before the database is opened
+	bundle := bundleOf(t, newBundleRig(t))
+	rewriteManifest(t, bundle, func(m *api.StateManifest) { m.Schema = 0 })
+	root, err := os.OpenRoot(bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if _, err := readStateManifest(root, bundle, "9.9.9"); !api.IsCode(err, api.CodeInvalid) || !strings.Contains(err.Error(), "schema") {
+		t.Fatalf("a manifest without a schema: %v", err)
+	}
 }

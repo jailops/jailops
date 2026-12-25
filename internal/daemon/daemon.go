@@ -333,9 +333,7 @@ func Start(ctx context.Context, opts Options) (*Daemon, error) {
 				bundle.operatorCert = true
 			}
 		}
-		if b := cfg.Backup; b != nil {
-			bundle.exclude = []string{firstNonEmpty(b.KeyPath, hostbackup.DefaultKeyPath), b.PassphraseFile, b.Node.CertFile, b.Node.KeyFile}
-		}
+		bundle.exclude = backupCredentials(cfg.Backup)
 		if opts.Config == nil {
 			bundle.configPath = firstNonEmpty(opts.ConfigPath, DefaultConfigPath)
 		}
@@ -720,6 +718,15 @@ func (e runExec) Run(ctx context.Context, argv []string) ([]byte, error) {
 	}
 	res, err := e.r.Run(ctx, run.Cmd{Name: argv[0], Args: argv[1:], Timeout: 30 * time.Minute})
 	return append(res.Stdout, res.Stderr...), err
+}
+
+// backupCredentials are the files of this host's backup configuration that no state bundle carries: the host key, its
+// passphrase file and the client certificate and key of the node.
+func backupCredentials(b *BackupConf) []string {
+	if b == nil {
+		return nil
+	}
+	return []string{firstNonEmpty(b.KeyPath, hostbackup.DefaultKeyPath), b.PassphraseFile, b.Node.CertFile, b.Node.KeyFile}
 }
 
 func firstNonEmpty(a, b string) string {

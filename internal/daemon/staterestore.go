@@ -13,6 +13,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -72,12 +73,15 @@ type StateRestoreResult struct {
 var (
 	stateDataEntries = []string{"jailops.db", "jailops.db-wal", "jailops.db-shm", "seal.key", "secrets.key", "tls"}
 	stateRequired    = []string{"jailops.db", "seal.key", "secrets.key"}
+	// stateRecordFiles are the records of state_dir that are files; the others are directories
+	stateRecordFiles = []string{"migrated-forwards.json", "host-dir-lost.json"}
 )
 
 // restoreChown and restoreEuid are replaced by the tests of the owner.
 var (
-	restoreChown = os.Lchown
-	restoreEuid  = os.Geteuid
+	restoreChown  = os.Lchown
+	restoreEuid   = os.Geteuid
+	restoreRename = os.Rename // the renames of the swap; a test makes one fail
 )
 
 // RestoreState restores the state of the host from a bundle (see the comment at the top of the file).
@@ -87,7 +91,7 @@ func RestoreState(ctx context.Context, o StateRestoreOptions) (res StateRestoreR
 	}
 	cfg := o.Config
 	if (o.Dir == "") == !o.FromNode {
-		return res, api.Errorf(api.CodeInvalid, "name a bundle directory or --from-node, not both")
+		return res, api.Errorf(api.CodeInvalid, "name a bundle directory or -from-node, not both")
 	}
 	dataOwner, err := ownerOf(cfg.DataDir)
 	if err != nil {
@@ -119,7 +123,13 @@ func RestoreState(ctx context.Context, o StateRestoreOptions) (res StateRestoreR
 		}
 		src = dir
 	}
-	m, err := readStateManifest(src, o.Version)
+	// every file of the bundle is opened below its root: no path of the manifest leads out of it
+	bundle, err := os.OpenRoot(src)
+	if err != nil {
+		return res, api.Errorf(api.CodeInvalid, "%s is not a state bundle: %v", src, err)
+	}
+	defer bundle.Close()
+	m, err := readStateManifest(bundle, src, o.Version)
 	if err != nil {
 		return res, err
 	}
@@ -127,33 +137,43 @@ func RestoreState(ctx context.Context, o StateRestoreOptions) (res StateRestoreR
 	if !o.Replace {
 		if used := objectsInUse(cfg.StateDir); len(used) > 0 {
 			return res, api.Errorf(api.CodePreconditionFailed, "this host has state of its own (%s): the restore would replace it", strings.Join(used, ", ")).
-				WithHint("add --replace to restore over it; the replaced files are kept")
+				WithHint("add -replace to restore over it; the replaced files are kept")
 		}
 	}
 
+	// The directories this run makes are new ones, and only they are removed again: a restore never writes into or
+	// removes a directory an earlier one left (two runs in one second, a crashed run's stage). The stages are hidden
+	// directories on the filesystems of the files they replace.
 	stamp := o.Now().UTC().Format("20060102T150405Z")
-	dataStage := filepath.Join(cfg.DataDir, ".state-restore-"+stamp)
-	stateStage := filepath.Join(cfg.StateDir, ".state-restore-"+stamp)
-	refDir := filepath.Join(cfg.DataDir, "restored-"+stamp)
+	dataStage, err := os.MkdirTemp(cfg.DataDir, ".state-restore-")
+	if err != nil {
+		return res, err
+	}
+	defer os.RemoveAll(dataStage)
+	stateStage, err := os.MkdirTemp(cfg.StateDir, ".state-restore-")
+	if err != nil {
+		return res, err
+	}
+	defer os.RemoveAll(stateStage)
+	refDir, err := freshDir(cfg.DataDir, "restored-"+stamp)
+	if err != nil {
+		return res, err
+	}
 	defer func() {
-		_ = os.RemoveAll(dataStage)
-		_ = os.RemoveAll(stateStage)
 		if err != nil {
 			_ = os.RemoveAll(refDir)
 		}
 	}()
-	for _, d := range []string{dataStage, stateStage, refDir} {
-		if err := os.Mkdir(d, 0o700); err != nil {
-			return res, err
-		}
-	}
 	for _, f := range m.Files {
 		dst := stagedPath(f.Path, dataStage, stateStage, refDir)
-		if err := copyChecked(filepath.Join(src, filepath.FromSlash(f.Path)), dst, f); err != nil {
+		if err := copyChecked(bundle, dst, f); err != nil {
 			return res, api.Errorf(api.CodeInvalid, "the bundle does not match its manifest: %v", err).WithHint("nothing was changed; take the bundle again")
 		}
 	}
 	if err := checkBundleDatabase(ctx, filepath.Join(dataStage, "jailops.db"), m.Schema); err != nil {
+		return res, err
+	}
+	if err := keepBackupCredentials(cfg, dataStage); err != nil {
 		return res, err
 	}
 	// the files get the owner of the directory they are in and the modes the daemon keeps
@@ -167,8 +187,6 @@ func RestoreState(ctx context.Context, o StateRestoreOptions) (res StateRestoreR
 		return res, err
 	}
 
-	replacedData := filepath.Join(cfg.DataDir, "replaced-"+stamp)
-	replacedState := filepath.Join(cfg.StateDir, "replaced-"+stamp)
 	var sw swap
 	defer func() {
 		if err != nil {
@@ -182,16 +200,18 @@ func RestoreState(ctx context.Context, o StateRestoreOptions) (res StateRestoreR
 			dataEntries = append(dataEntries, filepath.Base(p))
 		}
 	}
-	if err := sw.replace(cfg.DataDir, dataStage, replacedData, dataEntries); err != nil {
+	replacedData, err := sw.replace(cfg.DataDir, dataStage, "replaced-"+stamp, dataEntries)
+	if err != nil {
 		return res, err
 	}
 	// the objects directory is swapped whole, not written object by object: the one place besides state.Apply that
 	// changes it (internal/state/apply_static_test.go says why)
-	if err := sw.replace(cfg.StateDir, stateStage, replacedState, stateRecords); err != nil {
+	replacedState, err := sw.replace(cfg.StateDir, stateStage, "replaced-"+stamp, stateRecords)
+	if err != nil {
 		return res, err
 	}
 	for _, d := range []string{replacedData, replacedState} {
-		if _, err := os.Stat(d); err == nil {
+		if d != "" {
 			res.Replaced = append(res.Replaced, d)
 		}
 	}
@@ -223,11 +243,11 @@ func fetchStateBundle(ctx context.Context, cfg Config, o StateRestoreOptions) (s
 		list, err := hostbackup.StateBackups(ctx, r, k)
 		return "", list, nil, err
 	}
-	dir := filepath.Join(cfg.DataDir, ".state-fetch-"+o.Now().UTC().Format("20060102T150405Z"))
-	cleanup := func() { _ = os.RemoveAll(dir) }
-	if err := os.Mkdir(dir, 0o700); err != nil {
+	dir, err := os.MkdirTemp(cfg.DataDir, ".state-fetch-")
+	if err != nil {
 		return "", nil, nil, err
 	}
+	cleanup := func() { _ = os.RemoveAll(dir) }
 	if _, err := hostbackup.ExtractState(ctx, r, k, o.Snapshot, dir); err != nil {
 		return "", nil, cleanup, err
 	}
@@ -236,9 +256,14 @@ func fetchStateBundle(ctx context.Context, cfg Config, o StateRestoreOptions) (s
 
 // readStateManifest reads and checks manifest.json of a bundle directory: a format this binary knows, a release that is
 // not newer than this binary, the files the restore needs and only paths it knows where to put.
-func readStateManifest(dir, version string) (api.StateManifest, error) {
+func readStateManifest(bundle *os.Root, dir, version string) (api.StateManifest, error) {
 	var m api.StateManifest
-	raw, err := os.ReadFile(filepath.Join(dir, stateManifestName))
+	f, _, err := openInBundle(bundle, stateManifestName)
+	if err != nil {
+		return m, api.Errorf(api.CodeInvalid, "%s is not a state bundle: %v", dir, err)
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, 16<<20))
+	f.Close()
 	if err != nil {
 		return m, api.Errorf(api.CodeInvalid, "%s is not a state bundle: %v", dir, err)
 	}
@@ -251,6 +276,9 @@ func readStateManifest(dir, version string) (api.StateManifest, error) {
 			WithHint("install the release that wrote it (" + m.Release + ") or a newer one")
 	case m.Format != stateBundleFormat:
 		return m, api.Errorf(api.CodeInvalid, "%s: format %d is not a state bundle", stateManifestName, m.Format)
+	}
+	if m.Schema < 1 {
+		return m, api.Errorf(api.CodeInvalid, "%s names no schema of the database", stateManifestName)
 	}
 	if b, ok := priv.ReleaseNumber(m.Release); ok {
 		if v, ok := priv.ReleaseNumber(version); ok && b > v {
@@ -294,12 +322,9 @@ func restorablePath(p string) bool {
 	case "tls", stateHostSpecPrefix:
 		return true
 	case stateObjectsPrefix:
-		rec, _, _ := strings.Cut(rest, "/")
-		for _, r := range stateRecords {
-			if r == rec {
-				return true
-			}
-		}
+		// a directory record needs a path below it, a file record is named exactly: neither replaces the other
+		rec, below, isDir := strings.Cut(rest, "/")
+		return slices.Contains(stateRecords, rec) && slices.Contains(stateRecordFiles, rec) != isDir && (!isDir || below != "")
 	}
 	return false
 }
@@ -316,16 +341,40 @@ func stagedPath(p, dataStage, stateStage, refDir string) string {
 	return filepath.Join(dataStage, filepath.FromSlash(p))
 }
 
+// openInBundle opens the regular file p (a slash path of the manifest) below the root of the bundle. No component of p
+// may be a symbolic link, not even one that stays inside the bundle: the root keeps every open inside it, and the Lstat
+// of each component refuses a link before the open, which must then find the file it checked.
+func openInBundle(bundle *os.Root, p string) (*os.File, fs.FileInfo, error) {
+	parts := strings.Split(p, "/")
+	var leaf fs.FileInfo
+	for i := range parts {
+		st, err := bundle.Lstat(filepath.Join(parts[:i+1]...))
+		if err != nil {
+			return nil, nil, err
+		}
+		if last := i == len(parts)-1; (last && !st.Mode().IsRegular()) || (!last && !st.IsDir()) {
+			return nil, nil, fmt.Errorf("%s is not a regular file of the bundle (a link or another kind of file is on its path)", p)
+		}
+		leaf = st
+	}
+	f, err := bundle.Open(filepath.FromSlash(p))
+	if err != nil {
+		return nil, nil, err
+	}
+	if st, err := f.Stat(); err != nil || !os.SameFile(st, leaf) {
+		f.Close()
+		return nil, nil, fmt.Errorf("%s changed while it was read", p)
+	}
+	return f, leaf, nil
+}
+
 // copyChecked copies a regular file of the bundle and checks its size and sha256 against the manifest.
-func copyChecked(src, dst string, f api.StateFile) error {
-	in, err := os.Open(src)
+func copyChecked(bundle *os.Root, dst string, f api.StateFile) error {
+	in, _, err := openInBundle(bundle, f.Path)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
-	if st, err := in.Stat(); err != nil || !st.Mode().IsRegular() {
-		return fmt.Errorf("%s is not a regular file", f.Path)
-	}
 	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 		return err
 	}
@@ -356,6 +405,9 @@ func checkBundleDatabase(ctx context.Context, path string, schema int) error {
 	}
 	if len(problems) > 0 {
 		return api.Errorf(api.CodeInvalid, "the database of the bundle is damaged: %s", strings.Join(problems, "; "))
+	}
+	if v < 1 {
+		return api.Errorf(api.CodeInvalid, "the database of the bundle has no schema: it is no database of a host")
 	}
 	if v > store.SchemaVersion() {
 		return api.Errorf(api.CodeVersionSkew, "the database of the bundle has schema %d, this release knows up to %d", v, store.SchemaVersion()).
@@ -463,36 +515,89 @@ func objectsInUse(stateDir string) []string {
 // swap moves the entries of a directory aside and the staged ones into place, and can put everything back.
 type swap struct {
 	done []struct{ from, to string }
+	made []string // the aside directories it made
 }
 
 func (s *swap) rename(from, to string) error {
-	if err := os.Rename(from, to); err != nil {
+	if err := restoreRename(from, to); err != nil {
 		return err
 	}
 	s.done = append(s.done, struct{ from, to string }{from, to})
 	return nil
 }
 
-// replace moves each entry of dir that exists to aside (made on first use) and the staged entry of the same name, if
-// there is one, into dir.
-func (s *swap) replace(dir, stage, aside string, entries []string) error {
+// replace moves each entry of dir that exists to a new directory named after aside (made on first use, never one that
+// exists) and the staged entry of the same name, if there is one, into dir. It returns the aside directory, "" when
+// nothing was moved aside.
+func (s *swap) replace(dir, stage, aside string, entries []string) (string, error) {
+	made := ""
 	for _, name := range entries {
 		live := filepath.Join(dir, name)
 		if _, err := os.Lstat(live); err == nil {
-			if err := os.MkdirAll(aside, 0o700); err != nil {
-				return err
+			if made == "" {
+				if made, err = freshDir(dir, aside); err != nil {
+					return "", err
+				}
+				s.made = append(s.made, made)
 			}
-			if err := s.rename(live, filepath.Join(aside, name)); err != nil {
-				return fmt.Errorf("moving %s aside: %w", live, err)
+			if err := s.rename(live, filepath.Join(made, name)); err != nil {
+				return made, fmt.Errorf("moving %s aside: %w", live, err)
 			}
 		} else if !errors.Is(err, fs.ErrNotExist) {
-			return err
+			return made, err
 		}
 		staged := filepath.Join(stage, name)
 		if _, err := os.Lstat(staged); err == nil {
 			if err := s.rename(staged, live); err != nil {
-				return fmt.Errorf("putting %s in place: %w", live, err)
+				return made, fmt.Errorf("putting %s in place: %w", live, err)
 			}
+		}
+	}
+	return made, nil
+}
+
+// freshDir makes a new directory parent/base, or base-2, base-3 and so on when the name is taken: a restore never
+// writes into a directory it did not make.
+func freshDir(parent, base string) (string, error) {
+	for i := 1; i <= 100; i++ {
+		p := filepath.Join(parent, base)
+		if i > 1 {
+			p = fmt.Sprintf("%s-%d", p, i)
+		}
+		err := os.Mkdir(p, 0o700)
+		if err == nil {
+			return p, nil
+		}
+		if !errors.Is(err, fs.ErrExist) {
+			return "", err
+		}
+	}
+	return "", fmt.Errorf("%s: no free name for %s", parent, base)
+}
+
+// keepBackupCredentials copies this host's backup credentials that the configuration keeps in data_dir/tls into the
+// staged tls/, which replaces it whole: they are never in a bundle (the host key, its passphrase file, the client
+// certificate and key of the node), and the restored host needs them to reach its node.
+func keepBackupCredentials(cfg Config, dataStage string) error {
+	tlsDir := filepath.Join(cfg.DataDir, "tls")
+	for _, p := range backupCredentials(cfg.Backup) {
+		rel, err := filepath.Rel(tlsDir, filepath.Clean(p))
+		if p == "" || err != nil || !filepath.IsLocal(rel) {
+			continue
+		}
+		raw, err := os.ReadFile(p)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		dst := filepath.Join(dataStage, "tls", rel)
+		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+			return err
+		}
+		if err := os.WriteFile(dst, raw, 0o600); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -502,7 +607,9 @@ func (s *swap) replace(dir, stage, aside string, entries []string) error {
 func (s *swap) undo() {
 	for i := len(s.done) - 1; i >= 0; i-- {
 		_ = os.Rename(s.done[i].to, s.done[i].from)
-		_ = os.Remove(filepath.Dir(s.done[i].to)) // an aside directory that is empty again
 	}
-	s.done = nil
+	for _, d := range s.made {
+		_ = os.Remove(d) // empty again
+	}
+	s.done, s.made = nil, nil
 }

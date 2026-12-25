@@ -186,22 +186,24 @@ On the new machine, in this order:
 What the restore checks and does:
 
 - **Before anything is replaced**, every file is copied next to its place and compared with the size and sha256 of
-  `manifest.json`, and the database is opened read-only. A file that differs, is missing, or a path the bundle never
-  has refuses the restore, and nothing is changed.
+  `manifest.json`, and the database is opened read-only. A file that differs, is missing, is a symbolic link or lies below
+  one, or a path the bundle never has refuses the restore, and nothing is changed.
 - **Releases.** A bundle of the same release or an older one is restored as it is, and the next start migrates the
   database and the objects forward, as after an upgrade in place. A bundle of a newer release, a newer bundle format or a
   database schema newer than the binary is refused (`version_skew`): upgrade JailOps first.
 - **A host in use.** A host that has objects of its own besides the default storage (projects, networks, images) is
   refused, so a restore on the wrong machine does nothing; `-replace` restores over it.
 - **Nothing is lost.** What is replaced (the database with its `-wal`, `seal.key`, `secrets.key`, `tls/`, the objects and
-  records of `state_dir`) is moved to `replaced-<time>` in `data_dir` and in `state_dir`. The files get the owner of
+  records of `state_dir`) is moved to a new `replaced-<time>` in `data_dir` and in `state_dir` (`replaced-<time>-2` when a
+  restore of the same second left one). The files get the owner of
   `data_dir` and `state_dir` (the daemon's user) with mode 0600, their directories 0750. A step that fails puts back what
   was moved.
 - **Not applied.** `jailopsd.yaml` of the bundle and the host firewall and identity specifications (`host/*.json`) are
   put in `restored-<time>` of `data_dir` for reference: the new machine may have another pool, interfaces and listeners.
   Compare them with your configuration, and apply the host specifications with the usual confirmation
   ([appliance.md](appliance.md)) if the new machine should have them. `backup.key` and the backup catalog stay the new
-  host's.
+  host's, and so do its passphrase file and the node's client certificate and key, also when `jailopsd.yaml` keeps them
+  (or the key) in `data_dir/tls`.
 
 The tunnels need new keys (`jailops wireguard rotate-keys NAME`), and a Network whose uplink does not exist on the new
 hardware or a Storage whose dataset is missing is reported by `jailops doctor`. **The old host must not run again:** two

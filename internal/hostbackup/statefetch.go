@@ -2,6 +2,7 @@ package hostbackup
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -75,17 +76,24 @@ func StateBackups(ctx context.Context, r Remote, k *keys.Key) ([]StateBackup, er
 		if err != nil {
 			return nil, err
 		}
+	group:
 		for _, sm := range snaps {
 			if sm.Failed {
 				continue
 			}
 			mb, err := r.ReadManifest(ctx, g, sm.ID)
+			if errors.Is(err, engine.ErrNoSnapshot) {
+				continue // removed since the listing (retention)
+			}
 			if err != nil {
-				continue
+				return nil, err // the node, the network, the credential or a cancel: a short list would be a wrong one
 			}
 			m, err := k.Keys.OpenManifest(mb, g, sm.ID)
-			if err != nil || m.Meta[metaKind] != KindState {
-				continue // another key's backup, or a jail or volume
+			if err != nil {
+				continue // another key's backup
+			}
+			if m.Meta[metaKind] != KindState {
+				break group // a group holds the backups of one jail, volume or host state: this one is no state
 			}
 			out = append(out, StateBackup{Snapshot: sm.ID, Host: m.Host, Created: m.Created, group: g})
 		}
