@@ -111,61 +111,68 @@ func promptBlock() string {
 		"fi\n" + promptEnd + "\n"
 }
 
-// splitPromptBlock returns existing without the marked block, and whether there was one. A begin line without
-// an end line is an error: the file was edited by hand and is left alone.
-func splitPromptBlock(existing string) (string, bool, error) {
-	lines := strings.SplitAfter(existing, "\n")
-	var out strings.Builder
-	found, in := false, false
-	for _, l := range lines {
+// splitPromptBlock returns the text of existing before and after the marked block, and whether there was one. A begin
+// line without an end line is an error: the file was edited by hand and is left alone.
+func splitPromptBlock(existing string) (before, after string, found bool, err error) {
+	var b, a strings.Builder
+	in := false
+	for _, l := range strings.SplitAfter(existing, "\n") {
 		t := strings.TrimRight(l, "\n")
 		switch {
 		case !in && strings.HasPrefix(t, "# BEGIN jailops shell"):
 			if found {
-				return "", false, fmt.Errorf("render: the file has two jailops shell blocks")
+				return "", "", false, fmt.Errorf("render: the file has two jailops shell blocks")
 			}
 			in, found = true, true
 		case in && t == promptEnd:
 			in = false
 		case in:
+		case found:
+			a.WriteString(l)
 		default:
-			out.WriteString(l)
+			b.WriteString(l)
 		}
 	}
 	if in {
-		return "", false, fmt.Errorf("render: the jailops shell block has no end line (%q)", promptEnd)
+		return "", "", false, fmt.Errorf("render: the jailops shell block has no end line (%q)", promptEnd)
 	}
-	return out.String(), found, nil
+	return b.String(), a.String(), found, nil
 }
 
 // PromptHookSet returns existing (the content of api.ProfilePath or api.BashrcPath, empty when the file does not
 // exist) with the marked block at its top, so the file's own lines and the user's start-up files come after it
 // and win. A block that is there already is replaced; every other line is kept as it is.
 func PromptHookSet(existing string) (string, error) {
-	rest, _, err := splitPromptBlock(existing)
+	before, after, _, err := splitPromptBlock(existing)
 	if err != nil {
 		return "", err
 	}
-	return promptBlock() + rest, nil
+	return promptBlock() + before + after, nil
 }
 
 // ShrcHookSet returns existing (the content of api.ShrcPath, empty when the file does not exist) with the marked block
-// that sources api.PromptFile at its END: FreeBSD's root .shrc sets PS1 itself, and the block must come after that line
-// to win. A block that is there already is replaced; without a prompt the block is removed and nothing else changes.
+// that sources api.PromptFile. A file without the block gets it at its END: FreeBSD's root .shrc sets PS1 itself, and
+// the block must come after that line to win. A block that is there already is replaced where it is, because a user's
+// own PS1 goes below it (PromptFile says so) and must stay there. Without a prompt the block is removed and nothing
+// else changes.
 func ShrcHookSet(existing string, withPrompt bool) (string, error) {
-	rest, _, err := splitPromptBlock(existing)
+	before, after, found, err := splitPromptBlock(existing)
 	if err != nil {
 		return "", err
 	}
 	if !withPrompt {
-		return rest, nil
-	}
-	if rest != "" && !strings.HasSuffix(rest, "\n") {
-		rest += "\n"
+		return before + after, nil
 	}
 	// a non-login sh (jailops shell, jexec) reads only $ENV, not /etc/profile and so not the directory profile.d: the
 	// block sources the file that derives the variables of the jail as well, before the prompt file that uses them
-	return rest + promptBegin + "\n" +
+	block := promptBegin + "\n" +
 		"if [ -r " + api.EnvFile + " ]; then . " + api.EnvFile + "; fi\n" +
-		"if [ -r " + api.PromptFile + " ]; then . " + api.PromptFile + "; fi\n" + promptEnd + "\n", nil
+		"if [ -r " + api.PromptFile + " ]; then . " + api.PromptFile + "; fi\n" + promptEnd + "\n"
+	if found {
+		return before + block + after, nil
+	}
+	if before != "" && !strings.HasSuffix(before, "\n") {
+		before += "\n"
+	}
+	return before + block, nil
 }

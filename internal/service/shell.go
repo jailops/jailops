@@ -25,8 +25,8 @@ import (
 // an administrator installs the package in the jail (`jailops exec NAME -- pkg install bash`), and until then
 // `jailops shell` fails with a clear error. At every start JailOps writes the prompt the jail's key names:
 // api.PromptFile, a marked block that sources it at the top of api.ProfilePath and api.BashrcPath (read by bash when
-// it is installed) and at the end of api.ShrcPath (sh). A failure does not fail the start: it is a ShellSetup
-// condition of the jail, and `jailops jail shell-setup` writes the files again.
+// it is installed) and at the end of api.ShrcPath (sh), where a block that is there stays in its place. A failure does
+// not fail the start: it is a ShellSetup condition of the jail, and `jailops jail shell-setup` writes the files again.
 //
 // Existing jails are never changed on their own: their keys are empty, and empty means "leave the files alone".
 // `jailops jail shell-setup NAME` gives such a jail the keys and prompt a new one gets. A changed prompt key is
@@ -226,8 +226,8 @@ func (s *Service) applyPrompt(ctx context.Context, key, ps1 string) ([]string, e
 		}
 		steps = append(steps, "put the jailops block at the top of "+p)
 	}
-	// FreeBSD's sh: root's .shrc sets PS1 after the files of profile.d, so the block that sources the prompt goes at its end
-	// (a jail without a root .shrc has none to hook)
+	// FreeBSD's sh: root's .shrc sets PS1 after the files of profile.d, so the block that sources the prompt goes at its end,
+	// or stays where it is (a jail without a root .shrc has none to hook)
 	if cur, err := f.ReadFile(ctx, root+api.ShrcPath); err == nil {
 		next, err := render.ShrcHookSet(string(cur), withPrompt)
 		if err != nil {
@@ -237,7 +237,7 @@ func (s *Service) applyPrompt(ctx context.Context, key, ps1 string) ([]string, e
 			if err := f.WriteAtomic(ctx, root+api.ShrcPath, []byte(next)); err != nil {
 				return steps, fmt.Errorf("write %s: %w", api.ShrcPath, err)
 			}
-			steps = append(steps, "put the jailops block at the end of "+api.ShrcPath)
+			steps = append(steps, "wrote the jailops block of "+api.ShrcPath)
 		}
 	} else if !notExist(err) {
 		return steps, fmt.Errorf("read %s: %w", api.ShrcPath, err)
@@ -301,12 +301,50 @@ func (s *Service) shellAtStart(ctx context.Context, key string) {
 		return
 	}
 	eff := s.effective(j)
-	if st, m := s.promptState(key, eff), s.shellMark(key); st == "" || (st == m.Applied && m.Format == promptFormat) {
+	if st, m := s.promptState(key, eff), s.shellMark(key); st == "" || promptCurrent(st, m) {
 		return
 	}
 	if err := s.writePromptMark(ctx, key, eff); err != nil {
 		s.log.Warn("prompt", "jail", key, "err", err)
 		s.emitIn(ctx, j.Metadata.Project, "jail-shell-setup-failed", "/api/v1/jails/"+j.Metadata.Name)
+	}
+}
+
+// promptCurrent says whether the files the mark m records are what JailOps writes now for the prompt state st.
+func promptCurrent(st string, m shellMark) bool {
+	return st == m.Applied && m.Format == promptFormat
+}
+
+// promptStale says whether a jail that runs has prompt files older than what JailOps writes now: an earlier release's
+// format, or a jails.prompt_color that changed since. Its next start rewrites them, but jails are not stopped for an
+// upgrade, so the doctor and the audit name it. A jail whose last writing failed has the ShellSetup condition instead.
+func (s *Service) promptStale(ctx context.Context, key string, j api.Jail) bool {
+	if j.Spec.OS != api.OSFreeBSD {
+		return false
+	}
+	st, m := s.promptState(key, s.effective(j)), s.shellMark(key)
+	return st != "" && m.Error == "" && !promptCurrent(st, m) && s.jailRunning(ctx, key)
+}
+
+// doctorPrompt names the running jails whose prompt files are older than what JailOps writes now (promptStale).
+func (s *Service) doctorPrompt(ctx context.Context, c *checkSet) {
+	s.mu.RLock()
+	keys := sortedKeys(s.jails)
+	jails := make([]api.Jail, len(keys))
+	for i, k := range keys {
+		jails[i] = s.jails[k].jail
+	}
+	s.mu.RUnlock()
+	var names, fixes []string
+	for i, j := range jails {
+		if s.promptStale(ctx, keys[i], j) {
+			names = append(names, j.Metadata.Project+"/"+j.Metadata.Name)
+			fixes = append(fixes, "jailops jail shell-setup "+j.Metadata.Name+" --project "+j.Metadata.Project)
+		}
+	}
+	if len(names) > 0 {
+		c.add("jail.prompt", api.DoctorInfo, "running jails with prompt files older than what JailOps writes now (an earlier release, or a changed jails.prompt_color); they get new ones at their next start: "+strings.Join(names, ", "),
+			strings.Join(fixes, "; ")+" rewrites them now, without a restart")
 	}
 }
 

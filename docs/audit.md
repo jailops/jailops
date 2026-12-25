@@ -79,7 +79,7 @@ never counts as a finding: not in the numbers of the summary, not in the exit st
 | `periodic.output` | periodic mails its reports to root instead of writing them to `/var/log` |
 | `cron.jitter` | `cron_flags` without `-J`: the jobs of root, periodic among them, start at the same second in every jail of the host |
 | `rc.conf` | knobs of `rc.conf` that do nothing in a jail (their `rc.d` script carries the `nojail` keyword, or the kernel is the host's: `ntpd_enable`, `devd_enable`, `kld_list`, `dumpdev`, `powerd_enable`, ...), and `sendmail_enable="YES"` |
-| `shell.prompt` | root's shell is not the one of the jail's spec, or `/root/.shrc` does not read the JailOps prompt ([shell.md](shell.md)) |
+| `shell.prompt` | root's shell is not the one of the jail's spec, `/root/.shrc` does not read the JailOps prompt, or the running jail's prompt files are older than what JailOps writes now ([shell.md](shell.md)) |
 | `hosts.block` | the JailOps block of `/etc/hosts` does not resolve the jail's name to its addresses |
 | `volumes.nosuid` | a nullfs mount in the running jail without `nosuid` (JailOps mounts its volumes with it) |
 | `disk.limit` | the jail has no `resources.disk` |

@@ -75,6 +75,7 @@ func (s *Service) JailAudit(ctx context.Context, name string, suggest bool) (api
 		Vulns: vulns}
 	if running {
 		in.Processes = s.jailProcesses(actx, key)
+		in.PromptStale = s.promptStale(actx, key, j)
 	}
 	in.Hostname = j.Spec.Hostname
 	if in.Hostname == "" {

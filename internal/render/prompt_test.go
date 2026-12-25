@@ -366,6 +366,43 @@ func TestShrcHookSetAppendsTheBlockAfterTheFilesOwnLines(t *testing.T) {
 	if _, err := ShrcHookSet(promptBegin+"\nx\n", true); err == nil {
 		t.Fatal("a block without an end is an error")
 	}
+	// a file without a final line break gets one before the block
+	if got, _ := ShrcHookSet("PS1='x'", true); !strings.HasPrefix(got, "PS1='x'\n"+promptBegin+"\n") {
+		t.Fatalf("%q", got)
+	}
+}
+
+// A block that is there stays where it is: docs/shell.md tells the user to set a PS1 of their own below it, and every
+// shell-setup, prompt change and upgrade rewrites the block, so moving it to the end would put the user's PS1 above it.
+func TestShrcHookSetKeepsTheBlockWhereItIs(t *testing.T) {
+	block, err := ShrcHookSet("", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := "PS1=\"\\u@\\h:\\w \\$ \"\n\n"
+	after := "\n# my own prompt\nPS1='mine$ '\n"
+	file := before + block + after
+	got, err := ShrcHookSet(file, true)
+	if err != nil || got != file {
+		t.Fatalf("a current block in the middle changes nothing:\n%s %v", got, err)
+	}
+	// an older block is rewritten in its place, the lines before and after it stay where they are
+	old := promptBegin + "\nif [ -r /old/prompt.sh ]; then . /old/prompt.sh; fi\n" + promptEnd + "\n"
+	got, err = ShrcHookSet(before+old+after, true)
+	if err != nil || got != file {
+		t.Fatalf("the older block is not rewritten in place:\n%s %v", got, err)
+	}
+	if again, _ := ShrcHookSet(got, true); again != got {
+		t.Fatalf("a second run changes the file:\n%s", again)
+	}
+	// without a prompt the block goes and the user's lines stay as they are
+	if none, _ := ShrcHookSet(file, false); none != before+after {
+		t.Fatalf("%q", none)
+	}
+	// a block at the top stays at the top
+	if top, _ := ShrcHookSet(old+after, true); top != block+after {
+		t.Fatalf("%q", top)
+	}
 }
 
 // With the variables of a jail set, the tag and the values are in the PS1 text the file leaves: FreeBSD's sh expands

@@ -131,3 +131,6 @@ func SetShellFormat(s *Service, key string, format int) {
 
 // SetBackupAdmin wires the key and run side of the backup service, as a daemon with a backup section does.
 func SetBackupAdmin(s *Service, a BackupAdmin) { s.d.BackupAdmin = a }
+
+// SetPromptColor sets jails.prompt_color of the daemon's configuration.
+func SetPromptColor(s *Service, c int) { s.d.JailPromptColor = c }

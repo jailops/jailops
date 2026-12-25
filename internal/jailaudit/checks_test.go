@@ -394,3 +394,19 @@ func TestCheckReposOnlyNamesUnsignedPlainHTTP(t *testing.T) {
 		}
 	}
 }
+
+// Prompt files older than what JailOps writes now are a note with the command that rewrites them; the prompt none
+// passes without claiming a prompt.
+func TestShellPromptStale(t *testing.T) {
+	in := freshJail()
+	in.PromptStale = true
+	c := results(in, true)["shell.prompt"]
+	if c.Result != api.AuditInfo || !strings.Contains(c.Detail, "older") || c.Fix != "jailops jail shell-setup web rewrites them now, without a restart" {
+		t.Fatalf("%+v", c)
+	}
+	in = freshJail()
+	in.Prompt = api.PromptNone
+	if c := results(in, true)["shell.prompt"]; c.Result != api.AuditPass || strings.Contains(c.Detail, "with the JailOps prompt") {
+		t.Fatalf("%+v", c)
+	}
+}

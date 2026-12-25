@@ -48,6 +48,7 @@ func (s *Service) Doctor(ctx context.Context) api.DoctorReport {
 	s.doctorVolumes(ctx, c)
 	s.doctorUpgradeState(c)
 	s.doctorAudit(c)
+	s.doctorPrompt(ctx, c)
 	s.doctorHostDirs(ctx, c)
 	s.doctorLeftovers(ctx, c)
 	s.doctorDelegation(ctx, c)
