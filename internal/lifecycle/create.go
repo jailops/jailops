@@ -206,6 +206,10 @@ func (s *Service) planCreate(ctx context.Context, j api.Jail, recovering bool) (
 								return err
 							}
 						}
+						// pkg fetches no file listing of the repositories, also when the image is older than the line
+						if err := imagegen.EnsureRwhichOff(ctx, s.Files, rootMP); err != nil {
+							return err
+						}
 					}
 					// the release the jail starts at; an upgrade in place changes it (PropFreeBSDVersion)
 					if b, err := s.Files.ReadFile(ctx, path.Join(rootMP, "bin/freebsd-version")); err == nil {

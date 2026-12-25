@@ -32,6 +32,10 @@ type FirewallTestResult struct {
 	Cases   []FirewallTestCase `json:"cases"`
 	// Caveats say what the answer does not cover. A pass is a pass for a new connection, as far as these allow.
 	Caveats []string `json:"caveats,omitempty"`
+	// Hints name, for a hop that no rule decides (the default blocks it), the policies of the project that would allow
+	// it but that the jail does not use, and the command that attaches each: a policy written for the connection and
+	// never attached is the usual reason. At most a few are named.
+	Hints []string `json:"hints,omitempty"`
 }
 
 // FirewallTestCase is the test of one pair of addresses.

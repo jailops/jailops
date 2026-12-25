@@ -784,6 +784,7 @@ export interface FirewallTestResult {
   verdict: string
   cases: FirewallTestCase[]
   caveats?: string[]
+  hints?: string[]
 }
 
 export interface FirewallTestRule {

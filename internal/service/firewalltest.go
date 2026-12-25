@@ -136,6 +136,35 @@ func (s *Service) FirewallTest(ctx context.Context, req api.FirewallTestRequest)
 
 	res := api.FirewallTestResult{Verdict: api.TestPass}
 	insideCaveat := false
+	unattached := map[string][]unattachedPolicy{}
+	hinted := map[string]bool{}
+	// hint names the unattached policies of the project that would pass a packet the default blocks at a jail's hook.
+	hint := func(j api.Jail, pkt fwsim.Packet, h fwsim.Hook) {
+		if j.Metadata.Project != project {
+			return
+		}
+		key := jailKey(j)
+		cands, ok := unattached[key]
+		if !ok {
+			cands = s.unattachedPolicies(ctx, j, refs)
+			unattached[key] = cands
+		}
+		for _, u := range cands {
+			r := fwsim.Evaluate(u.anchor, pkt, h)
+			if r.Verdict != fwsim.Pass || r.Rule == nil || r.Rule.Origin.Policy != u.name {
+				continue
+			}
+			where := "is attached to no jail"
+			if u.used {
+				where = "is not attached to " + j.Metadata.Name
+			}
+			text := fmt.Sprintf("policy %s rule %d would allow this but %s: jailops firewall policy attach %s %s", u.name, r.Rule.Origin.RuleNo, where, u.name, j.Metadata.Name)
+			if !hinted[text] && len(res.Hints) < maxHints {
+				hinted[text] = true
+				res.Hints = append(res.Hints, text)
+			}
+		}
+	}
 	for _, fam := range []string{"inet", "inet6"} {
 		if req.Family == "4" && fam != "inet" || req.Family == "6" && fam != "inet6" {
 			continue
@@ -181,6 +210,10 @@ func (s *Service) FirewallTest(ctx context.Context, req api.FirewallTestRequest)
 							Name: sk.Rule.Origin.RuleName, Comment: sk.Rule.Origin.Comment, PF: an.Lines[sk.Rule.Line]}})
 					}
 					c.Hops = append(c.Hops, hop)
+					// the default blocks it (a hook of an uplink or a tunnel has no default rule: nothing matched there)
+					if r.Verdict == fwsim.Block && (r.Rule == nil || r.Rule.Origin.Stage == render.StageDefault) {
+						hint(*j, pkt, h)
+					}
 					if r.Verdict != fwsim.Pass {
 						c.Verdict = string(r.Verdict)
 						return false, nil
@@ -282,6 +315,47 @@ func (s *Service) FirewallTest(ctx context.Context, req api.FirewallTestRequest)
 	res.Caveats = append(caveats, testCaveats(src, dst)...)
 	res.Caveats = append(res.Caveats, s.emptyRefCaveats(project, src.jail, dst.jail)...)
 	return res, nil
+}
+
+// maxHints bounds the hints of one firewall test.
+const maxHints = 3
+
+// unattachedPolicy is a policy of the project that a jail does not use, with the jail's anchor as it would be with it.
+type unattachedPolicy struct {
+	name   string
+	used   bool // another jail uses it
+	anchor *render.Anchor
+}
+
+// unattachedPolicies are the policies of a jail's project that its effective list and the project's mandatory list do
+// not name, each with the anchor the renderer builds for the jail once the policy is attached. A policy that an
+// application manages is attached by the application, not by hand, and is left out.
+func (s *Service) unattachedPolicies(ctx context.Context, j api.Jail, refs fwRefs) []unattachedPolicy {
+	project := j.Metadata.Project
+	objs, err := s.polKind.p(project).list()
+	if err != nil {
+		return nil
+	}
+	eff := s.effective(j)
+	var out []unattachedPolicy
+	for _, o := range objs {
+		n := o.Meta.Name
+		use := s.policyUse(project, n)
+		if o.Meta.ManagedBy != "" || use.Mandatory || slices.Contains(eff.Firewall.Policies, n) {
+			continue
+		}
+		// the jail as it would be with the policy attached: its effective spec, so that its profiles' policies stay
+		with := j
+		with.Spec = eff
+		with.Spec.Profiles = nil
+		with.Spec.Firewall.Policies = append(slices.Clone(eff.Firewall.Policies), n)
+		b, err := s.buildJail(ctx, with, refs)
+		if err != nil || b.desired.Anchor == nil {
+			continue
+		}
+		out = append(out, unattachedPolicy{name: n, used: len(use.UsedBy) > 0, anchor: b.desired.Anchor})
+	}
+	return out
 }
 
 // emptyRefCaveats say which rules of the policies the tested jails use name a jail that does not exist: the table is

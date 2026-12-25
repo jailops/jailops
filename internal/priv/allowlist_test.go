@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -106,6 +107,10 @@ func TestRunnerGuard(t *testing.T) {
 	last := e.runner.Calls()[len(e.runner.Calls())-1].Cmd
 	if last.Name != "/usr/sbin/pkg" || last.Timeout != 3600*1e9 {
 		t.Errorf("ran %+v", last)
+	}
+	// pkg fetches no file listing of the repositories for JailOps (pkg reads its options from the environment too)
+	if !slices.Contains(last.Env, "PKG_RWHICH_DATABASE=NO") || !slices.Contains(last.Env, "LC_ALL=C") {
+		t.Errorf("the environment of pkg: %q", last.Env)
 	}
 	if _, err := r.Run(ctx, run.Cmd{Name: "pkg", Args: []string{"-r", root, "info"}, Env: []string{"LD_PRELOAD=/x"}}); !api.IsCode(err, api.CodeInvalid) {
 		t.Errorf("env: %v", err)

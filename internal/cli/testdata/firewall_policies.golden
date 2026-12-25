@@ -1,30 +1,38 @@
 $ jailops firewall policy create floor
 firewall policy/floor created
+! note: policy floor is used by no jail; its rules apply once it is attached: jailops firewall policy attach floor JAIL
 
 $ jailops firewall rule add floor in --action allow --proto tcp --port 22 --comment ssh
 firewall policy/floor: rule 1 added: allow in tcp port 22
 ! note: without --from the rule is for the jail's link (the project's jails and the host); to let the Internet in name a source, --from any, or use: jailops expose JAIL PORTS
+! note: policy floor is used by no jail; its rules apply once it is attached: jailops firewall policy attach floor JAIL
 
 $ jailops firewall policy create monitoring
 firewall policy/monitoring created
+! note: policy monitoring is used by no jail; its rules apply once it is attached: jailops firewall policy attach monitoring JAIL
 
 $ jailops firewall rule add monitoring in --action allow --proto tcp --port 22 --comment ssh
 firewall policy/monitoring: rule 1 added: allow in tcp port 22
 ! note: without --from the rule is for the jail's link (the project's jails and the host); to let the Internet in name a source, --from any, or use: jailops expose JAIL PORTS
+! note: policy monitoring is used by no jail; its rules apply once it is attached: jailops firewall policy attach monitoring JAIL
 
 $ jailops firewall policy create postgres
 firewall policy/postgres created
+! note: policy postgres is used by no jail; its rules apply once it is attached: jailops firewall policy attach postgres JAIL
 
 $ jailops firewall rule add postgres in --action allow --proto tcp --port 22 --comment ssh
 firewall policy/postgres: rule 1 added: allow in tcp port 22
 ! note: without --from the rule is for the jail's link (the project's jails and the host); to let the Internet in name a source, --from any, or use: jailops expose JAIL PORTS
+! note: policy postgres is used by no jail; its rules apply once it is attached: jailops firewall policy attach postgres JAIL
 
 $ jailops firewall policy create ssh-office
 firewall policy/ssh-office created
+! note: policy ssh-office is used by no jail; its rules apply once it is attached: jailops firewall policy attach ssh-office JAIL
 
 $ jailops firewall rule add ssh-office in --action allow --proto tcp --port 22 --comment ssh
 firewall policy/ssh-office: rule 1 added: allow in tcp port 22
 ! note: without --from the rule is for the jail's link (the project's jails and the host); to let the Internet in name a source, --from any, or use: jailops expose JAIL PORTS
+! note: policy ssh-office is used by no jail; its rules apply once it is attached: jailops firewall policy attach ssh-office JAIL
 
 $ jailops jail create db --image freebsd-15 --storage default --network lan --firewall-policy postgres --firewall-policy ssh-office
 jail/db created

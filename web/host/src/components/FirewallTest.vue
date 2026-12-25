@@ -250,6 +250,10 @@ const endName = (v: string): string => (v === 'host' ? s.fwtest.host : endValue(
             </ol>
           </div>
         </article>
+        <div v-if="result.hints?.length" class="panel" data-test="fwtest-hints">
+          <header><h3>{{ s.fwtest.hints }}</h3></header>
+          <div class="body"><ul class="ft-caveats"><li v-for="(h, i) in result.hints" :key="i">{{ h }}</li></ul></div>
+        </div>
         <div v-if="result.caveats?.length" class="panel" data-test="fwtest-caveats">
           <header><h3>{{ s.fwtest.notCovered }}</h3></header>
           <div class="body"><ul class="ft-caveats"><li v-for="(c, i) in result.caveats" :key="i">{{ c }}</li></ul></div>

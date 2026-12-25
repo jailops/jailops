@@ -99,3 +99,28 @@ func TestFirewallTestCompletion(t *testing.T) {
 		}
 	}
 }
+
+// A policy written for a connection and never attached opens nothing: 'policy create' and 'rule add' say that no jail
+// uses it, 'firewall test' names it when the default blocks the connection, and 'firewall show' names it, also for a jail
+// that has only the project's mandatory policy.
+func TestFirewallTestNamesAnUnattachedPolicy(t *testing.T) {
+	h := newHarness(t)
+	h.seed()
+	h.srv.SeedImage(api.Image{Metadata: api.ObjectMeta{Name: "freebsd-151"},
+		Spec: api.ImageSpec{OS: api.OSFreeBSD, Release: "15.1-RELEASE", Arch: "amd64", Source: api.ImageSource{Type: "pkgbase"}}})
+	h.srv.SeedGeneration("freebsd-151")
+	tr := h.transcript()
+	tr.ok("jail", "create", "db", "--image", "freebsd-151", "--network", "lan", "--storage", "default", "--start")
+	tr.ok("jail", "create", "web", "--image", "freebsd-151", "--network", "lan", "--storage", "default", "--start")
+	tr.ok("firewall", "policy", "create", "floor", "--default-in", "deny")
+	tr.ok("firewall", "policy", "attach", "floor", "--mandatory")
+	tr.ok("firewall", "address-set", "create", "pg-allow", "--address", "jail:web", "--comment", "the web jail")
+	tr.ok("firewall", "policy", "create", "postgres", "--comment", "PostgreSQL for the web jail")
+	tr.ok("firewall", "rule", "add", "postgres", "in", "--proto", "tcp", "--from", "set:pg-allow", "--port", "5432", "--comment", "who may reach PostgreSQL")
+	tr.do("", "firewall", "test", "--from", "jail:web", "--to", "jail:db", "--port", "5432")
+	tr.ok("firewall", "show", "db")
+	tr.ok("firewall", "policy", "attach", "postgres", "db")
+	tr.do("", "firewall", "test", "--from", "jail:web", "--to", "jail:db", "--port", "5432")
+	tr.ok("firewall", "rule", "add", "postgres", "in", "--proto", "tcp", "--from", "set:pg-allow", "--port", "5433", "--comment", "the replica")
+	tr.golden("firewall_test_unattached")
+}

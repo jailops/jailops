@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strconv"
@@ -88,6 +89,23 @@ jailops firewall address-set create office --comment "the office"
 jailops firewall address-set add office 192.0.2.0/24
 jailops firewall validate -f policy.yaml`, "fw")
 	pd := policyDesc()
+	pd.afterCreate = func(*cobra.Command) func(context.Context, string) error {
+		return func(ctx context.Context, name string) error {
+			if a.quiet || a.dryRun {
+				return nil
+			}
+			c, err := a.connect(ctx)
+			if err != nil {
+				return err
+			}
+			if p, err := c.Firewall().Policies().Get(ctx, name); err == nil {
+				if n := unusedPolicyNote(p); n != "" {
+					fprintf(a.env.Stderr, "note: %s\n", n)
+				}
+			}
+			return nil
+		}
+	}
 	pc := group("policy", "Manage firewall policies", "Create, inspect, edit and delete firewall policies, attach one to jails or detach it (one policy at a time), and list which policy is attached to which jail.",
 		"jailops firewall policy list\njailops firewall policy show web\njailops firewall policy attach web-public web\njailops firewall policy attachments", "policies")
 	crudCommands(a, pc, pd, `Create a firewall policy, empty or from a file. A policy is made of rules, added one at a time with

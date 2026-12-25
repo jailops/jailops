@@ -1732,6 +1732,7 @@ export const en = {
     skipped: 'Rules passed over',
     drift: 'The rules loaded in pf differ from the rendered ones: the answer is about the rendered rules.',
     notCovered: 'Not covered',
+    hints: 'Policies that would allow it',
     error: 'The test could not be run',
     reload: 'Run again',
     noCases: 'The server returned no case: the two ends have no address family in common.',

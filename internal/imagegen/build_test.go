@@ -32,12 +32,16 @@ func TestBuildFirstAndNext(t *testing.T) {
 			t.Fatalf("property %s missing", p)
 		}
 	}
-	// the files staged in the root (rc.conf, periodic.conf and the two repository files too); work dir cleaned
-	if len(w.Files.Paths()) != 6 || !slices.Contains(w.Files.Paths(), "/jailops/images/fb/staging-g1/usr/local/etc/pkg/repos/FreeBSD-base.conf") {
+	// the files staged in the root (rc.conf, periodic.conf, pkg.conf and the two repository files too); work dir cleaned
+	if len(w.Files.Paths()) != 7 || !slices.Contains(w.Files.Paths(), "/jailops/images/fb/staging-g1/usr/local/etc/pkg/repos/FreeBSD-base.conf") {
 		t.Fatal(w.Files.Paths())
 	}
 	if b, _ := w.Files.ReadFile(bg, "/jailops/images/fb/staging-g1/usr/local/etc/pkg/repos/FreeBSD-base.conf"); !strings.Contains(string(b), "FreeBSD-base: { enabled: no }") {
 		t.Fatalf("%q", b)
+	}
+	// pkg inside the jail fetches no file listing of the repositories
+	if b, _ := w.Files.ReadFile(bg, "/jailops/images/fb/staging-g1/usr/local/etc/pkg.conf"); string(b) != PkgConfRwhichOff {
+		t.Fatalf("pkg.conf: %q", b)
 	}
 	// the minimal jail set ships no /home: the image makes it
 	if ok, _ := w.Files.Exists(bg, "/jailops/images/fb/staging-g1/home"); !ok {
@@ -314,3 +318,21 @@ func TestBuildSourcesAlpineDebian(t *testing.T) {
 
 var _ = fault.ErrInjected
 var _ = time.Now
+
+// The line that turns pkg's file listing off is added to a pkg.conf that lacks a setting of it, after what is there;
+// a file that sets it, in any spelling, is left as it is.
+func TestWithRwhichOff(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{"", PkgConfRwhichOff},
+		{"ALIAS {\n  ls = \"info\";\n}\n", "ALIAS {\n  ls = \"info\";\n}\n" + PkgConfRwhichOff},
+		{"FETCH_RETRY = 5;", "FETCH_RETRY = 5;\n" + PkgConfRwhichOff},
+		{"#PKG_RWHICH_DATABASE = yes;\n", "#PKG_RWHICH_DATABASE = yes;\n" + PkgConfRwhichOff},
+		{"PKG_RWHICH_DATABASE = yes;\n", "PKG_RWHICH_DATABASE = yes;\n"},
+		{"  pkg_rwhich_database: false\n", "  pkg_rwhich_database: false\n"},
+	} {
+		got, changed := WithRwhichOff([]byte(c.in))
+		if string(got) != c.want || changed != (c.in != c.want) {
+			t.Errorf("%q: %q %v, want %q", c.in, got, changed, c.want)
+		}
+	}
+}

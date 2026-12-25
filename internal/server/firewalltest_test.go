@@ -1,6 +1,7 @@
 package server_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -342,5 +343,93 @@ func TestFirewallTestMeetsTheUplinkOfAJailFromOutside(t *testing.T) {
 	}
 	if !found {
 		t.Error("doctor has no jails.exposed line")
+	}
+}
+
+// A connection that the default blocks names the policy of the project that would allow it but that no jail uses, and
+// how to attach it; 'firewall show' names it too. A hop that a rule blocks names none: attaching a policy does not undo
+// a deny rule.
+func TestFirewallTestNamesAnUnattachedPolicyThatWouldAllow(t *testing.T) {
+	e := seeded(t)
+	c := ctxT(t)
+	fw := e.Admin.Firewall()
+	mk := func(name string, spec api.FirewallPolicySpec) {
+		t.Helper()
+		if _, err := fw.Policies().Create(c, api.FirewallPolicy{Metadata: api.ObjectMeta{Name: name}, Spec: spec}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mk("floor", api.FirewallPolicySpec{DefaultIn: "deny", Rules: []api.FirewallRule{
+		{Action: "deny", Direction: "in", Proto: "tcp", Ports: []string{"6000"}, Comment: "never X11"}}})
+	p, err := e.Admin.Projects().Get(c, "alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Spec.FirewallPolicies = []string{"floor"}
+	if _, err := e.Admin.Projects().Update(c, "alpha", p, ""); err != nil {
+		t.Fatal(err)
+	}
+	startJailIn(t, e.Admin, dtest.WebJailOn("web", "lan"))
+	startJailIn(t, e.Admin, dtest.WebJailOn("db", "lan"))
+	if _, err := fw.AddressSets().Create(c, api.AddressSet{Metadata: api.ObjectMeta{Name: "pg-allow"},
+		Spec: api.AddressSetSpec{Addresses: []api.AddressEntry{{Address: "jail:web", Comment: "the web jail"}}}}); err != nil {
+		t.Fatal(err)
+	}
+	mk("postgres", api.FirewallPolicySpec{Rules: []api.FirewallRule{
+		{Action: "allow", Direction: "in", Proto: "tcp", From: []string{"set:pg-allow"}, Ports: []string{"5432"}, Comment: "who may reach PostgreSQL"},
+		{Action: "allow", Direction: "in", Proto: "tcp", From: []string{"set:pg-allow"}, Ports: []string{"6000"}, Comment: "blocked by the floor"}}})
+	test := func(port int) api.FirewallTestResult {
+		t.Helper()
+		res, err := fw.Test(c, api.FirewallTestRequest{From: "jail:web", To: "jail:db", Port: port})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	want := "policy postgres rule 1 would allow this but is attached to no jail: jailops firewall policy attach postgres db"
+	res := test(5432)
+	if last := res.Cases[0].Hops[len(res.Cases[0].Hops)-1]; res.Verdict != api.TestBlock || last.DecidedBy == nil || last.DecidedBy.Stage != "default" {
+		t.Fatalf("web -> db:5432 is blocked by the default: %+v", res)
+	}
+	if len(res.Hints) != 1 || res.Hints[0] != want {
+		t.Fatalf("hints of web -> db:5432: %q", res.Hints)
+	}
+	// no policy allows 5433; the floor's deny rule decides 6000 although postgres allows it
+	for _, port := range []int{5433, 6000} {
+		if res := test(port); res.Verdict != api.TestBlock || len(res.Hints) != 0 {
+			t.Fatalf("web -> db:%d: %s %q", port, res.Verdict, res.Hints)
+		}
+	}
+	r, err := e.Admin.Jails().Reach(c, "db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	note := "policy postgres has allow in rules but is attached to no jail: jailops firewall policy attach postgres db"
+	if !slices.Contains(r.Notes, note) {
+		t.Fatalf("show db says nothing of postgres: %q", r.Notes)
+	}
+
+	// attached, it lets web in; nothing is hinted any more, here or in show
+	db, err := e.Admin.Jails().Get(c, "db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Spec.Firewall.Policies = []string{"postgres"}
+	if _, err := e.Admin.Jails().Update(c, "db", db, ""); err != nil {
+		t.Fatal(err)
+	}
+	if res := test(5432); res.Verdict != api.TestPass || len(res.Hints) != 0 {
+		t.Fatalf("web -> db:5432 once attached: %s %q", res.Verdict, res.Hints)
+	}
+	for _, j := range []string{"db", "web"} {
+		r, err := e.Admin.Jails().Reach(c, j)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, n := range r.Notes {
+			if strings.Contains(n, "postgres") {
+				t.Fatalf("show %s still names postgres: %q", j, n)
+			}
+		}
 	}
 }

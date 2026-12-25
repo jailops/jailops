@@ -1,6 +1,8 @@
 package fake
 
 import (
+	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"sort"
@@ -134,6 +136,7 @@ func (s *Server) jailReach(w http.ResponseWriter, r *http.Request) {
 	var out api.JailReach
 	if j != nil {
 		out = s.fakeReach(j.Metadata.Project, j)
+		out.Notes = append(out.Notes, s.unattachedNotes(j)...)
 	}
 	s.mu.Unlock()
 	if j == nil {
@@ -141,6 +144,26 @@ func (s *Server) jailReach(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeSync(w, 200, out)
+}
+
+// unattachedNotes name the policies of the jail's project that have an enabled allow in rule and that no jail uses, at
+// most three, as the daemon does. s.mu is held.
+func (s *Server) unattachedNotes(j *api.Jail) []string {
+	var out []string
+	for _, key := range slices.Sorted(maps.Keys(s.policies.items)) {
+		pol := *s.policies.items[key]
+		if pol.Metadata.Project != j.Metadata.Project || pol.Metadata.ManagedBy != "" || len(out) == 3 {
+			continue
+		}
+		lets := slices.ContainsFunc(pol.Spec.Rules, func(r api.FirewallRule) bool {
+			return !r.Disabled && r.Direction == "in" && r.Action == "allow"
+		})
+		if s.usedBy(&pol); !lets || pol.Status.Mandatory || len(pol.Status.UsedBy) > 0 {
+			continue
+		}
+		out = append(out, fmt.Sprintf("policy %s has allow in rules but is attached to no jail: jailops firewall policy attach %s %s", pol.Metadata.Name, pol.Metadata.Name, j.Metadata.Name))
+	}
+	return out
 }
 
 func (s *Server) exposed(w http.ResponseWriter, r *http.Request) {

@@ -540,6 +540,19 @@ blocked by the default of the anchor, and `other` to `db` port 5432 is blocked t
 project policy. The exit status is 0 pass, 9 block, 8 unknown; 1 to 7 are errors of the command, as for every command. `icmp` and `icmp6` test an echo request unless
 `--icmp-type` names another type, and say so.
 
+**A policy that is attached to no jail.** A policy opens nothing until a jail uses it, and a policy written for a
+connection and never attached is a common reason the connection is blocked. So when the default of an anchor blocks a hop,
+the test runs the same packet through each policy of the project that the jail does not use (its own list, its profiles'
+and the project's mandatory list), and names each one that would allow it, with the command that attaches it (at most
+three, `hints` in the JSON):
+
+    hint: policy postgres rule 1 would allow this but is attached to no jail: jailops firewall policy attach postgres db
+
+A hop that a deny rule blocks gets no hint: attaching another policy does not undo a deny rule. A policy that an
+application manages is attached by the application and is not named. In the same way `jailops firewall show JAIL` adds a note
+for each policy of the project with an `allow in` rule that no jail uses, and `policy create` and `rule add` say
+`note: policy NAME is used by no jail` while that is so.
+
 **Is it applied?** A policy that is stored is not yet in pf: the loop loads it a moment later. `jailops info JAIL` has an
 `Applied` line, and the jail status has the condition `FirewallApplied`, which is true while the kernel has what the policies
 say: pf is enabled and evaluates the anchors (the line `anchor "jailops/*"` is in the main ruleset), the anchor holds the

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -173,6 +174,7 @@ func printFirewallTest(a *app, res api.FirewallTestResult, verbose bool) {
 	if len(res.Cases) > 1 {
 		fprintf(w, "\nVerdict: %s\n", strings.ToUpper(res.Verdict))
 	}
+	printHints(w, res.Hints)
 	fprintf(w, "\n(-v shows the rendered pf rules and what the test does not cover)\n")
 }
 
@@ -230,11 +232,22 @@ func printFirewallTestVerbose(a *app, res api.FirewallTestResult) {
 	if len(res.Cases) > 1 {
 		fprintf(w, "\nVerdict: %s\n", strings.ToUpper(res.Verdict))
 	}
+	printHints(w, res.Hints)
 	if len(res.Caveats) > 0 {
 		fprintf(w, "\nNot covered:\n")
 		for _, c := range res.Caveats {
 			fprintf(w, "  - %s\n", c)
 		}
+	}
+}
+
+// printHints prints the policies of the project that would allow what the default blocked, and how to attach each.
+func printHints(w io.Writer, hints []string) {
+	if len(hints) > 0 {
+		fprintf(w, "\n")
+	}
+	for _, h := range hints {
+		fprintf(w, "hint: %s\n", h)
 	}
 }
 

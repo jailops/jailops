@@ -305,6 +305,15 @@ snapshot and health check as an upgrade (a package already installed answers "no
     jailops jail base add web FreeBSD-ssh --project shop --dry-run
     jailops jail base add web FreeBSD-ssh --project shop
 
+**No file listing of the repositories.** pkg 2.9 downloads the list of every file of every repository (for
+`pkg rwhich`) and recompresses it after each catalogue change: more than a minute of CPU per `pkg update` of every
+jail, for a command a service jail never runs. So the `pkg.conf` of a new jail has `PKG_RWHICH_DATABASE = NO;`
+(added at the end, unless the file already sets it; a jail made from an older image gets it at its creation), and every
+pkg that JailOps runs from the host, with `-r` or `-j`, has the same setting in its environment. `pkg rwhich` then
+finds nothing; `pkg which`, `pkg info -l`, `pkg search` and `pkg install` are unchanged. A jail made earlier gets it
+with the line `PKG_RWHICH_DATABASE = NO;` at the end of its `/usr/local/etc/pkg.conf`; a jail that wants `pkg rwhich`
+sets `PKG_RWHICH_DATABASE = YES;` there instead.
+
 **Who.** Only a global administrator upgrades a jail or adds a base package: `pkg` runs as root of the host against a
 root the jail's administrator controls ([security-model.md](security-model.md#the-in-place-upgrade-of-a-jail)).
 

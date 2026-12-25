@@ -88,7 +88,39 @@ func (s *Service) JailReach(ctx context.Context, name string) (api.JailReach, er
 	if err != nil {
 		return api.JailReach{}, err
 	}
-	return s.reachOf(ctx, j, refs, false), nil
+	r := s.reachOf(ctx, j, refs, false)
+	if r.Error == "" {
+		r.Notes = append(slices.Clone(r.Notes), s.unattachedNotes(j)...)
+	}
+	return r, nil
+}
+
+// unattachedNotes name the policies of the project that let something in (an enabled allow in rule) and that no jail
+// uses, at most maxHints: a policy written for a jail and never attached opens nothing, and the jail's view is where
+// that is looked for.
+func (s *Service) unattachedNotes(j api.Jail) []string {
+	project := j.Metadata.Project
+	objs, err := s.polKind.p(project).list()
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, o := range objs {
+		lets := slices.ContainsFunc(o.Spec.Rules, func(r api.FirewallRule) bool {
+			return !r.Disabled && r.Direction == "in" && r.Action == "allow"
+		})
+		if !lets || o.Meta.ManagedBy != "" {
+			continue
+		}
+		if use := s.policyUse(project, o.Meta.Name); use.Mandatory || len(use.UsedBy) > 0 {
+			continue
+		}
+		if len(out) == maxHints {
+			break
+		}
+		out = append(out, fmt.Sprintf("policy %s has allow in rules but is attached to no jail: jailops firewall policy attach %s %s", o.Meta.Name, o.Meta.Name, j.Metadata.Name))
+	}
+	return out
 }
 
 // reachOf computes the reach of a jail from its rendered anchor. A jail whose anchor cannot be built has Error set.

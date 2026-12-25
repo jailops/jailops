@@ -319,6 +319,9 @@ jailops firewall rule add web in --action allow --proto tcp --from any --port 80
 				fprintf(a.env.Stderr, "note: the rule opens the uplink of the jails with this policy that have a routed address, from %s (review: jailops firewall show JAIL)\n", strings.Join(r.From, ","))
 			}
 		}
+		if n := unusedPolicyNote(p); n != "" && !a.quiet && !a.dryRun {
+			fprintf(a.env.Stderr, "note: %s\n", n)
+		}
 		return nil
 	}
 	return cmd
@@ -659,6 +662,15 @@ func letsInternetIn(r api.FirewallRule) bool {
 }
 
 // policyInternetNotes is internetInNote for a policy that has such a rule, else nothing.
+// unusedPolicyNote says that no jail uses a policy (its own list, a profile or the project's mandatory list): its rules
+// open and close nothing until it is attached. "" for a policy in use and for one an application manages.
+func unusedPolicyNote(p api.FirewallPolicy) string {
+	if len(p.Status.UsedBy) > 0 || p.Status.Mandatory || p.Metadata.ManagedBy != "" {
+		return ""
+	}
+	return fmt.Sprintf("policy %s is used by no jail; its rules apply once it is attached: jailops firewall policy attach %s JAIL", p.Metadata.Name, p.Metadata.Name)
+}
+
 func policyInternetNotes(p api.FirewallPolicy) []string {
 	if slices.ContainsFunc(p.Spec.Rules, letsInternetIn) {
 		return []string{internetInNote}

@@ -3,8 +3,10 @@ package fake
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -86,12 +88,16 @@ func (s *Server) handleFirewallTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := api.FirewallTestCase{Family: fam, From: sa.String(), To: da.String(), Proto: req.Proto, Port: req.Port, ICMPType: req.ICMPType, Verdict: api.TestPass}
+	var hints []string
 	hop := func(side string, j *api.Jail, dir string) bool {
 		h := s.fakeHop(rc.project, j, dir, req, sa, da)
 		h.Side, h.Jail, h.Direction = side, j.Metadata.Name, dir
 		h.Anchor = "jailops/" + rc.project + "/" + j.Metadata.Name
 		c.Hops = append(c.Hops, h)
 		c.Verdict = h.Verdict
+		if h.Verdict == api.TestBlock && h.DecidedBy.Stage == "default" {
+			hints = s.fakeHints(rc.project, j, dir, req, sa, da)
+		}
 		return h.Verdict == api.TestPass
 	}
 	ok := true
@@ -103,13 +109,39 @@ func (s *Server) handleFirewallTest(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = sl
 	_ = dl
-	writeSync(w, 200, api.FirewallTestResult{Verdict: c.Verdict, Cases: []api.FirewallTestCase{c},
+	writeSync(w, 200, api.FirewallTestResult{Verdict: c.Verdict, Cases: []api.FirewallTestCase{c}, Hints: hints,
 		Caveats: append(caveats, "the answer is for a new connection: a connection that is already open (pf keeps its state) is not asked about")})
 }
 
+// fakeHints name the policies of the project that the jail does not use and whose rule would decide the hop for allow,
+// at most three, as the daemon does. s.mu is held.
+func (s *Server) fakeHints(project string, j *api.Jail, pfDir string, req api.FirewallTestRequest, src, dst netip.Addr) []string {
+	var out []string
+	for _, key := range slices.Sorted(maps.Keys(s.policies.items)) {
+		pol := *s.policies.items[key]
+		if pol.Metadata.Project != project || pol.Metadata.ManagedBy != "" {
+			continue
+		}
+		s.usedBy(&pol)
+		if pol.Status.Mandatory || slices.Contains(pol.Status.UsedBy, j.Metadata.Name) {
+			continue
+		}
+		h := s.fakeHop(project, j, pfDir, req, src, dst, pol.Metadata.Name)
+		if h.Verdict != api.TestPass || h.DecidedBy.Policy != pol.Metadata.Name || len(out) == 3 {
+			continue
+		}
+		where := "is attached to no jail"
+		if len(pol.Status.UsedBy) > 0 {
+			where = "is not attached to " + j.Metadata.Name
+		}
+		out = append(out, fmt.Sprintf("policy %s rule %d would allow this but %s: jailops firewall policy attach %s %s", pol.Metadata.Name, h.DecidedBy.Rule, where, pol.Metadata.Name, j.Metadata.Name))
+	}
+	return out
+}
+
 // fakeHop evaluates the policies of one jail for one direction: "in" is what the jail sends (rules with direction out),
-// "out" is what reaches it (rules with direction in).
-func (s *Server) fakeHop(project string, j *api.Jail, pfDir string, req api.FirewallTestRequest, src, dst netip.Addr) api.FirewallTestHop {
+// "out" is what reaches it (rules with direction in). extra are policies evaluated as if the jail used them too.
+func (s *Server) fakeHop(project string, j *api.Jail, pfDir string, req api.FirewallTestRequest, src, dst netip.Addr, extra ...string) api.FirewallTestHop {
 	want := "in"
 	if pfDir == "in" {
 		want = "out"
@@ -119,7 +151,7 @@ func (s *Server) fakeHop(project string, j *api.Jail, pfDir string, req api.Fire
 	if p := s.projects.items[s.projects.keyIn("", project)]; p != nil {
 		project1 = p.Spec.FirewallPolicies
 	}
-	names = append(append(names, project1...), j.Spec.Firewall.Policies...)
+	names = append(append(append(names, project1...), j.Spec.Firewall.Policies...), extra...)
 	// every deny rule of the policies is looked at before any allow rule, and a disabled rule is not looked at
 	for _, deny := range []bool{true, false} {
 		for _, pn := range names {
