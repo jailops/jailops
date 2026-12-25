@@ -30,20 +30,22 @@ func rootFile(t *testing.T, root, rel string) string {
 }
 
 // applyJails plays the commands of a recipe inside a jail: services that run or do not, users that exist, a command
-// that fails on request. A service that is started twice fails, as the rc scripts do.
+// that fails on request. The services answer as rc.subr of FreeBSD 15 does (rcSubr).
 type applyJails struct {
 	mu      sync.Mutex
 	cmds    []string
 	running map[string]bool
 	users   map[string]bool
-	failOn  string
+	// root gives the root of a jail by its key (project_name), where its /etc/rc.conf is read
+	root   func(key string) string
+	failOn string
 	// failOut is what a failing command prints (default: two lines of text)
 	failOut string
 	// onUseradd is called with the name of every user a pw useradd makes (the jail's passwd file is the test's to change)
 	onUseradd func(name string)
 }
 
-func (a *applyJails) fn(_ string, o jailos.ExecOpts) (run.Result, error) {
+func (a *applyJails) fn(key string, o jailos.ExecOpts) (run.Result, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	argv := o.Argv
@@ -61,17 +63,14 @@ func (a *applyJails) fn(_ string, o jailos.ExecOpts) (run.Result, error) {
 			return fail(a.failOut)
 		}
 		return fail("line one\nthe command broke")
-	case len(argv) == 3 && argv[0] == "service" && argv[2] == "status":
-		if !a.running[argv[1]] {
-			return fail(argv[1] + " is not running")
-		}
-	case len(argv) == 3 && argv[0] == "service" && argv[2] == "stop":
-		delete(a.running, argv[1])
+	case len(argv) == 3 && argv[0] == "service":
+		return a.rcSubr(key, argv[1], argv[2])
 	case len(argv) == 5 && argv[0] == "/bin/sh" && argv[3] == "jailops-start": // service start through the fixed wrapper
-		if a.running[argv[4]] {
-			return fail(argv[4] + " already running?")
+		verb := "start"
+		if strings.Contains(argv[2], `"$1" onestart`) {
+			verb = "onestart"
 		}
-		a.running[argv[4]] = true
+		return a.rcSubr(key, argv[4], verb)
 	case len(argv) == 3 && argv[0] == "pw" && argv[1] == "usershow":
 		if !a.users[argv[2]] {
 			return fail("pw: no such user")
@@ -81,6 +80,49 @@ func (a *applyJails) fn(_ string, o jailos.ExecOpts) (run.Result, error) {
 		if a.onUseradd != nil {
 			a.onUseradd(argv[2])
 		}
+	}
+	return run.Result{}, nil
+}
+
+// rcSubr answers status, start and stop and their one* forms as rc.subr of FreeBSD 15.2 does (seen on a VM):
+// status reads the process whatever NAME_enable says; start of a service whose rcvar is off, and stop of one that does
+// not run, print "Cannot ..." and exit 0 without doing anything; the one* forms do not look at the rcvar.
+func (a *applyJails) rcSubr(key, name, verb string) (run.Result, error) {
+	out := func(code int, msg string) (run.Result, error) {
+		if code == 0 {
+			return run.Result{Stdout: []byte(msg + "\n")}, nil
+		}
+		return run.Result{Stderr: []byte(msg + "\n"), ExitCode: code}, fmt.Errorf("exit status %d", code)
+	}
+	enabled := true
+	if a.root != nil {
+		rc, _ := os.ReadFile(filepath.Join(a.root(key), "etc/rc.conf"))
+		enabled = strings.Contains(string(rc), name+`_enable="YES"`)
+	}
+	one := strings.HasPrefix(verb, "one")
+	verb = strings.TrimPrefix(verb, "one")
+	running := a.running[name]
+	if !one && !enabled && (verb == "start" || verb == "stop" && !running) {
+		return out(0, fmt.Sprintf("Cannot '%s' %s. Set %s_enable to YES in /etc/rc.conf or use 'one%s' instead of '%s'.", verb, name, name, verb, verb))
+	}
+	switch verb {
+	case "status":
+		if running {
+			return out(0, name+" is running as pid 1264.")
+		}
+		return out(1, name+" is not running.")
+	case "start":
+		if running {
+			return out(1, name+" already running?  (pid=1264).")
+		}
+		a.running[name] = true
+		return out(0, "Starting "+name+".")
+	case "stop":
+		if !running {
+			return out(1, name+" not running? (check /var/run/"+name+".pid).")
+		}
+		delete(a.running, name)
+		return out(0, "Stopping "+name+".")
 	}
 	return run.Result{}, nil
 }
@@ -97,12 +139,19 @@ func (a *applyJails) ran(sub string) int {
 	return n
 }
 
+func newApplyJails(e *dtest.Env) *applyJails {
+	return &applyJails{running: map[string]bool{}, users: map[string]bool{}, root: func(key string) string {
+		project, jail, _ := strings.Cut(key, "_")
+		return e.JailRootDir(project, jail)
+	}}
+}
+
 // applyEnv is a running web jail with a root that has a user the recipes name.
 func applyEnv(t *testing.T) (*dtest.Env, *applyJails) {
 	t.Helper()
 	e := dtest.New(t, dtest.Options{})
 	e.Seed()
-	aj := &applyJails{running: map[string]bool{}, users: map[string]bool{}}
+	aj := newApplyJails(e)
 	e.Jails.SetExecFn(aj.fn)
 	ctx := context.Background()
 	op, err := e.Admin.Jails().Create(ctx, dtest.WebJail("web"))
@@ -236,7 +285,7 @@ func TestApplyDryRunChangesAndRunsNothing(t *testing.T) {
 		t.Fatalf("%s\n%v", got, res.Lines())
 	}
 	for _, cmd := range aj.cmds {
-		if !strings.HasSuffix(cmd, " status") {
+		if !strings.HasSuffix(cmd, " onestatus") {
 			t.Errorf("a dry run ran %q in the jail", cmd)
 		}
 	}
@@ -291,6 +340,51 @@ func TestApplyServiceAlreadyRunning(t *testing.T) {
 	res, err := applyOp(t, c, api.Recipe{Steps: []api.RecipeStep{{Service: &api.RecipeService{Name: "nginx", Enabled: yes(true), Running: yes(true)}}}}, false)
 	if err != nil || statuses(res) != "changed" || res.Steps[0].Detail != "enabled" || aj.ran("jailops-start") != 0 {
 		t.Fatalf("%+v %v %v", res, err, aj.cmds)
+	}
+}
+
+// running decides the process whatever NAME_enable says, and enabled the next boot: rc.subr answers start of a service
+// whose rcvar is off with "Cannot 'start'" and exit status 0 (rcSubr, as on FreeBSD 15.2), so the step starts with
+// onestart and a service that was not enabled runs afterwards, and a second run and a dry run find nothing to do.
+func TestApplyServiceRunningIsTheProcess(t *testing.T) {
+	e, aj := applyEnv(t)
+	c := e.Client(api.PermOperator)
+	svc := func(enabled, running *bool) api.Recipe {
+		return api.Recipe{Steps: []api.RecipeStep{{Service: &api.RecipeService{Name: "nginx", Enabled: enabled, Running: running}}}}
+	}
+	step := func(r api.Recipe, dry bool, status, detail string) {
+		t.Helper()
+		res, err := applyOp(t, c, r, dry)
+		if err != nil || statuses(res) != status || res.Steps[0].Detail != detail {
+			t.Fatalf("want %s (%s): %+v %v\n%v", status, detail, res.Steps, err, aj.cmds)
+		}
+	}
+	// no rcvar, stopped: running: true starts it, and it runs
+	step(svc(nil, yes(true)), true, "would change", "started")
+	step(svc(nil, yes(true)), false, "changed", "started")
+	if !aj.running["nginx"] {
+		t.Fatalf("reported started, not running: %v", aj.cmds)
+	}
+	step(svc(nil, yes(true)), false, "unchanged", "")
+	step(svc(nil, yes(true)), true, "unchanged", "")
+	// enabled and running, then disabled and stopped in one step
+	step(svc(yes(true), yes(true)), false, "changed", "enabled")
+	step(svc(yes(false), yes(false)), false, "changed", "disabled, stopped")
+	if aj.running["nginx"] {
+		t.Fatal("disabled and reported stopped, still running")
+	}
+	step(svc(yes(false), yes(false)), true, "unchanged", "")
+	// off at boot, running now
+	step(svc(yes(false), yes(true)), false, "changed", "started")
+	if !aj.running["nginx"] || !strings.Contains(rootFile(t, e.JailRootDir("alpha", "web"), "etc/rc.conf"), `nginx_enable="NO"`) {
+		t.Fatalf("running %v: %v", aj.running, aj.cmds)
+	}
+	step(svc(yes(false), yes(true)), false, "unchanged", "")
+	// stopped and enabled from nothing
+	step(svc(nil, yes(false)), false, "changed", "stopped")
+	step(svc(yes(true), yes(true)), false, "changed", "enabled, started")
+	if !aj.running["nginx"] || aj.ran("restart") != 0 {
+		t.Fatalf("%v %v", aj.running, aj.cmds)
 	}
 }
 

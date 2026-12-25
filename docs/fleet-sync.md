@@ -225,8 +225,9 @@ of the requirement, nothing was changed, no record is written, and the next run 
 recipe it stops the later recipes of its jail and the jails that need it; the other jails go on.
 
 **Linux jails.** Recipes are for FreeBSD jails. A Linux jail that lists `recipes:`, or gets them from a profile, is left out of the recipe part of `plan`,
-`sync` and `drift` without an error: it has no recipe item, so it is never drift or `unknown`, and nothing is sent to it. `validate` notes it once for each such
-jail (when the file says `os: linux`; a jail whose OS comes from its image is skipped by sync all the same).
+`sync` and `drift` without an error: it has no recipe item, so it is never drift or `unknown`, and nothing is sent to it. A jail is a Linux jail when its
+image is a Linux image: the daemon gives a jail the OS of its image, so sync and `validate` read the `os` of the image the repository declares, not
+the `os` of the jail file, and a new jail on a Linux image is skipped from the first sync on. `validate` notes it once for each such jail.
 
 **Order and `needs`.** Sync first makes every object of a host (images, networks, policies, volumes, jails), then the recipes, jails in
 the order of `needs` and recipes in list order. A policy rule that names `jail:db` is fine before the jail exists: the API only warns, and it matches

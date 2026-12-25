@@ -263,6 +263,19 @@ func (f *Fleet) ObjectsFor(host string) []*Object {
 	return out
 }
 
+// JailOS is the OS of a jail of the repository on a host. The daemon gives a jail the OS of its image, so it is the OS
+// of the image the repository declares for that host, and what the file says only when no such image is declared.
+func (f *Fleet) JailOS(o *Object, host string) api.OS {
+	js, _ := o.Spec.(api.JailSpec)
+	name := ImageName(js.Image)
+	for _, im := range f.ObjectsFor(host) {
+		if is, ok := im.Spec.(api.ImageSpec); ok && im.Kind == api.KindImage && im.Name == name && is.OS != "" {
+			return is.OS
+		}
+	}
+	return js.OS
+}
+
 func sortedKeys[V any](m map[string]V) []string {
 	out := make([]string, 0, len(m))
 	for k := range m {

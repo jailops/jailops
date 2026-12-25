@@ -110,8 +110,8 @@ func (s *Server) assignJail(j, old *api.Jail) *api.Error {
 }
 
 func (s *Server) initJailStatus(j *api.Jail) {
-	// the server gives a jail the OS of its image
-	if im := s.images.items[imageName(j.Spec.Image)]; j.Spec.OS == "" && im != nil {
+	// the server gives a jail the OS of its image, whatever the request says
+	if im := s.images.items[imageName(j.Spec.Image)]; im != nil {
 		j.Spec.OS = im.Spec.OS
 	}
 	j.Status = api.JailStatus{Power: api.PowerStopped, ImageGeneration: "g1"}

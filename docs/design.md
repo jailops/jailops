@@ -853,7 +853,7 @@ updates:
   RECIPE` (`POST /api/v1/jails/{name}/apply`, operator, extension `jail_apply`) runs a list of steps in order: `package`, `file`,
   `sysrc`, `service` and `run`. It is explicit and repeatable, not a configuration-management system: nothing runs at a
   creation or a start, there is no agent in the jail and no convergence. Every step reads the state (the host's `pkg -j`, the jail
-  root through the helper's file operations, the rc.conf of the jail edited from the host, `service NAME status`) and changes only
+  root through the helper's file operations, the rc.conf of the jail edited from the host, `service NAME onestatus`) and changes only
   what differs, and reports `changed`, `unchanged`, `skipped`, `executed` (a `run` without `creates` or `unless`) or `failed`. A
   failed step stops the run and nothing is undone. `--dry-run` reads the state and runs none of the recipe's commands. The jail is
   never stopped or restarted and its specification is not changed. The files of a recipe are sent with the request, read by the

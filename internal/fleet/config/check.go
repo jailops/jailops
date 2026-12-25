@@ -47,10 +47,24 @@ func (f *Fleet) Check() error {
 		}
 	}
 
-	// Recipes are for FreeBSD jails: sync skips them on a Linux jail, quietly. Said once, here.
+	// Recipes are for FreeBSD jails: sync skips them on a Linux jail, quietly. Said once, here. The OS is the image's,
+	// which the repository declares for every host of the jail (an undeclared image is an error below).
 	for _, o := range f.Objects {
-		if js, ok := o.Spec.(api.JailSpec); ok && o.Kind == api.KindJail && js.OS == api.OSLinux && len(o.Recipes) > 0 {
+		if o.Kind != api.KindJail || len(o.Recipes) == 0 {
+			continue
+		}
+		var linux []string
+		for _, h := range o.Hosts {
+			if f.JailOS(o, h) == api.OSLinux {
+				linux = append(linux, h)
+			}
+		}
+		switch {
+		case len(linux) == 0:
+		case len(linux) == len(o.Hosts):
 			note(o, "jail %s is a Linux jail: its recipes are for FreeBSD jails and sync skips them", o.Name)
+		default:
+			note(o, "jail %s is a Linux jail on %s: its recipes are for FreeBSD jails and sync skips them there", o.Name, strings.Join(linux, ", "))
 		}
 	}
 

@@ -240,9 +240,21 @@ func TestRequirementsAreInTheHashAndTheOfflineCheck(t *testing.T) {
 	}
 }
 
+// The OS of a jail is the OS of its image (the daemon gives it that one): a jail on a Linux image is noted also when its
+// file does not say os: linux, and one on a FreeBSD image is not noted whatever its file says.
 func TestRecipesOfALinuxJailAreNotedOnce(t *testing.T) {
 	d := recipeFleet(t)
-	write(t, d, "projects/w/jails/lin.yaml", "apiVersion: jailops/v1\nkind: Jail\nhosts: [a]\nmetadata:\n  name: lin\nrecipes: [{path: recipes/web}]\nspec: {image: i, os: linux}\n")
+	image := func(name, os string) {
+		write(t, d, "shared/images/"+name+".yaml", "apiVersion: jailops/v1\nkind: Image\nmetadata:\n  name: "+name+"\nspec: {os: "+os+", release: \"1\", arch: amd64, source: {type: minirootfs}}\n")
+	}
+	image("alp", "linux")
+	image("fbsd", "freebsd")
+	jail := func(name, spec string) {
+		write(t, d, "projects/w/jails/"+name+".yaml", "apiVersion: jailops/v1\nkind: Jail\nhosts: [a]\nmetadata:\n  name: "+name+"\nrecipes: [{path: recipes/web}]\nspec: "+spec+"\n")
+	}
+	jail("lin", "{image: alp, os: linux}")
+	jail("img", "{image: alp}")
+	jail("said", "{image: fbsd, os: linux}")
 	recipeJail(t, d, "bsd", "recipes: [{path: recipes/web}]\n")
 	f, err := Load(d)
 	if err != nil {
@@ -255,7 +267,7 @@ func TestRecipesOfALinuxJailAreNotedOnce(t *testing.T) {
 			notes = append(notes, w)
 		}
 	}
-	if len(notes) != 1 || !strings.Contains(notes[0], "lin") || strings.Contains(notes[0], "RISK") {
+	if len(notes) != 2 || !strings.Contains(notes[0], "jail img is") || !strings.Contains(notes[1], "jail lin is") || strings.Contains(strings.Join(notes, ""), "RISK") {
 		t.Fatalf("%v", f.Warnings)
 	}
 }
