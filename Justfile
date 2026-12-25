@@ -116,14 +116,15 @@ gen-ts:
     go run ./scripts/gen-ts
 
 # accept a meant change of the API surface: rewrite the golden files of the freeze and wire tests, the machine output of
-# the commands, the command and flag tree and the generated types. `just freeze sdk` also makes today's client library the baseline of the
-# previous-client test (a break of the client protocol that is meant)
+# the commands, the command and flag tree and the generated types, and keep the baseline of the previous-client test on the
+# client library of the newest release tag. `just freeze sdk` makes today's client library the baseline instead (a break of
+# the client protocol that is meant, before 1.0) until the next release is tagged.
 freeze what="":
     go run ./scripts/gen-ts
     go test ./internal/server -run Freeze -freeze-update -count=1
     go test ./internal/cli -run 'MachineOutput|FreezeCLITree' -update -count=1
     go test ./internal/state -run Freeze -freeze-update -count=1
-    {{ if what == "sdk" { "sh scripts/prev-sdk.sh" } else { "true" } }}
+    sh scripts/prev-sdk.sh {{ if what == "sdk" { "--working-tree" } else { "" } }}
 
 check-ts:
     go run ./scripts/gen-ts -check
@@ -157,8 +158,9 @@ ci: fmt test build-freebsd
 # ── Release ──────────────────────────────────────────────────────────────
 #
 # Two commands and one merge:
-#   1. just release-pr 0.2.0   -> branch release/v0.2.0 with version.txt and, when master lacks it,
-#                                the upgrade fixture of the release before, and a PR (review, full CI)
+#   1. just release-pr 0.2.0   -> branch release/v0.2.0 with version.txt and, when master lacks them,
+#                                the upgrade fixture and the previous-client baseline of the release before, and a PR
+#                                (review, full CI)
 #   2. merge the PR
 #   3. just release 0.2.0      -> waits for CI on master, checks the full run on the tree, signs and pushes the tag, waits for
 #                                the GitHub release, starts the jailops-packages update check and merges its bump PR when it
@@ -191,7 +193,7 @@ release-pr VERSION:
     git show-ref --verify -q "refs/heads/release/v{{VERSION}}" && \
         { echo "x local branch release/v{{VERSION}} left over from a failed run: git checkout master && git branch -D release/v{{VERSION}}"; exit 1; }
     # a failure from here on leaves nothing behind: the branch's changes (version.txt, a fixture) are thrown away with it
-    trap 'git checkout -f master 2>/dev/null; git clean -fdq internal/store/testdata/upgrade 2>/dev/null; git branch -D "release/v{{VERSION}}" 2>/dev/null || true' EXIT
+    trap 'git checkout -f master 2>/dev/null; git clean -fdq internal/store/testdata/upgrade internal/server/testdata/prevsdk 2>/dev/null; git branch -D "release/v{{VERSION}}" 2>/dev/null || true' EXIT
     git checkout -b "release/v{{VERSION}}" origin/master
     # The workflow walkthrough: what master says a jail administrator can do, its steps and the roadmap agree. A task that is
     # missing without a plan stops the release here. The steps run on a FreeBSD host (just e2e-workflows): not here, it takes a while.
@@ -202,12 +204,16 @@ release-pr VERSION:
         scripts/make-upgrade-fixture.sh "$need_fixture"
         git add "internal/store/testdata/upgrade/$need_fixture"
     fi
-    git add version.txt
+    # the previous-client test runs the client library of the release before this one (scripts/prev-sdk.sh: the newest tag)
+    sh scripts/prev-sdk.sh
+    git add version.txt internal/server/testdata/prevsdk
+    baseline=""
+    git diff --cached --quiet -- internal/server/testdata/prevsdk || baseline=", the previous-client baseline of $last"
     git commit -m "Release v{{VERSION}}"
     git push -u origin "release/v{{VERSION}}"
     trap - EXIT
     gh pr create --title "Release v{{VERSION}}" \
-        --body "Bumps version.txt to {{VERSION}}${need_fixture:+, with the upgrade fixture of $need_fixture}. After merge: \`just release {{VERSION}}\` tags master and CI publishes the release." \
+        --body "Bumps version.txt to {{VERSION}}${need_fixture:+, with the upgrade fixture of $need_fixture}${baseline}. After merge: \`just release {{VERSION}}\` tags master and CI publishes the release." \
         || { echo "x branch pushed but PR creation failed: finish with: gh pr create --head release/v{{VERSION}} --title \"Release v{{VERSION}}\""; exit 1; }
     echo "release PR opened: merge it, then run: just release {{VERSION}}"
 
@@ -240,15 +246,21 @@ release VERSION:
     done
     case "$ci" in completed/success/*) echo "CI is green on ${sha:0:7}" ;; *) echo "x CI is not green on ${sha:0:7} (${ci:-no run found})"; exit 1 ;; esac
     # The quick gate is not the release gate: the browsers, the fuzzers and the FreeBSD VMs run at night, by hand and on the release PR.
-    # One of those runs must be green on the tree of this commit (the release PR is a run of it: a squash merge keeps the tree).
+    # One of those runs must be green on the tree of this commit (the release PR is a run of it: a squash merge keeps the tree), and its
+    # FreeBSD VM jobs must have run the gate, the newest supported release (gate= in ci.yml): the run of Sunday and a run by hand with
+    # -f freebsd=15.1 test the release before it, and their job names say so ("FreeBSD 15.1 VM (e2e 1)").
     tree=$(git rev-parse HEAD^{tree})
+    gate=$(sed -n 's/^ *gate=\([0-9][0-9.]*\)$/\1/p' .github/workflows/ci.yml)
+    [ -n "$gate" ] || { echo "x no gate= in .github/workflows/ci.yml"; exit 1; }
     heavy=""
-    for row in $(gh run list --workflow CI --status success --limit 80 --json headSha,event,headBranch --jq '.[] | select(.event == "schedule" or .event == "workflow_dispatch" or (.headBranch | startswith("release/"))) | "\(.headSha)"' | sort -u); do
-        t=$(gh api "repos/{owner}/{repo}/commits/$row" --jq .commit.tree.sha 2>/dev/null || true)
-        if [ "$t" = "$tree" ]; then heavy=$row; break; fi
+    for row in $(gh run list --workflow CI --status success --limit 80 --json headSha,databaseId,event,headBranch --jq '.[] | select(.event == "schedule" or .event == "workflow_dispatch" or (.headBranch | startswith("release/"))) | "\(.headSha):\(.databaseId)"'); do
+        t=$(gh api "repos/{owner}/{repo}/commits/${row%%:*}" --jq .commit.tree.sha 2>/dev/null || true)
+        [ "$t" = "$tree" ] || continue
+        jobs=$(gh run view "${row#*:}" --json jobs --jq '.jobs[] | select(.conclusion == "success") | .name' 2>/dev/null || true)
+        if grep -q "^FreeBSD $gate VM " <<<"$jobs"; then heavy=${row%%:*}; break; fi
     done
     [ -n "$heavy" ] || \
-        { echo "x no full CI run (the FreeBSD VMs, the browsers, the fuzzers) is green on the tree of $(git rev-parse --short HEAD): gh workflow run CI, then gh run watch"; exit 1; }
+        { echo "x no full CI run (the FreeBSD VMs on $gate, the browsers, the fuzzers) is green on the tree of $(git rev-parse --short HEAD): gh workflow run CI, then gh run watch"; exit 1; }
     echo "the full CI run of commit ${heavy:0:7} is green on this tree"
     git tag -s "v{{VERSION}}" -m "v{{VERSION}}"
     git push origin "v{{VERSION}}"

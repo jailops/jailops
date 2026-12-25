@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -181,6 +180,16 @@ func (s *Service) takeTopSample(ctx context.Context) *topSample {
 		racct = v == "1"
 	}
 
+	// without racct the numbers come from ps, which sees nothing of a jail on a host that hides its processes from the
+	// daemon's user: that is said, not shown as a jail without processes
+	hiddenBy := "" // the sysctl that hides them; a sysctl that cannot be read hides nothing here: ps says what it sees
+	if !racct && s.d.HostExec != nil && len(list) > 0 {
+		hctx, cancel := context.WithTimeout(ctx, topCallTimeout)
+		hiddenBy, _ = top.ProcsHidden(hctx, s.d.HostExec)
+		cancel()
+	}
+	hidden := hiddenBy != ""
+
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, topParallel)
 	var mu sync.Mutex
@@ -204,11 +213,13 @@ func (s *Service) takeTopSample(ctx context.Context) *topSample {
 					raw.cpu, raw.procs, raw.rss = &cpu, &p, &m
 				}
 			} else if s.d.HostExec != nil {
-				raw.approximate = true
-				var out []byte
-				if out, err = s.d.HostExec(cctx, "ps", "-ax", "-J", strconv.Itoa(en.jid), "-o", "pcpu=,rss="); err == nil {
-					n, cpu, rss := top.ParsePS(string(out))
-					raw.cpu, raw.procs, raw.rss = &cpu, &n, &rss
+				raw.approximate = true // also when the host hides the processes: the note of the frame says why nothing is shown
+				if !hidden {
+					var out []byte
+					if out, err = top.JailPS(cctx, s.d.HostExec, en.jid, "pcpu", "rss"); err == nil {
+						n, cpu, rss := top.ParsePS(string(out))
+						raw.cpu, raw.procs, raw.rss = &cpu, &n, &rss
+					}
 				}
 			}
 			if err != nil {
@@ -224,6 +235,8 @@ func (s *Service) takeTopSample(ctx context.Context) *topSample {
 	wg.Wait()
 
 	switch {
+	case hidden:
+		smp.notes = append(smp.notes, "racct is off and this host hides the processes of jails from jailopsd ("+hiddenBy+"=0): cpu, memory and processes of jails cannot be read; kern.racct.enable=1 in /boot/loader.conf and a reboot give them")
 	case !racct && len(list) > 0:
 		smp.notes = append(smp.notes, "racct is off: cpu and memory are approximate (from the process list); kern.racct.enable=1 in /boot/loader.conf and a reboot give exact numbers")
 	}

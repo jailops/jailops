@@ -203,7 +203,8 @@ func (a *app) cmdPruneCheck() *cobra.Command {
   owned, undeclared   created by this fleet and removed from the repository;
                       "sync --apply --prune" would delete them
   blocked             owned and undeclared but not deletable: a project that still
-                      holds objects the plan does not delete, or is not empty
+                      holds objects the plan does not delete, or a firewall policy
+                      its project names as mandatory while the project stays
   unmanaged           not owned by this fleet; sync never changes or deletes them
   refused             declared, but a live object of that name belongs to someone else
 

@@ -501,7 +501,8 @@ func TestJailsExecRoundTrip(t *testing.T) {
 	if err != nil || len(list) != 1 {
 		t.Errorf("list %v %v", list, err)
 	}
-	f.jails.ExecFn = func(name string, o jailos.ExecOpts) (run.Result, error) {
+	// a server session runs Exec on its own goroutine and reads ExecFn under the fake's lock
+	f.jails.SetExecFn(func(name string, o jailos.ExecOpts) (run.Result, error) {
 		var in []byte
 		if o.Stdin != nil {
 			in, _ = io.ReadAll(o.Stdin)
@@ -511,7 +512,7 @@ func TestJailsExecRoundTrip(t *testing.T) {
 			return run.Result{ExitCode: 3, Stderr: []byte("boom")}, &run.ExitError{Name: "jexec", Args: o.Argv, Code: 3, Stderr: "boom"}
 		}
 		return run.Result{Stderr: []byte("warn")}, nil
-	}
+	})
 	var out bytes.Buffer
 	res, err := j.Exec(ctx, "alpha_web", jailos.ExecOpts{Argv: []string{"cat"}, Stdin: strings.NewReader("hello"), Stdout: &out})
 	if err != nil || out.String() != "alpha_web:cat:hello|" || string(res.Stderr) != "warn" {

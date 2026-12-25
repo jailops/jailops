@@ -2,8 +2,9 @@
 
 `jailops jail audit NAME` looks at a FreeBSD jail and prints one line per check: `PASS`, `WARN` or `CRITICAL`, what
 it found and, below the table, the fix of each finding. It changes nothing and nothing runs in the jail: the root
-helper reads the jail's root from the host, and pkg reads a copy of its package database. A stopped jail's root is
-mounted for the read and unmounted after it; the jail is never started or stopped.
+helper reads the jail's root from the host, pkg reads a copy of its package database, and the host's ps lists the
+processes of a running jail. A stopped jail's root is mounted for the read and unmounted after it; the jail is never
+started or stopped.
 
     jailops jail audit web
     jailops jail audit web --suggest
@@ -40,8 +41,22 @@ second way to root in it is ever `CRITICAL`.
 | `base.checksums` | a program or library of the base (`/bin`, `/sbin`, `/lib`, `/libexec`, `/usr/bin`, `/usr/sbin`, `/usr/lib`, `/usr/libexec`) whose content differs from what its package recorded, as `pkg check -s` compares; configuration is not compared. A file larger than 256 MiB (a sparse one too) is listed without being read, and one audit reads at most 4 GiB (the rest is counted as not compared) | pkg-check(8) | WARN |
 | `sshd.config` | sshd installed with `PermitRootLogin yes`, `PasswordAuthentication yes`, or keyboard-interactive through PAM, which takes a password and which FreeBSD's sshd has on unless `/etc/ssh/sshd_config` says `KbdInteractiveAuthentication no` or `UsePAM no` | CIS: sshd root login | WARN |
 | `jail.enforce_statfs` | `enforce_statfs` below 2: the jail sees mount points beyond its root. `zfs_delegation` sets 1, which the jail's own dataset needs | Handbook, Jails; jail(8) | WARN |
+| `processes.root` | a process of the running jail that runs as root and is not one of the base's own (`cron`, `syslogd`, `sshd`, `sshd-session`, `daemon`), named with its pids (five per command): a service that runs as root gives an attacker root of the jail through any hole in it, and most services run as a user of their own. A command of `jailops exec`, a shell of `jailops shell`, an ssh login as root and a job cron started are root too while they run. `INFO`, named, for a root process that hands its work to processes of another user (a master and its workers, as nginx, httpd, php-fpm and postfix run); `INFO` for a stopped jail, which has no processes, and when the host does not let the daemon see them (`security.bsd.see_other_uids=0`, `security.bsd.see_other_gids=0` or `security.bsd.see_jail_proc=0`, or the sysctl cannot be read) | the host's ps(1) | WARN |
 
-The jail parameters come from the `jail.conf` JailOps renders for the jail, which is what jail(8) started it with.
+The jail parameters come from the `jail.conf` JailOps renders for the jail, which is what jail(8) started it with. The
+processes are matched by their command name, the name ps(1) shows (`comm`). daemon(8) stays root when it supervises a
+service that runs as its own user (`daemon -u` with `-r` or `-P`, as many `rc.d` scripts start one); the service is a
+process of its own and is checked as one. sshd's part before the login, `sshd-auth`, runs as the user `sshd`. A jail
+has no `init`, `getty` or `devd` of its own: the host runs them.
+
+A root process with a child of another user is a master that dropped its privileges to its workers: it binds a port
+below 1024, which only root may, and the work runs as `www` or the service's own user. That is the design of those
+servers, not a finding: `INFO` names it and neither `jail audit` nor `jailops doctor` warns. A root process without such
+a child is a finding. Its fix is a user for the service where it can run as one: `pw useradd` in the jail and the user
+knob of its `rc.d` script (`NAME_user` in `/etc/rc.conf`), or `daemon -u` for a program without one. A service that
+needs a port below 1024 and cannot drop its privileges itself listens on a port above it; for IPv4 behind NAT,
+`jailops expose JAIL 8443 --host-port 443` forwards the host's port to it
+([networking.md](networking.md#letting-the-internet-in-jailops-expose)).
 
 ### pkg audit with the host's vulnerability database
 
@@ -83,10 +98,12 @@ The daemon copies the jail's package database to a scratch directory of the jail
 the files of every installed package and their checksums (`pkg -r SCRATCH query -a`) and for the vulnerable packages
 (`pkg -r SCRATCH audit`); pkg never reads the jail's own files as root of the host. The root helper then reads the
 root (`jail.audit_root`, a read-only operation): it opens every file through the jail's root, never follows a link as
-the last component, and returns no password hash, only which accounts have uid 0, which are locked and root's shell.
-One walk of the root finds the set-id, world-writable and unowned files; it stays on the root's file system, so a
-volume is not walked, and it stops after two million entries (the checks say so). A running jail can change its root
-while it is read; the audit is a look at one moment, the same as the check before an upgrade.
+the last component, and returns no password hash, only which accounts have uid 0, which are locked and root's shell. One
+walk of the root finds the set-id, world-writable and unowned files; it stays on the root's file system, so a volume is
+not walked, and it stops after two million entries (the checks say so). The processes of a running jail come from `ps -J
+JID -o uid= -o pid= -o ppid= -o comm=`, which the daemon runs on the host as its own user, as it reads the host for `jailops
+top`; root is uid 0, the jail's own account names do not matter. A running jail can change its root while it is read;
+the audit is a look at one moment, the same as the check before an upgrade.
 
 ## In the doctor, the event stream and the daily report
 
@@ -126,6 +143,7 @@ while it is read; the audit is a look at one moment, the same as the check befor
 It changes nothing: every fix is a command for you to run. It does not compare a jail with what it was when it was made
 (there is no baseline), and it says nothing of the firewall: which ports reach the jail is the host's pf
 ([networking.md](networking.md)). `files.setid`, `base.checksums` and `pkg.vulnerabilities` read the jail's own package
-database, which root in the jail can change: a compromised jail can hide from these checks, so they are hygiene, not
-evidence. It reads `sshd_config` up to its first `Match` block and not the files it includes, and a Linux jail is
-refused (`invalid`).
+database, which root in the jail can change, and a program root starts in the jail can carry the name of one of the
+base's own (`processes.root` matches names): a compromised jail can hide from these checks, so they are hygiene, not
+evidence. `processes.root` is a look at one moment, like the rest of the audit. It reads `sshd_config` up to its first
+`Match` block and not the files it includes, and a Linux jail is refused (`invalid`).

@@ -44,6 +44,8 @@ type Input struct {
 	// DevfsOwn is the devfs ruleset JailOps makes for the jail's devices (0 when the jail names none: the stock
 	// DevfsJail).
 	DevfsOwn int
+	// Processes are the processes of a running jail as the host lists them.
+	Processes Processes
 }
 
 // VulnAudit is the outcome of pkg audit on a copy of the jail's package database.
@@ -111,6 +113,7 @@ func Evaluate(in Input, suggest bool) []api.JailAuditCheck {
 		checkChecksums(in),
 		checkSSHD(in),
 		checkEnforceStatfs(in),
+		checkRootProcesses(in),
 	}
 	if !suggest {
 		return out

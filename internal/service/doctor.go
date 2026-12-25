@@ -878,7 +878,7 @@ const minHostMajor, minHostMinor = 15, 1
 // newestTestedMajor and newestTestedMinor are the newest FreeBSD release the whole PF traffic matrix and the e2e suites
 // ran on. A newer release is supported only after they pass on it: raise this when the CI matrix gains a release
 // (docs/release-engineering.md), and not before.
-const newestTestedMajor, newestTestedMinor = 15, 1
+const newestTestedMajor, newestTestedMinor = 15, 2
 
 // doctorRelease checks the running FreeBSD release. JailOps targets 15.1 and later: it relies on pkgbase, on the
 // pf and VNET behaviour of 15.1, and nothing older is tested. A release newer than the newest release in the

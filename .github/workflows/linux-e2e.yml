@@ -1,6 +1,6 @@
 name: Linux e2e
 
-# The Linux jail block of scripts/ci-freebsd-e2e.sh (docs/linux-jails.md) on a FreeBSD 15.1 VM, every night and on demand: a thick-only
+# The Linux jail block of scripts/ci-freebsd-e2e.sh (docs/linux-jails.md) on a FreeBSD 15.2 VM, every night and on demand: a thick-only
 # layout, a Linux shell, a volume attached before the start and to the running jail (mounted in the root and below the compat/linux
 # mirror), /proc and /sys as a Linux process sees them, and the detach that takes both mounts away. It builds an Alpine image from its
 # minirootfs, so it needs dl-cdn.alpinelinux.org: when that host does not answer in four tries the script ends with exit status 75 and
@@ -22,7 +22,7 @@ concurrency:
 
 jobs:
   linux:
-    name: Linux jails (FreeBSD 15.1 VM)
+    name: Linux jails (FreeBSD 15.2 VM)
     runs-on: ubuntu-latest
     # a VM that hangs ends at forty minutes
     timeout-minutes: 40
@@ -62,10 +62,10 @@ jobs:
           test -e /dev/kvm || { echo "::error::no /dev/kvm on this runner: the VM would run on TCG"; exit 1; }
           nproc; ls -l /dev/kvm
       # the tag is the one ci.yml uses; docs/ci-supply-chain.md says how to pin it to a commit
-      - uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b   # v1
+      - uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915   # v1.6.1
         with:
           cache-after-prepare: true
-          release: "15.1"
+          release: "15.2"
           usesh: true
           sync: rsync
           # the same bounded package step as the FreeBSD jobs of ci.yml (what the image lacks is read from the mirror, three tries, the

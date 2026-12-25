@@ -389,8 +389,10 @@ one frame for a script. The host console shows the same on the Live usage page.
 
 A row shows `n/a` for a number that could not be read in time. With `kern.racct.enable=0` the CPU and memory of a jail
 come from the process list and are approximate (marked `~`); the footer says so and `jailops doctor` points at the
-setting. Set `kern.racct.enable=1` in `/boot/loader.conf` and reboot for exact numbers; the same setting makes the
-limits of [Resource limits of a jail](#resource-limits-of-a-jail) enforced.
+setting. jailopsd reads that list as its own unprivileged user, so on a host hardened with
+`security.bsd.see_other_uids=0`, `security.bsd.see_other_gids=0` or `security.bsd.see_jail_proc=0` it sees no process
+of a jail: the row shows `n/a` and the footer says why, and the uptime of a jail that ran before jailopsd started stays
+empty. Set `kern.racct.enable=1` in `/boot/loader.conf` and reboot for exact numbers; the same setting makes the limits of [Resource limits of a jail](#resource-limits-of-a-jail) enforced.
 
 ## What to monitor
 

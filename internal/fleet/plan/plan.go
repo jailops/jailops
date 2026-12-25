@@ -22,6 +22,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -49,8 +50,9 @@ const (
 	ActionRefuse Action = "refuse"
 	// ActionUnmanaged: live, not declared, not owned. Never touched.
 	ActionUnmanaged Action = "unmanaged"
-	// ActionBlocked: owned and undeclared, but cannot be deleted (a project
-	// that still holds objects this plan does not delete).
+	// ActionBlocked: owned and undeclared, but cannot be deleted: a project
+	// that still holds objects this plan does not delete, or a firewall policy
+	// its project names as mandatory while the project stays.
 	ActionBlocked Action = "blocked"
 	// ActionError: the object cannot be planned (unsupported kind, secret missing).
 	ActionError Action = "error"
@@ -89,6 +91,10 @@ type Item struct {
 	// a project's mandatory firewall policy can only be set once the policy
 	// exists, and the policy lives in the project.
 	Post *api.ProjectSpec
+	// Unmandate, on the delete of a firewall policy, first takes the policy out of its project's
+	// spec.firewall_policies: the daemon deletes no policy its project mandates. The plan sets it only when it deletes
+	// the project too; apply checks that project against the plan's delete item of it (UUID and generation).
+	Unmandate bool
 }
 
 // Ref is "Kind/name", or "Kind/project/name" for a project-level kind.
@@ -331,6 +337,7 @@ func planHost(ctx context.Context, s *Session, opt Options, host string) ([]Item
 			}
 		}
 	}
+	mandatoryPolicies(deletes, work, live, desired)
 	// Deletes run last and in reverse dependency order.
 	sort.SliceStable(deletes, func(i, j int) bool {
 		return model.Order(deletes[i].Kind) > model.Order(deletes[j].Kind)
@@ -377,6 +384,57 @@ func protectProjects(deletes []Item, live map[config.Key]Live, me string) {
 			deletes[i].Details = []string{"project is not empty; sync deletes only empty projects. Remaining: " + strings.Join(rest, ", ")}
 			deletes[i].Dangers = nil
 		}
+	}
+}
+
+// mandatoryPolicies keeps the mandatory firewall policies of a project as long as the project names them: the daemon
+// deletes no policy its project mandates. A declared project lets one go when this plan updates it to a list without
+// it (that update runs before every delete). An undeclared project lets one go only when this plan deletes the project
+// too: apply then takes the policy out of the project's list just before it deletes the policy (Unmandate), checked
+// against the project this plan saw, and expects the project's generation to rise by one for each such write.
+// Otherwise the policy is blocked.
+func mandatoryPolicies(deletes, work []Item, live map[config.Key]Live, desired map[config.Key]*config.Object) {
+	projectAt := map[string]int{}
+	for i, d := range deletes {
+		if d.Kind == api.KindProject {
+			projectAt[d.Name] = i
+		}
+	}
+	dropped := map[string]func(string) bool{} // declared projects this plan updates: does the update drop the policy?
+	for _, w := range work {
+		if w.Kind != api.KindProject || w.Action != ActionUpdate {
+			continue
+		}
+		first, _ := w.Spec.(api.ProjectSpec)
+		post := w.Post
+		dropped[w.Name] = func(n string) bool {
+			return !slices.Contains(first.FirewallPolicies, n) && (post == nil || !slices.Contains(post.FirewallPolicies, n))
+		}
+	}
+	for i, d := range deletes {
+		pk := config.Key{Kind: api.KindProject, Name: d.Project}
+		if d.Kind != api.KindFirewallPolicy || d.Action != ActionDelete {
+			continue
+		}
+		if ps, _ := live[pk].Spec.(api.ProjectSpec); !slices.Contains(ps.FirewallPolicies, d.Name) {
+			continue
+		}
+		block := func(why string) {
+			deletes[i].Action, deletes[i].Dangers = ActionBlocked, nil
+			deletes[i].Details = []string{"a mandatory policy of project " + d.Project + ", " + why}
+		}
+		if desired[pk] != nil {
+			if drop := dropped[d.Project]; drop == nil || !drop(d.Name) {
+				block("which this plan does not take out of the project's firewall_policies")
+			}
+			continue
+		}
+		if j, ok := projectAt[d.Project]; !ok || deletes[j].Action != ActionDelete {
+			block("which stays")
+			continue
+		}
+		deletes[i].Unmandate = true
+		deletes[i].Details = append(deletes[i].Details, "taken out of the project's mandatory policies first")
 	}
 }
 

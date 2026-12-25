@@ -18,16 +18,16 @@ import (
 
 // hostTools stands for sysctl, netstat and ps of the host: what each prints, and how often each was called.
 type hostTools struct {
-	mu      sync.Mutex
-	out     map[string]string
-	err     map[string]error
-	calls   map[string]int
-	block   map[string]bool
-	psByJID map[string]string
+	mu    sync.Mutex
+	out   map[string]string
+	err   map[string]error
+	calls map[string]int
+	block map[string]bool
+	ps    service.PSHost // the processes of the host, as ps(1) lists them
 }
 
 func newHostTools() *hostTools {
-	return &hostTools{out: map[string]string{}, err: map[string]error{}, calls: map[string]int{}, block: map[string]bool{}, psByJID: map[string]string{}}
+	return &hostTools{out: map[string]string{}, err: map[string]error{}, calls: map[string]int{}, block: map[string]bool{}}
 }
 
 func (h *hostTools) set(name, out string) {
@@ -46,14 +46,12 @@ func (h *hostTools) exec(ctx context.Context, name string, args ...string) ([]by
 	h.mu.Lock()
 	h.calls[name]++
 	block, err, out := h.block[name], h.err[name], h.out[name]
-	if name == "ps" {
-		for i, a := range args {
-			if a == "-J" && i+1 < len(args) {
-				if v, ok := h.psByJID[args[i+1]]; ok {
-					out = v
-				}
-			}
-		}
+	if name == "sysctl" && slices.Contains(args, "security.bsd.see_other_uids") {
+		out = h.out["sysctl see"] // whether the processes of jails are visible: by default they are
+	}
+	if name == "ps" && err == nil {
+		b, perr := h.ps.Run(args...)
+		out, err = string(b), perr
 	}
 	h.mu.Unlock()
 	if block {
@@ -170,7 +168,7 @@ func TestTopMeasuresRunningJails(t *testing.T) {
 
 // Without racct the numbers come from the process list, say so, and the frame says it once.
 func TestTopWithoutRacctUsesTheProcessList(t *testing.T) {
-	e, s, tools, _ := topEnv(t)
+	e, s, tools, advance := topEnv(t)
 	startJail(t, e, s, dtest.SeedProject, dtest.WebJail("web"))
 	e.SetSysctl("kern.racct.enable", "0")
 	tools.set("sysctl", fmt.Sprintf(sysctlText, 1, 1, 1))
@@ -184,10 +182,26 @@ func TestTopWithoutRacctUsesTheProcessList(t *testing.T) {
 	if jid == "" {
 		t.Fatal("the jail does not run")
 	}
+	var n int
+	fmt.Sscan(jid, &n)
+	// a jail with no process is a reading of nothing (ps exits 1 without a message), not a failure
+	host := []service.PSProc{{JID: 0, PCPU: 50, RSS: 900000}, {JID: 0, PCPU: 10, RSS: 4096}}
 	tools.mu.Lock()
-	tools.psByJID[jid] = " 1.5 1024\n 2.0 2048\n"
+	tools.ps = service.PSHost{Procs: host}
 	tools.mu.Unlock()
 	f, err := s.Top(as(globalAdmin, ""), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j := f.Jails[0]; j.Processes == nil || *j.Processes != 0 || slices.ContainsFunc(f.Notes, func(n string) bool { return strings.Contains(n, "could not be read") }) {
+		t.Fatalf("an empty jail: %+v notes %v", j, f.Notes)
+	}
+	// the host's own processes are not the jail's
+	tools.mu.Lock()
+	tools.ps = service.PSHost{Procs: append(host, service.PSProc{JID: n, PCPU: 1.5, RSS: 1024}, service.PSProc{JID: n, PCPU: 2, RSS: 2048})}
+	tools.mu.Unlock()
+	advance(2 * time.Second) // a frame younger than topMinAge is reused
+	f, err = s.Top(as(globalAdmin, ""), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,6 +216,30 @@ func TestTopWithoutRacctUsesTheProcessList(t *testing.T) {
 		if strings.HasPrefix(c, "rctl") {
 			t.Fatalf("rctl ran although racct is off: %s", c)
 		}
+	}
+}
+
+// A host that hides the processes of jails from the daemon's user (security.bsd.see_other_uids=0 or
+// security.bsd.see_jail_proc=0) gives ps nothing to list, as for a jail without processes: without racct the frame
+// says so and leaves the numbers out instead of showing 0.
+func TestTopOnAHostThatHidesJailProcesses(t *testing.T) {
+	e, s, tools, _ := topEnv(t)
+	startJail(t, e, s, dtest.SeedProject, dtest.WebJail("web"))
+	e.SetSysctl("kern.racct.enable", "0")
+	tools.set("sysctl", fmt.Sprintf(sysctlText, 1, 1, 1))
+	tools.set("sysctl see", "security.bsd.see_other_uids=0\nsecurity.bsd.see_jail_proc=1\n")
+	f, err := s.Top(as(globalAdmin, ""), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j := f.Jails[0]; j.Processes != nil || j.CPUPercent != nil || j.MemoryBytes != nil {
+		t.Fatalf("%+v", j)
+	}
+	if !slices.ContainsFunc(f.Notes, func(n string) bool { return strings.Contains(n, "hides the processes of jails") }) {
+		t.Fatalf("notes: %v", f.Notes)
+	}
+	if n := tools.count("ps"); n != 0 {
+		t.Fatalf("ps ran %d times", n)
 	}
 }
 

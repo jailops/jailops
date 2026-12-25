@@ -32,8 +32,15 @@ part of reading the jail.
     jailops label web tier-                    # remove
     jailops label web                          # list
     jailops create web --image freebsd-15-1 --storage default --label env=prod --label team=web
-    jailops list -l env=prod -l team=web       # every label must match
+    jailops list -l env=prod,team=web          # every label must match
+    jailops list -l env=prod -l team=web       # the same
     jailops stop -l env=staging                # a bulk action over the jails the labels select
+
+Every `-l` of the command line (and `--selector` of a backup policy or a log forward) reads the same selector:
+`key=value` terms, separated by commas or given in repeated flags, all of which must match. A term that is not
+`key=value` (a stray comma), a key that is not a label key (`env!=prod`) or a key named twice could select nothing, so the
+command refuses it instead of printing an empty list. `--exclude-selector` of a log forward reads the same syntax and leaves out
+the jails that carry any one of its terms. A value that holds a comma cannot be selected with `-l`.
 
 Over the API, a merge patch changes the labels and nothing else (the console does this): `PATCH /api/v1/jails/{name}` with `{"metadata": {"labels": {"tier":
 "edge", "old": null}}}` sets `tier`, removes `old` and leaves every other label as it is. A list narrows by label with

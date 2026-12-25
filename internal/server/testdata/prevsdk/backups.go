@@ -90,6 +90,28 @@ func (b *BackupClient) RunWith(ctx context.Context, req api.BackupRunRequest) (*
 	return op, err
 }
 
+// RunState backs up the host's own state (its database, keys, certificates and configuration objects) to the backup
+// node now (POST /api/v1/backup/state/run, global admin only). The result lists one run per target. It needs the
+// "backup_state" extension.
+func (b *BackupClient) RunState(ctx context.Context) (*Operation[[]api.BackupRun], error) {
+	if err := b.c.need("backup_state"); err != nil {
+		return nil, err
+	}
+	op, _, err := sendOp[[]api.BackupRun](ctx, b.c, request{method: http.MethodPost, path: "/api/v1/backup/state/run"}, nil)
+	return op, err
+}
+
+// DumpState writes the host's state to a directory of the host, for an external tool to copy (POST
+// /api/v1/backup/state/dump, global admin only), as an operation whose result is the dump. An empty dir is backup.state_dump_dir of the daemon's configuration.
+// The files hold the keys of the host. It needs the "backup_state" extension.
+func (b *BackupClient) DumpState(ctx context.Context, dir string) (*Operation[api.BackupStateDumped], error) {
+	if err := b.c.need("backup_state"); err != nil {
+		return nil, err
+	}
+	op, _, err := sendOp[api.BackupStateDumped](ctx, b.c, request{method: http.MethodPost, path: "/api/v1/backup/state/dump", body: api.BackupStateDumpRequest{Dir: dir}}, nil)
+	return op, err
+}
+
 // Verify checks a backup by reading it back deeply (POST
 // /api/v1/backups/<id>/verify); the result is the run. It needs the
 // "backup_verify" extension.

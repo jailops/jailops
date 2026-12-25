@@ -32,7 +32,8 @@ write to without the sticky bit; files anyone may write to outside /tmp; files w
 not have; an enabled package repository that is neither signed nor fetched over https; FreeBSD-base enabled inside the jail; packages with known
 vulnerabilities (pkg audit, with the host's vulnerability database); newer base packages the last update check
 found; programs or libraries of the base that differ from their packages; sshd allowing root logins or passwords;
-enforce_statfs below 2.
+enforce_statfs below 2; a process of a running jail that runs as root and is not one of the base's own (the host's
+ps lists them; a root process that hands its work to another user, as nginx does, is INFO).
 
 --suggest adds the suggestions, marked as such and never counted as a finding: periodic's reports and its
 world/kernel comparison, cron jitter, rc.conf knobs that do nothing in a jail, root locked, root's shell and prompt,

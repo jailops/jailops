@@ -6,15 +6,18 @@ package top
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 )
 
-// Exec runs a read-only host tool that needs no privilege and returns its standard output. The tools are
+// Exec runs a read-only host tool that needs no privilege and returns its standard output (also when it fails). The tools are
 // sysctl(8), netstat(1) and ps(1); each is called with fixed arguments. A nil Exec means the host cannot
 // be read here, and a frame leaves the host part out.
 type Exec func(ctx context.Context, name string, args ...string) ([]byte, error)
@@ -28,9 +31,10 @@ func ExecDirect(ctx context.Context, name string, args ...string) ([]byte, error
 	if !ok {
 		return nil, fmt.Errorf("top: %q is not one of the tools it reads", name)
 	}
+	// what the tool printed comes back with its failure: sysctl -e prints the names it has and exits 1 for one it lacks
 	out, err := exec.CommandContext(ctx, path, args...).Output()
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", name, err)
+		return out, fmt.Errorf("%s: %w", name, err)
 	}
 	return out, nil
 }
@@ -203,7 +207,50 @@ func Rate(prev, cur uint64, dt time.Duration) (int64, bool) {
 	return int64(float64(cur-prev) / dt.Seconds()), true
 }
 
-// ParsePS reads `ps -ax -J JID -o pcpu=,rss=`: the number of processes of the jail, the CPU they use in percent
+// JailPS lists the processes of one jail with ps(1): `ps -J JID -o COL= ...`, one line per process. -J alone selects every
+// process of the jail, of every user and with or without a terminal; -a would widen it to every process of the host, and
+// each column needs an -o of its own (in `-o pcpu=,rss=` everything after the first = is the header of pcpu). A jail
+// without a process is an empty list: ps exits 1 then and prints nothing, on stdout or stderr. JID 0 would be the host's own
+// processes, so only a jail's JID is taken.
+func JailPS(ctx context.Context, x Exec, jid int, cols ...string) ([]byte, error) {
+	if jid <= 0 || len(cols) == 0 {
+		return nil, fmt.Errorf("ps: no jail (jid %d) or no column (%d)", jid, len(cols))
+	}
+	args := []string{"-J", strconv.Itoa(jid)}
+	for _, c := range cols {
+		args = append(args, "-o", c+"=")
+	}
+	out, err := x(ctx, "ps", args...)
+	var ee *exec.ExitError
+	if errors.As(err, &ee) && ee.ExitCode() == 1 && len(bytes.TrimSpace(ee.Stderr)) == 0 && len(bytes.TrimSpace(out)) == 0 {
+		return nil, nil
+	}
+	return out, err
+}
+
+// HidingSysctls are the sysctls that hide the processes of jails from the unprivileged user the tools run as when one
+// is 0: security.bsd.see_other_uids hides the processes of other users (a jail's run as root), see_other_gids those of
+// other groups, see_jail_proc those of jails. ps -J then finds nothing and exits 1, as for a jail without processes.
+var HidingSysctls = []string{"security.bsd.see_other_uids", "security.bsd.see_other_gids", "security.bsd.see_jail_proc"}
+
+// ProcsHidden names the first of HidingSysctls that is 0 on the host ("" when none is), so a caller asks this before
+// it reads an empty ps -J as a jail without processes. sysctl -e prints the names this kernel has and skips the others;
+// a sysctl that fails without printing anything is an error: then nothing is known.
+func ProcsHidden(ctx context.Context, x Exec) (string, error) {
+	out, err := x(ctx, "sysctl", append([]string{"-e"}, HidingSysctls...)...)
+	if err != nil && len(bytes.TrimSpace(out)) == 0 {
+		return "", err
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		name, val, _ := strings.Cut(strings.TrimSpace(line), "=")
+		if slices.Contains(HidingSysctls, name) && strings.TrimSpace(val) == "0" {
+			return name, nil
+		}
+	}
+	return "", nil
+}
+
+// ParsePS reads `ps -J JID -o pcpu= -o rss=` (JailPS): the number of processes of the jail, the CPU they use in percent
 // of one core and their resident memory in bytes (ps prints kilobytes).
 func ParsePS(out string) (procs int, cpu float64, rssBytes int64) {
 	sc := bufio.NewScanner(strings.NewReader(out))

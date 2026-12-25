@@ -246,12 +246,15 @@ func TestRecipeFetchTotalAndCount(t *testing.T) {
 
 func TestRecipeFetchTimesOut(t *testing.T) {
 	s := newSite(t, map[string]string{"/d/recipe.yaml": "steps: []\n"})
+	// The server never answers. Returning from the handler would send an empty 200, and on TLS that answer can reach
+	// the client between its close_notify (which ends r.Context()) and the close of the socket: the transport then uses
+	// it and the fetch reads an empty recipe instead of a timeout. Aborting the handler closes the connection unanswered.
 	s.hook = func(w http.ResponseWriter, r *http.Request) bool {
 		select {
 		case <-r.Context().Done():
 		case <-time.After(5 * time.Second):
 		}
-		return true
+		panic(http.ErrAbortHandler)
 	}
 	src, _ := parseRecipeURL("https://example.com/d/")
 	f, cancel := newRecipeFetcher(context.Background(), src, "1.2.3", trustServer(s.Server))
