@@ -66,7 +66,9 @@ func (s *Server) SeedApplyDrift(project, jail string) {
 	delete(s.apply.done, project+"/"+jail)
 }
 
-// ApplyCalls returns the apply requests the server received, in order.
+// ApplyCalls returns the apply requests that ran, in the order their operations ran: one is recorded when its operation runs,
+// after the refusals of a Linux jail and of a jail that is not running, so a test of a request with --no-wait waits for the
+// operation (op wait) before it counts.
 func (s *Server) ApplyCalls() []ApplyCall {
 	s.mu.Lock()
 	defer s.mu.Unlock()
