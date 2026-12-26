@@ -121,7 +121,7 @@ func planRecipes(ctx context.Context, c *sdk.Client, s *Session, opt Options, ho
 			continue
 		}
 		// recipes are for FreeBSD jails: a Linux jail has no recipe items, so it is never drift or unknown
-		if isLinuxJail(o, live[o.Key()]) {
+		if isLinuxJail(s.Fleet, o, host, live[o.Key()]) {
 			continue
 		}
 		all = append(all, o)
@@ -229,14 +229,13 @@ func planRecipes(ctx context.Context, c *sdk.Client, s *Session, opt Options, ho
 	return out, nil
 }
 
-// isLinuxJail says whether the jail is a Linux jail: the one on the host when there is one, else the one the file declares.
-func isLinuxJail(o *config.Object, l Live) bool {
-	spec := l.Spec
-	if spec == nil {
-		spec = o.Spec
+// isLinuxJail says whether the jail is a Linux jail: the one on the host when there is one, else the one sync will
+// create, which gets the OS of its image (Fleet.JailOS).
+func isLinuxJail(f *config.Fleet, o *config.Object, host string, l Live) bool {
+	if js, ok := l.Spec.(api.JailSpec); ok {
+		return js.OS == api.OSLinux
 	}
-	js, ok := spec.(api.JailSpec)
-	return ok && js.OS == api.OSLinux
+	return f.JailOS(o, host) == api.OSLinux
 }
 
 // lookInside decides a recipe of a running jail: it compares the hash, and looks inside with a dry run when the hash

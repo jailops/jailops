@@ -57,7 +57,7 @@ func TestServiceStartScript(t *testing.T) {
 		} else if err != nil {
 			t.Fatal(err)
 		}
-		if b, _ := os.ReadFile(rec); string(b) != name+"|start|" {
+		if b, _ := os.ReadFile(rec); string(b) != name+"|onestart|" {
 			t.Errorf("service got %q", b)
 		}
 		return string(out), code, time.Since(start)

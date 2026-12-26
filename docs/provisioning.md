@@ -71,7 +71,7 @@ recipe is a list of steps that run **in the order of the list**; an unknown key 
 | `file` | `path` (absolute, inside the jail), `source` or `content`, `mode` (three octal digits, optionally with a leading `0`; default `0644`; no set-id or sticky bit), `owner`, `group` (names of the jail's own `/etc/passwd` and `/etc/group`, or numbers) | the bytes, the mode and the owner are those of the recipe; otherwise the file is written whole to a temporary name with its final mode and owner and renamed, so there is no moment in which a `0600` file is readable by others |
 | `dir` | `path`, `mode`, `owner`, `group` | the directory exists and has the mode and owner the step names. It is never recursive and touches nothing inside. A new directory is `root:wheel` `0755` unless the step says otherwise; one that exists is changed only in the fields the step names (a step with no `mode` leaves the mode). The mode gives the owner all rights (`0755`, `0750`, `0700`) |
 | `sysrc` | a map of variables, and `in:` `rc.conf` (default) or `periodic.conf` | every variable has the value; the file of the jail is edited from the host, only the variables that differ |
-| `service` | `name`, `enabled`, `running` | `enabled` sets `NAME_enable` in `rc.conf` like `sysrc` does; `running: true` starts the service only when `service NAME status` says it does not run, `running: false` stops it only when it runs. **A service is never restarted.** A service that is not enabled cannot be started: set `enabled: true` too |
+| `service` | `name`, `enabled`, `running` | `enabled` sets `NAME_enable` in `rc.conf` like `sysrc` does and decides the next boot; `running` decides the process now: `running: true` starts the service only when `service NAME onestatus` says it does not run, `running: false` stops it only when it runs. **A service is never restarted.** The step reads, starts and stops with `onestatus`, `onestart` and `onestop`, because rc.d answers `start` of a service whose `NAME_enable` is off with `Cannot 'start'` and exit status 0, and starts nothing. So `running: true` without `enabled` starts the service now and not at boot, and `{enabled: false, running: false}` stops a running service and keeps it off at boot |
 | `run` | `run` (argv, never a shell), `creates` (a path), `unless` (argv) | never "unchanged": see below |
 
 The step is called `sysrc` because that is the FreeBSD name for editing rc variables; it does **not** call the tool in the jail
@@ -107,11 +107,11 @@ only runs the command: anything that can be fixed inside the jail is fixed by an
 jail's parameters or of the host (a `jail.conf` key, a kernel setting) is for the administrator, who changes it and applies the recipe
 again. A requirement is part of the recipe: changing one changes the recipe's hash for sync.
 
-**Dry run.** `--dry-run` reads the state (the package list, the files, `rc.conf`, `service NAME status`, the `creates` paths) and
+**Dry run.** `--dry-run` reads the state (the package list, the files, `rc.conf`, `service NAME onestatus`, the `creates` paths) and
 reports `would change`, `unchanged` or `skipped`. It runs none of your commands, installs nothing and writes nothing: a `run` with
 `unless` is `would check` and one without a guard `would execute`. It runs no check of `requirements:` either: they are listed as
 `not checked`, and the dry run does not say whether the jail meets them. The only things it asks the jail are read-only (`service NAME
-status`).
+onestatus`).
 
 **Which files.** `file` refuses paths below `/etc`, `/boot`, `/bin`, `/sbin`, `/lib`, `/libexec`, `/rescue`, `/usr/bin`, `/usr/sbin`,
 `/usr/lib`, `/usr/libexec`, `/usr/lib32`, `/usr/libdata`, `/usr/share`, `/usr/include` and `/usr/tests`: the base system (pkgbase) owns them, and local configuration goes to

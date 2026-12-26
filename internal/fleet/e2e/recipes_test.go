@@ -474,32 +474,39 @@ func TestRecipeRequirementFailureIsRetried(t *testing.T) {
 
 // Recipes are for FreeBSD jails: a Linux jail that lists recipes, itself or through a profile, is left out of the plan
 // and of sync without a word: nothing is applied to it, it is never drift or unknown, and a FreeBSD jail of the same
-// recipe is done as before.
+// recipe is done as before. A jail is a Linux jail when its image is a Linux image, also when its file does not say
+// os: linux (the daemon takes the OS from the image), and also on the first sync, before the jail exists.
 func TestRecipesSkipALinuxJail(t *testing.T) {
 	e := recipeEnv(t, "")
 	e.Write("profiles/hardening.yaml", "apiVersion: jailops/v1\nkind: Profile\nmetadata:\n  name: hardening\nrecipes:\n  - {path: recipes/hardening}\nspec: {}\n")
 	e.Write("recipes/hardening/recipe.yaml", "steps:\n  - sysrc: {sendmail_enable: \"NO\"}\n")
+	e.Write("shared/images/alpine-3.yaml", "apiVersion: jailops/v1\nkind: Image\nmetadata:\n  name: alpine-3\nspec:\n  os: linux\n  release: \"3.22\"\n  arch: amd64\n  source:\n    type: minirootfs\n")
 	recipeJail(e, "bsd", "recipes:\n  - {path: recipes/web}\n")
-	e.Write("projects/"+fleettest.Project+"/jails/lin.yaml", "apiVersion: jailops/v1\nkind: Jail\nhosts: [web1]\nmetadata:\n  name: lin\nstart: true\nrecipes:\n  - {path: recipes/web}\nspec:\n  image: freebsd-15\n  os: linux\n  profiles: [hardening]\n  storage: default\n  network:\n    - network: internal\n      ipv4: auto\n  firewall:\n    policies: [web]\n")
-	r := mustOK(t, run(t, e, "plan", "--json"))
-	for _, rc := range []string{"lin"} {
-		var rep struct{ Recipes []jsonRecipe }
-		if err := json.Unmarshal([]byte(r.out), &rep); err != nil {
-			t.Fatalf("not JSON: %v\n%s", err, r.out)
+	linuxJail := func(name, os string) {
+		e.Write("projects/"+fleettest.Project+"/jails/"+name+".yaml", "apiVersion: jailops/v1\nkind: Jail\nhosts: [web1]\nmetadata:\n  name: "+name+"\nstart: true\nrecipes:\n  - {path: recipes/web}\nspec:\n  image: alpine-3\n"+os+"  profiles: [hardening]\n  storage: default\n  network:\n    - network: internal\n      ipv4: auto\n  firewall:\n    policies: [web]\n")
+	}
+	linuxJail("lin", "  os: linux\n")
+	linuxJail("alp", "") // the OS comes from the image
+	v := mustOK(t, run(t, e, "validate"))
+	for _, name := range []string{"lin", "alp"} {
+		if !strings.Contains(v.out+v.err, "jail "+name+" is a Linux jail") {
+			t.Fatalf("validate does not note %s:\n%s%s", name, v.out, v.err)
 		}
-		for _, it := range rep.Recipes {
-			if it.Jail == rc {
-				t.Fatalf("a Linux jail has a recipe item: %+v", it)
-			}
+	}
+	r := mustOK(t, run(t, e, "plan", "--json"))
+	var rep struct{ Recipes []jsonRecipe }
+	if err := json.Unmarshal([]byte(r.out), &rep); err != nil {
+		t.Fatalf("not JSON: %v\n%s", err, r.out)
+	}
+	for _, it := range rep.Recipes {
+		if it.Jail == "lin" || it.Jail == "alp" {
+			t.Fatalf("a Linux jail has a recipe item: %+v", it)
 		}
 	}
 	mustOK(t, run(t, e, "sync", "--apply"))
 	mustOK(t, run(t, e, "drift"))
-	if realApplies(e, "lin") != 0 {
-		t.Fatal("a recipe was applied to a Linux jail")
-	}
 	for _, c := range e.Hosts["web1"].Server.ApplyCalls() {
-		if c.Jail == "lin" {
+		if c.Jail == "lin" || c.Jail == "alp" {
 			t.Fatalf("a Linux jail was asked about a recipe: %+v", c)
 		}
 	}

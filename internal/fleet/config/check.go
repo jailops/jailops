@@ -47,10 +47,17 @@ func (f *Fleet) Check() error {
 		}
 	}
 
-	// Recipes are for FreeBSD jails: sync skips them on a Linux jail, quietly. Said once, here.
+	// Recipes are for FreeBSD jails: sync skips them on a Linux jail, quietly. Said once, here. The OS is the image's,
+	// which the repository declares for the host of the jail (an undeclared image is an error below).
 	for _, o := range f.Objects {
-		if js, ok := o.Spec.(api.JailSpec); ok && o.Kind == api.KindJail && js.OS == api.OSLinux && len(o.Recipes) > 0 {
-			note(o, "jail %s is a Linux jail: its recipes are for FreeBSD jails and sync skips them", o.Name)
+		if o.Kind != api.KindJail || len(o.Recipes) == 0 {
+			continue
+		}
+		for _, h := range o.Hosts {
+			if f.JailOS(o, h) == api.OSLinux {
+				note(o, "jail %s is a Linux jail: its recipes are for FreeBSD jails and sync skips them", o.Name)
+				break
+			}
 		}
 	}
 
@@ -216,6 +223,11 @@ func (f *Fleet) Check() error {
 			for _, h := range o.Hosts {
 				if s.Image != "" {
 					missing(h, api.KindImage, "", ImageName(s.Image), o, "image")
+				}
+				// the daemon gives a new jail the OS of its image and refuses to change the OS of a jail later, so a
+				// different spec.os would be created as the image's and then fail every sync after the first
+				if ios := f.JailOS(o, h); s.OS != "" && s.OS != ios {
+					add(o, "jail %s says os: %s, but its image %s is %s: a jail has the OS of its image; remove spec.os or name a %s image", o.Name, s.OS, ImageName(s.Image), ios, s.OS)
 				}
 				if len(s.Network) == 0 {
 					add(o, "a jail needs a network: name one in spec.network or use a profile that has one")

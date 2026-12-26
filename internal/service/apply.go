@@ -637,8 +637,27 @@ func rcBool(v string) (val, ok bool) {
 	return false, false
 }
 
+// service reads whether the daemon runs before it changes anything, and starts and stops it with the one* forms of
+// rc.d, which do not look at NAME_enable: rc.subr answers start of a service whose rcvar is off, and stop of one that
+// does not run, with "Cannot 'start' ..." and exit status 0, and does nothing. So running is the process, whatever
+// enabled says, and a dry run decides from the same read.
 func (a *applyRun) service(ctx context.Context, sv api.RecipeService) (stepOutcome, []byte, error) {
 	o := stepOutcome{kind: "service", name: sv.Name}
+	var running bool
+	if sv.Running != nil {
+		// the one question put to the jail by a dry run too: a read-only query of the rc script. Only its exit status
+		// says "not running"; a call that could not ask (cancelled, timed out, jexec failed, killed: no exit status
+		// above 0) fails the step, or a running service would pass for a stopped one.
+		_, err := a.inJail(ctx, time.Minute, "service", sv.Name, "onestatus")
+		var xe *execError
+		switch {
+		case err == nil:
+			running = true
+		case errors.As(err, &xe) && xe.code > 0:
+		default:
+			return o, nil, err
+		}
+	}
 	var did []string
 	if sv.Enabled != nil {
 		v := render.RcVar{Name: svcVarRE.ReplaceAllString(sv.Name, "_") + "_enable", Value: "NO"}
@@ -656,26 +675,22 @@ func (a *applyRun) service(ctx context.Context, sv api.RecipeService) (stepOutco
 			did = append(did, map[bool]string{true: "enabled", false: "disabled"}[*sv.Enabled])
 		}
 	}
-	if sv.Running != nil {
-		// the one question put to the jail by a dry run too: a read-only query of the rc script
-		_, err := a.inJail(ctx, time.Minute, "service", sv.Name, "status")
-		running := err == nil
-		if running != *sv.Running {
-			verb, argv := "started", []string(nil)
-			if *sv.Running {
-				// through the fixed wrapper that keeps a daemon the rc script starts off the exec's pipes
-				if argv, err = serviceStartArgv(sv.Name); err != nil {
-					return o, nil, err
-				}
-			} else {
-				verb, argv = "stopped", []string{"service", sv.Name, "stop"}
+	if sv.Running != nil && running != *sv.Running {
+		verb, argv := "started", []string(nil)
+		if *sv.Running {
+			// through the fixed wrapper that keeps a daemon the rc script starts off the exec's pipes
+			var err error
+			if argv, err = serviceStartArgv(sv.Name); err != nil {
+				return o, nil, err
 			}
-			did = append(did, verb)
-			if !a.dry {
-				if out, err := a.inJail(ctx, 10*time.Minute, argv...); err != nil {
-					o.detail = strings.Join(did[:len(did)-1], ", ")
-					return o, out, err
-				}
+		} else {
+			verb, argv = "stopped", []string{"service", sv.Name, "onestop"}
+		}
+		did = append(did, verb)
+		if !a.dry {
+			if out, err := a.inJail(ctx, 10*time.Minute, argv...); err != nil {
+				o.detail = strings.Join(did[:len(did)-1], ", ")
+				return o, out, err
 			}
 		}
 	}

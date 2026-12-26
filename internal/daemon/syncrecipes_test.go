@@ -59,7 +59,7 @@ steps:
 func TestSyncRecipesWithTheRealDaemon(t *testing.T) {
 	e := dtest.New(t, dtest.Options{})
 	e.Seed()
-	aj := &applyJails{running: map[string]bool{}, users: map[string]bool{}}
+	aj := newApplyJails(e)
 	e.Jails.SetExecFn(aj.fn)
 	for _, j := range []string{"blog", "api", "wiki"} { // the root of each jail, as the host has it
 		if err := os.MkdirAll(filepath.Join(e.JailRootDir("web", j), "etc"), 0o755); err != nil {
@@ -197,7 +197,8 @@ func TestSyncRecipeSecretStaysInTheFile(t *testing.T) {
 	const pw = "tr0ub4dor-and-3"
 	e := dtest.New(t, dtest.Options{})
 	e.Seed()
-	aj := &applyJails{running: map[string]bool{}, users: map[string]bool{}, failOut: "psql: password " + pw + " refused"}
+	aj := newApplyJails(e)
+	aj.failOut = "psql: password " + pw + " refused"
 	e.Jails.SetExecFn(aj.fn)
 	if err := os.MkdirAll(filepath.Join(e.JailRootDir("web", "db"), "etc"), 0o755); err != nil {
 		t.Fatal(err)
