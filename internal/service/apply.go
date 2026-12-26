@@ -645,9 +645,18 @@ func (a *applyRun) service(ctx context.Context, sv api.RecipeService) (stepOutco
 	o := stepOutcome{kind: "service", name: sv.Name}
 	var running bool
 	if sv.Running != nil {
-		// the one question put to the jail by a dry run too: a read-only query of the rc script
+		// the one question put to the jail by a dry run too: a read-only query of the rc script. Only its exit status
+		// says "not running"; a call that could not ask (cancelled, timed out, jexec failed, killed: no exit status
+		// above 0) fails the step, or a running service would pass for a stopped one.
 		_, err := a.inJail(ctx, time.Minute, "service", sv.Name, "onestatus")
-		running = err == nil
+		var xe *execError
+		switch {
+		case err == nil:
+			running = true
+		case errors.As(err, &xe) && xe.code > 0:
+		default:
+			return o, nil, err
+		}
 	}
 	var did []string
 	if sv.Enabled != nil {

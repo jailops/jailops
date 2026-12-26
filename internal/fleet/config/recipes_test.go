@@ -240,21 +240,46 @@ func TestRequirementsAreInTheHashAndTheOfflineCheck(t *testing.T) {
 	}
 }
 
-// The OS of a jail is the OS of its image (the daemon gives it that one): a jail on a Linux image is noted also when its
-// file does not say os: linux, and one on a FreeBSD image is not noted whatever its file says.
-func TestRecipesOfALinuxJailAreNotedOnce(t *testing.T) {
-	d := recipeFleet(t)
-	image := func(name, os string) {
+func osFleet(t *testing.T) (d string, jail func(name, spec string)) {
+	t.Helper()
+	d = recipeFleet(t)
+	for name, os := range map[string]string{"alp": "linux", "fbsd": "freebsd"} {
 		write(t, d, "shared/images/"+name+".yaml", "apiVersion: jailops/v1\nkind: Image\nmetadata:\n  name: "+name+"\nspec: {os: "+os+", release: \"1\", arch: amd64, source: {type: minirootfs}}\n")
 	}
-	image("alp", "linux")
-	image("fbsd", "freebsd")
-	jail := func(name, spec string) {
+	return d, func(name, spec string) {
 		write(t, d, "projects/w/jails/"+name+".yaml", "apiVersion: jailops/v1\nkind: Jail\nhosts: [a]\nmetadata:\n  name: "+name+"\nrecipes: [{path: recipes/web}]\nspec: "+spec+"\n")
 	}
+}
+
+// A spec.os that is not the OS of the image is an error of the repository: the daemon would create the jail with the
+// image's OS and refuse every later update that asks for the other one. A matching os, or none, is fine.
+func TestJailOSMustBeTheImagesOS(t *testing.T) {
+	d, jail := osFleet(t)
+	jail("said", "{image: fbsd, os: linux}")
+	jail("same", "{image: alp, os: linux}")
+	jail("none", "{image: fbsd}")
+	f, err := Load(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = f.Check()
+	if err == nil || !strings.Contains(err.Error(), "jail said says os: linux, but its image fbsd is freebsd") {
+		t.Fatalf("%v", err)
+	}
+	for _, n := range []string{"jail same says", "jail none says"} {
+		if strings.Contains(err.Error(), n) {
+			t.Fatalf("%s: %v", n, err)
+		}
+	}
+}
+
+// The OS of a jail is the OS of its image (the daemon gives it that one): a jail on a Linux image is noted also when its
+// file does not say os: linux, and a jail on a FreeBSD image is not.
+func TestRecipesOfALinuxJailAreNotedOnce(t *testing.T) {
+	d, jail := osFleet(t)
 	jail("lin", "{image: alp, os: linux}")
 	jail("img", "{image: alp}")
-	jail("said", "{image: fbsd, os: linux}")
+	jail("fb", "{image: fbsd}")
 	recipeJail(t, d, "bsd", "recipes: [{path: recipes/web}]\n")
 	f, err := Load(d)
 	if err != nil {

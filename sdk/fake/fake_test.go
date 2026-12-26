@@ -69,6 +69,32 @@ func TestWireContract(t *testing.T) {
 	}
 }
 
+// A jail gets the OS of its image, as on the daemon; a seeded image that names no OS leaves the jail's own.
+func TestJailTakesTheOSOfItsImage(t *testing.T) {
+	s := fake.New()
+	defer s.Close()
+	webProject(s)
+	s.SeedImage(api.Image{Metadata: api.ObjectMeta{Name: "bare"}})
+	s.SeedImage(api.Image{Metadata: api.ObjectMeta{Name: "alp"}, Spec: api.ImageSpec{OS: api.OSLinux}})
+	for _, c := range []struct{ name, image, os, want string }{
+		{"a", "bare", "freebsd", "freebsd"},
+		{"b", "alp", "freebsd", "linux"},
+		{"c", "alp", "", "linux"},
+	} {
+		w, env := do(t, s, "POST", "/api/v1/jails?project=web", `{"metadata":{"name":"`+c.name+`"},"spec":{"image":"`+c.image+`","os":"`+c.os+`","storage":"default","network":[{"network":"lan"}]}}`, nil)
+		if w.Code != 202 {
+			t.Fatalf("%s: %d %s", c.name, w.Code, w.Body)
+		}
+		do(t, s, "GET", env.Operation+"/wait?timeout=5", "", nil)
+		w, env = do(t, s, "GET", "/api/v1/jails/"+c.name+"?project=web", "", nil)
+		var j api.Jail
+		_ = json.Unmarshal(env.Metadata, &j)
+		if w.Code != 200 || string(j.Spec.OS) != c.want {
+			t.Errorf("%s: os %q, want %q (%d %s)", c.name, j.Spec.OS, c.want, w.Code, w.Body)
+		}
+	}
+}
+
 func TestAsyncEnvelope(t *testing.T) {
 	s := fake.New()
 	defer s.Close()

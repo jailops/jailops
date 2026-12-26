@@ -37,8 +37,12 @@ type applyJails struct {
 	running map[string]bool
 	users   map[string]bool
 	// root gives the root of a jail by its key (project_name), where its /etc/rc.conf is read
-	root   func(key string) string
-	failOn string
+	root func(key string) string
+	// statusFail and statusErr, when set, are what service NAME onestatus answers instead of rcSubr: a failure that is
+	// not the rc script's exit status (a timeout, a cancelled call, jexec itself)
+	statusFail *run.Result
+	statusErr  error
+	failOn     string
 	// failOut is what a failing command prints (default: two lines of text)
 	failOut string
 	// onUseradd is called with the name of every user a pw useradd makes (the jail's passwd file is the test's to change)
@@ -63,6 +67,8 @@ func (a *applyJails) fn(key string, o jailos.ExecOpts) (run.Result, error) {
 			return fail(a.failOut)
 		}
 		return fail("line one\nthe command broke")
+	case len(argv) == 3 && argv[0] == "service" && argv[2] == "onestatus" && a.statusErr != nil:
+		return *a.statusFail, a.statusErr
 	case len(argv) == 3 && argv[0] == "service":
 		return a.rcSubr(key, argv[1], argv[2])
 	case len(argv) == 5 && argv[0] == "/bin/sh" && argv[3] == "jailops-start": // service start through the fixed wrapper
@@ -97,7 +103,7 @@ func (a *applyJails) rcSubr(key, name, verb string) (run.Result, error) {
 	enabled := true
 	if a.root != nil {
 		rc, _ := os.ReadFile(filepath.Join(a.root(key), "etc/rc.conf"))
-		enabled = strings.Contains(string(rc), name+`_enable="YES"`)
+		enabled = strings.Contains(string(rc), rcVarName(name)+`_enable="YES"`)
 	}
 	one := strings.HasPrefix(verb, "one")
 	verb = strings.TrimPrefix(verb, "one")
@@ -125,6 +131,17 @@ func (a *applyJails) rcSubr(key, name, verb string) (run.Result, error) {
 		return out(0, "Stopping "+name+".")
 	}
 	return run.Result{}, nil
+}
+
+// rcVarName is the rcvar prefix of a service as rc.subr makes it: every character that cannot be in a shell variable
+// name becomes an underscore (php-fpm, php_fpm).
+func rcVarName(name string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' {
+			return r
+		}
+		return '_'
+	}, name)
 }
 
 func (a *applyJails) ran(sub string) int {
@@ -385,6 +402,65 @@ func TestApplyServiceRunningIsTheProcess(t *testing.T) {
 	step(svc(yes(true), yes(true)), false, "changed", "enabled, started")
 	if !aj.running["nginx"] || aj.ran("restart") != 0 {
 		t.Fatalf("%v %v", aj.running, aj.cmds)
+	}
+}
+
+// Only an exit status of onestatus says "not running". A failure to ask (the call was cancelled, the command timed out,
+// jexec failed or the process did not exit) fails the step, in a real run and a dry run, instead of being taken as a
+// stopped service: running: false would report unchanged while the service runs, and running: true would start it.
+func TestApplyServiceStatusThatCouldNotRunFails(t *testing.T) {
+	e, aj := applyEnv(t)
+	c := e.Client(api.PermOperator)
+	aj.running["nginx"] = true
+	for _, f := range []struct {
+		name string
+		res  run.Result
+		err  error
+	}{
+		{"cancelled", run.Result{}, fmt.Errorf("jexec: %w", context.Canceled)},
+		{"timed out", run.Result{}, fmt.Errorf("jexec: %w after 1m0s", run.ErrTimeout)},
+		{"jexec failed", run.Result{}, errors.New("jexec: fork/exec /usr/sbin/jexec: resource temporarily unavailable")},
+		{"no exit", run.Result{ExitCode: -1}, errors.New("jexec: signal: killed")},
+	} {
+		aj.statusFail, aj.statusErr = &f.res, f.err
+		for _, running := range []bool{false, true} {
+			for _, dry := range []bool{false, true} {
+				res, err := applyOp(t, c, api.Recipe{Steps: []api.RecipeStep{{Service: &api.RecipeService{Name: "nginx", Running: yes(running)}}}}, dry)
+				if err == nil {
+					t.Errorf("%s, running %v, dry %v: no error: %v", f.name, running, dry, res.Lines())
+				}
+			}
+		}
+		if !aj.running["nginx"] || aj.ran("onestop") != 0 || aj.ran("jailops-start") != 0 {
+			t.Fatalf("%s: the service was touched: %v", f.name, aj.cmds)
+		}
+	}
+	// the rc script's own exit status is an answer: not running
+	aj.statusFail, aj.statusErr = nil, nil
+	delete(aj.running, "nginx")
+	if res, err := applyOp(t, c, api.Recipe{Steps: []api.RecipeStep{{Service: &api.RecipeService{Name: "nginx", Running: yes(false)}}}}, false); err != nil || statuses(res) != "unchanged" {
+		t.Fatalf("%v %v", res.Lines(), err)
+	}
+}
+
+// A service whose name has a hyphen has its rcvar with an underscore (php-fpm, php_fpm_enable), as rc.subr has it.
+func TestApplyServiceWithAHyphen(t *testing.T) {
+	e, aj := applyEnv(t)
+	c := e.Client(api.PermOperator)
+	res, err := applyOp(t, c, api.Recipe{Steps: []api.RecipeStep{{Service: &api.RecipeService{Name: "php-fpm", Enabled: yes(true), Running: yes(true)}}}}, false)
+	if err != nil || statuses(res) != "changed" || res.Steps[0].Detail != "enabled, started" || !aj.running["php-fpm"] {
+		t.Fatalf("%v %v %v", res.Lines(), err, aj.cmds)
+	}
+	if rc := rootFile(t, e.JailRootDir("alpha", "web"), "etc/rc.conf"); !strings.Contains(rc, `php_fpm_enable="YES"`) {
+		t.Fatalf("rc.conf: %q", rc)
+	}
+	// the plain start of rc.subr starts it now that its rcvar is on: the fake reads the same variable
+	aj.mu.Lock()
+	delete(aj.running, "php-fpm")
+	r, _ := aj.rcSubr("alpha_web", "php-fpm", "start")
+	aj.mu.Unlock()
+	if !strings.Contains(string(r.Stdout), "Starting php-fpm") {
+		t.Fatalf("the fake does not read php_fpm_enable: %q %q", r.Stdout, r.Stderr)
 	}
 }
 
