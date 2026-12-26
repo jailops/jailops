@@ -1517,10 +1517,11 @@ func (a *app) jailShellSetup(d *kindDesc[api.Jail]) *cobra.Command {
 	return &cobra.Command{
 		Use:   "shell-setup NAME",
 		Short: "Give a jail its shell and the JailOps prompt, as new jails get them",
-		Long: `Give a running FreeBSD jail the shell and prompt a new jail gets: the shell and
-prompt keys the jail leaves empty are set from the host's defaults (jails.shell
-and jails.prompt of jailopsd.yaml: sh and the default prompt) and the prompt is
-written. It installs nothing: when the shell is bash and the jail has none, the
+		Long: `Give a running FreeBSD jail the shell and prompt a new jail gets: for a jail without
+a prompt, the shell and prompt keys it leaves empty are set from the host's defaults
+(jails.shell and jails.prompt of jailopsd.yaml: sh and the default prompt), and the
+prompt is written. A jail that has a prompt keeps its keys and gets its prompt files
+written again, as after an upgrade or a changed jails.prompt_color. It installs nothing: when the shell is bash and the jail has none, the
 answer says so and names 'jailops pkg install NAME -- bash'. Running it again
 repairs the files and changes nothing else.
 

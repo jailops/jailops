@@ -14,7 +14,8 @@ import (
 // jail.conf is the one JailOps renders.
 func freshJail() Input {
 	return Input{
-		Jail: "web",
+		Jail:   "web",
+		Prompt: api.PromptDefault,
 		Facts: Facts{
 			Accounts:   Accounts{Read: true, Root: PassLocked, Toor: PassLocked, RootShell: "/bin/sh"},
 			ShrcPrompt: true,
@@ -392,5 +393,45 @@ func TestCheckReposOnlyNamesUnsignedPlainHTTP(t *testing.T) {
 		if c := checkRepos(repo(body)); c.Result != want {
 			t.Errorf("%s: %s, want %s (%s)", body, c.Result, want, c.Detail)
 		}
+	}
+}
+
+// Prompt files older than what JailOps writes now are a note with the command that rewrites them; the prompt none
+// passes without claiming a prompt.
+func TestShellPromptStale(t *testing.T) {
+	in := freshJail()
+	in.PromptStale = true
+	c := results(in, true)["shell.prompt"]
+	if c.Result != api.AuditInfo || !strings.Contains(c.Detail, "older") || c.Fix != "jailops jail shell-setup web rewrites them now, without a restart" {
+		t.Fatalf("%+v", c)
+	}
+	in = freshJail()
+	in.Prompt = api.PromptNone
+	if c := results(in, true)["shell.prompt"]; c.Result != api.AuditPass || strings.Contains(c.Detail, "with the JailOps prompt") {
+		t.Fatalf("%+v", c)
+	}
+}
+
+// Older prompt files do not hide what shell-setup does not fix: root's login shell, and a shell that cannot be read.
+func TestShellPromptStaleDoesNotHideTheShell(t *testing.T) {
+	in := freshJail()
+	in.PromptStale = true
+	in.Facts.Accounts.RootShell = "/bin/csh"
+	if c := results(in, true)["shell.prompt"]; c.Result != api.AuditInfo || !strings.Contains(c.Detail, "root's shell is /bin/csh") {
+		t.Fatalf("%+v", c)
+	}
+	in.Facts.Accounts = Accounts{}
+	if c := results(in, true)["shell.prompt"]; c.Detail != "the shell of root cannot be read" {
+		t.Fatalf("%+v", c)
+	}
+}
+
+// A jail whose prompt key is empty is one JailOps leaves alone: no block is asked for, and no JailOps prompt is claimed.
+func TestShellPromptOfAnUnmanagedJail(t *testing.T) {
+	in := freshJail()
+	in.Prompt = ""
+	in.Facts.ShrcPrompt = false
+	if c := results(in, true)["shell.prompt"]; c.Result != api.AuditPass || strings.Contains(c.Detail, "with the JailOps prompt") {
+		t.Fatalf("%+v", c)
 	}
 }

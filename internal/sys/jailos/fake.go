@@ -21,6 +21,7 @@ type Fake struct {
 	jails map[string]Jail
 	next  int
 	calls []FakeCall
+	reads int
 	// ExecFn, when set, answers Exec; otherwise Exec succeeds with no output
 	// for a running jail.
 	ExecFn func(name string, o ExecOpts) (run.Result, error)
@@ -45,6 +46,13 @@ func (f *Fake) Calls() []FakeCall {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]FakeCall(nil), f.calls...)
+}
+
+// Reads counts the calls of List and Get: each is a run of jls on a host.
+func (f *Fake) Reads() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.reads
 }
 
 // Put adds or replaces a running jail as it is given (a path, parameters), for tests of what depends on them.
@@ -127,6 +135,7 @@ func (f *Fake) Exec(_ context.Context, name string, o ExecOpts) (run.Result, err
 func (f *Fake) List(context.Context) ([]Jail, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.reads++
 	out := make([]Jail, 0, len(f.jails))
 	for _, j := range f.jails {
 		out = append(out, j)
@@ -142,6 +151,7 @@ func (f *Fake) Get(_ context.Context, name string) (Jail, bool, error) {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.reads++
 	j, ok := f.jails[name]
 	return j, ok, nil
 }

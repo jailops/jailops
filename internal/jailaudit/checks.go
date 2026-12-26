@@ -29,12 +29,16 @@ type Input struct {
 	DiskLimit string
 	// Running jails have their mounts read.
 	Running bool
-	// Hostname and Addresses are what the JailOps block of /etc/hosts holds; Shell and Prompt what the jail's spec
-	// says of root's shell.
+	// Hostname and Addresses are what the JailOps block of /etc/hosts holds; Shell and Prompt what the jail's spec,
+	// with its profiles, says of root's shell.
 	Hostname  string
 	Addresses []string
 	Shell     string
 	Prompt    string
+	// PromptStale says that the jail runs with prompt files older than what JailOps writes now (an earlier release's, an
+	// earlier jails.prompt_color's or an earlier profile's): the next start rewrites them, and a running jail is not
+	// stopped for that.
+	PromptStale bool
 	// Vulns is what pkg audit found in a copy of the jail's package database with the host's vulnerability database.
 	Vulns VulnAudit
 	// BaseUpdates is what the last update check of the jail said of its base packages.
@@ -700,9 +704,16 @@ func checkShell(in Input) api.JailAuditCheck {
 	case sh != want:
 		return found(id, GroupPractice, api.AuditInfo, "root's shell is "+sh+", the jail's spec says "+want,
 			"jailops jail shell-setup "+in.Jail+" sets the shell of the spec; or set the spec's shell to "+sh)
-	case want == api.ShPath && in.Prompt != api.PromptNone && !f.ShrcPrompt:
+	case want == api.ShPath && in.Prompt != "" && in.Prompt != api.PromptNone && !f.ShrcPrompt:
 		return found(id, GroupPractice, api.AuditInfo, "root's shell is sh, and /root/.shrc does not read the JailOps prompt",
 			"jailops jail shell-setup "+in.Jail+" writes the block at the end of /root/.shrc")
+	case in.PromptStale:
+		return found(id, GroupPractice, api.AuditInfo, "the prompt files are older than what JailOps writes now (an earlier release, a changed jails.prompt_color or a changed profile); the jail gets new ones at its next start",
+			"jailops jail shell-setup "+in.Jail+" rewrites them now, without a restart")
+	case in.Prompt == "":
+		return pass(id, GroupPractice, "root's shell is "+sh+"; JailOps leaves the prompt of this jail alone (its prompt key is empty)")
+	case in.Prompt == api.PromptNone:
+		return pass(id, GroupPractice, "root's shell is "+sh+", without a JailOps prompt (prompt none)")
 	}
 	return pass(id, GroupPractice, "root's shell is "+sh+" with the JailOps prompt")
 }
