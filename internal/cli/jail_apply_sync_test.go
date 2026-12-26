@@ -185,6 +185,17 @@ func TestJailApplySelection(t *testing.T) {
 		t.Fatalf("--no-wait: exit %d, %v\n%s\nstderr %s", code, err, out, errs)
 	}
 
+	// the fake runs the started operations in the background of the request and records an apply when its operation runs:
+	// the number of calls is one to compare with when they have all ended (each of them is expected to succeed)
+	for _, s := range started {
+		if s.Operation == nil || s.Operation.ID == "" {
+			t.Fatalf("--no-wait: no operation for %q in %+v", s.Jail, started)
+		}
+		if _, errs, code := h.run("", "op", "wait", s.Operation.ID); code != 0 {
+			t.Fatalf("op wait %s (%s): exit %d, stderr %q", s.Operation.ID, s.Jail, code, errs)
+		}
+	}
+
 	// --validate renders and checks, and sends nothing
 	before = len(h.srv.ApplyCalls())
 	if out, _, code = h.run("", "jail", "apply", "--all", "-f", recipe, "--set-file", "pw="+pw, "--validate"); code != 0 || !strings.Contains(out, "recipe is valid") || len(h.srv.ApplyCalls()) != before {
