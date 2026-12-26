@@ -99,6 +99,11 @@ inside the prefix of a network with the NDP proxy, never the prefix's anycast ad
 address in the uplink's neighbor cache. A port forward leads to an address of a stored network and takes over a
 privileged port, or one a host process listens on, only when the request carries the admin assertion.
 
+**Exec sessions.** What runs in a jail may be hostile, and the helper signals a session's processes as root. So the command
+of a session holds its terminal and nothing else of the helper: not the pipes of the session's leader, not the terminal of
+another session. The helper signals only process groups of the session it started, never one a line from the session names
+outside it, never every process (1 or less) and never its own group.
+
 **The log.** An exec session is recorded with its program and the number of its arguments, not the arguments; a command
 line can carry a secret. An archive is copied into the helper's own directory, listed there and extracted from there.
 

@@ -237,6 +237,7 @@ func startSession(ctx context.Context, bin string, args []string, o ExecOpts, re
 	cmd.Env = []string{"PATH=/sbin:/bin:/usr/sbin:/usr/bin"}
 	s.cmd = cmd
 	var childEnds []*os.File
+	var report *os.File // the leader's report pipe, TTY mode
 	fail := func(err error) (*localSession, error) {
 		for _, f := range append(childEnds, s.toClose...) {
 			f.Close()
@@ -294,15 +295,7 @@ func startSession(ctx context.Context, bin string, args []string, o ExecOpts, re
 		cmd.ExtraFiles = []*os.File{relR, repW}
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
-		go readLeaderReport(repR, func(r leaderReport) {
-			s.rmu.Lock()
-			first := !s.rep.exited && r.exited
-			s.rep = r
-			s.rmu.Unlock()
-			if first {
-				close(s.cmdDone)
-			}
-		})
+		report = repR
 		s.stdin = &ttyStdin{f: master}
 		s.stdout = ttyReader{f: master}
 		s.drains = 1
@@ -341,6 +334,9 @@ func startSession(ctx context.Context, bin string, args []string, o ExecOpts, re
 		f.Close()
 	}
 	s.pgid = cmd.Process.Pid
+	if report != nil {
+		go readLeaderReport(report, s.leaderReported)
+	}
 	var left = s.drains
 	var dmu sync.Mutex
 	wrap := func(r io.Reader) io.Reader {
@@ -410,7 +406,7 @@ func (s *localSession) reap(ctx context.Context) {
 	// No process of the session outlives it. A daemon the command started is in the group of the command until it has
 	// made a session of its own, which takes it a moment after its parent exited: killing the group at once would take
 	// it too (one start in ten of `daemon -f`), so what is left is given that moment first.
-	if syscall.Kill(-s.pgid, 0) == nil {
+	if signalGroup(s.pgid, 0) == nil {
 		time.Sleep(daemonSetsid)
 	}
 	s.killGroup()
@@ -456,9 +452,47 @@ func (s *localSession) waitOutputRead(ctx context.Context) {
 }
 
 func (s *localSession) killGroup() {
-	_ = syscall.Kill(-s.pgid, syscall.SIGKILL)
+	_ = signalGroup(s.pgid, syscall.SIGKILL)
 	if g := s.commandGroup(); g > 0 {
-		_ = syscall.Kill(-g, syscall.SIGKILL)
+		_ = signalGroup(g, syscall.SIGKILL)
+	}
+}
+
+// signalProcess is kill(2); a test replaces it to see what would be signalled.
+var signalProcess = syscall.Kill
+
+// errNotSessionGroup refuses a signal to a process group that is not one of a session.
+var errNotSessionGroup = errors.New("not the process group of a session")
+
+// signalGroup sends sig to the process group pgid. Every signal of a session's processes goes through it. A number of 1
+// or less is no group of a session: kill(2) reads 1 as every process of the host, 0 as the helper's own group and a
+// negative number as a single process. The helper's own group is never a session's either. All of those are refused.
+func signalGroup(pgid int, sig syscall.Signal) error {
+	if pgid <= 1 || pgid == syscall.Getpgrp() {
+		return errNotSessionGroup
+	}
+	return signalProcess(-pgid, sig)
+}
+
+// leaderReported takes a report of the leader of a terminal session. The leader learns the command's process group from
+// fork(2), but a report is a line on a pipe: an older leader left that pipe open to the command, so a process in the jail
+// could write a group of its own choosing, and the helper signals that group as root. The helper keeps only the first
+// group reported, and only if it is in the session the helper started (the leader's pid is its session id): the kernel
+// lets no process move into another session.
+func (s *localSession) leaderReported(r leaderReport) {
+	pgid := s.commandGroup()
+	if pgid == 0 && r.pgid > 1 && r.pgid != s.pgid {
+		if sid, err := unix.Getsid(r.pgid); err == nil && sid == s.pgid {
+			pgid = r.pgid
+		}
+	}
+	s.rmu.Lock()
+	first := !s.rep.exited && r.exited
+	s.rep = r
+	s.rep.pgid = pgid
+	s.rmu.Unlock()
+	if first {
+		close(s.cmdDone)
 	}
 }
 
@@ -510,11 +544,11 @@ func (s *localSession) Signal(sig int) error {
 	if s.isDone() {
 		return api.Errorf(api.CodeNotFound, "the session has ended")
 	}
-	target := -s.pgid
+	target := s.pgid
 	if g := s.commandGroup(); g > 0 {
-		target = -g // the command runs in a process group of its own, below its leader
+		target = g // the command runs in a process group of its own, below its leader
 	}
-	if err := syscall.Kill(target, syscall.Signal(sig)); err != nil && !errors.Is(err, syscall.ESRCH) {
+	if err := signalGroup(target, syscall.Signal(sig)); err != nil && !errors.Is(err, syscall.ESRCH) {
 		return api.Errorf(api.CodeInternal, "signal: %v", err)
 	}
 	return nil
