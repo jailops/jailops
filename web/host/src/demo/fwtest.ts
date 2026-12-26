@@ -112,9 +112,26 @@ function line(c: { action: string; dir: string; proto?: string; port?: string; f
   return `${act} ${c.dir} quick on ${c.gw ? 'jo0g0a' : 'jo0web0a'} ${c.fam === 4 ? 'inet' : 'inet6'}${c.proto ? ` proto ${c.proto}` : ''} from ${c.from} to ${c.to}${c.port ? ` port ${c.port}` : ''}`
 }
 
+type Pkt = { fam: 4 | 6; proto: string; port: number; src: Ip; dst: Ip; icmp: string }
+
+/** The policies of the project that the jail does not use and that would allow what the default blocked, at most three, as the server names them. */
+function hintsFor(side: 'source' | 'destination', jail: Jail, dir: 'in' | 'out', pkt: Pkt, st: DemoFwState): string[] {
+  const mine = jail.spec.firewall?.policies ?? []
+  const out: string[] = []
+  for (const p of st.policies) {
+    const n = p.metadata.name
+    if (out.length >= 3 || st.projectPolicies.includes(n) || mine.includes(n) || p.metadata.managed_by) continue
+    const h = hop(side, jail, dir, pkt, st, n)
+    if (h.verdict !== 'pass' || h.decided_by?.policy !== n) continue
+    const used = st.jails.some((j) => j.spec.firewall?.policies?.includes(n))
+    out.push(`policy ${n} rule ${h.decided_by.rule} would allow this but ${used ? `is not attached to ${jail.metadata.name}` : 'is attached to no jail'}: jailops firewall policy attach ${n} ${jail.metadata.name}`)
+  }
+  return out
+}
+
 /** One anchor: the rules of the jail's policies in the direction, the way the renderer orders them. */
-function hop(side: 'source' | 'destination', jail: Jail, dir: 'in' | 'out', pkt: { fam: 4 | 6; proto: string; port: number; src: Ip; dst: Ip; icmp: string }, st: DemoFwState): FirewallTestHop {
-  const names = [...st.projectPolicies, ...(jail.spec.firewall?.policies ?? []).filter((p) => !st.projectPolicies.includes(p))]
+function hop(side: 'source' | 'destination', jail: Jail, dir: 'in' | 'out', pkt: Pkt, st: DemoFwState, extra?: string): FirewallTestHop {
+  const names = [...st.projectPolicies, ...(jail.spec.firewall?.policies ?? []).filter((p) => !st.projectPolicies.includes(p)), ...(extra ? [extra] : [])]
   const pols = names.map((n) => ({ name: n, project: st.projectPolicies.includes(n), spec: st.policies.find((p) => p.metadata.name === n)?.spec })).filter((p) => p.spec)
   const all: Cand[] = pols.flatMap((p) => (p.spec!.rules ?? []).map((rule, i) => ({ rule, policy: p.name, project: p.project, no: i + 1 })).filter((c) => c.rule.direction === dir))
   const matches = (c: Cand): boolean =>
@@ -154,12 +171,18 @@ export function demoFirewallTest(req: FirewallTestRequest, st: DemoFwState): Fir
   const from = endOf(req.from, st)
   const to = endOf(req.to, st)
   const fams = ([4, 6] as const).filter((f) => (proto === 'icmp' ? f === 4 : proto === 'icmp6' ? f === 6 : true) && (!req.family || Number(req.family) === f) && from.text[f] && to.text[f])
+  const hints: string[] = []
   const cases: FirewallTestCase[] = fams.map((f) => {
     const pkt = { fam: f, proto, port: req.port ?? 0, src: parseIP(from.text[f])!, dst: parseIP(to.text[f])!, icmp: req.icmp_type ?? '' }
     const hops: FirewallTestHop[] = []
     // what the jail sends is judged by the rules that go out; what reaches a jail by the rules that come in
     if (from.jail) hops.push(hop('source', from.jail, 'out', pkt, st))
     if (hops.every((h) => h.verdict === 'pass') && to.jail) hops.push(hop('destination', to.jail, 'in', pkt, st))
+    const last = hops[hops.length - 1]
+    if (last?.verdict === 'block' && last.decided_by?.stage === 'default') {
+      const j = last.side === 'source' ? from.jail! : to.jail!
+      for (const t of hintsFor(last.side as 'source' | 'destination', j, last.side === 'source' ? 'out' : 'in', pkt, st)) if (!hints.includes(t) && hints.length < 3) hints.push(t)
+    }
     const verdict = hops.some((h) => h.verdict === 'block') ? 'block' : hops.some((h) => h.verdict === 'unknown') ? 'unknown' : 'pass'
     return { family: f === 4 ? 'inet' : 'inet6', from: from.text[f], to: to.text[f], proto, port: req.port || undefined, icmp_type: proto.startsWith('icmp') ? (req.icmp_type || 'echoreq') : undefined, verdict, hops }
   })
@@ -167,5 +190,5 @@ export function demoFirewallTest(req: FirewallTestRequest, st: DemoFwState): Fir
   const caveats = ['the answer is for a new connection: a connection that is already open (pf keeps its state) is not asked about']
   if (proto.startsWith('icmp') && !req.icmp_type) caveats.unshift('no ICMP type was given: the test is an echo request (ping); other types may meet other rules')
   if (req.from === 'host' || req.to === 'host' || (!from.jail && !to.jail) || !to.jail) caveats.push("the host's own pf.conf and NAT are not covered")
-  return { verdict, cases, caveats }
+  return { verdict, cases, caveats, ...(hints.length ? { hints } : {}) }
 }

@@ -200,6 +200,8 @@ export function policies(): FirewallPolicy[] {
     },
     { metadata: meta('db-internal'), spec: { default_in: 'deny', default_out: 'deny', rules: [{ name: 'postgres from web', action: 'allow', direction: 'in', proto: 'tcp', from: ['tag:web'], ports: ['5432'] }, { name: 'dns', action: 'allow', direction: 'out', proto: 'udp', to: ['10.30.0.1'], ports: ['53'] }] }, status: unused },
     { metadata: meta('mail-edge'), spec: { default_in: 'deny', rules: [{ name: 'smtp', action: 'allow', direction: 'in', proto: 'tcp', ports: ['25', '465', '587'] }], raw: 'block in quick from <spamhaus>' }, status: unused },
+    // attached to no jail: the firewall test names it when the default blocks what it would allow
+    { metadata: meta('metrics'), spec: { comment: 'the node exporter, for the monitoring of the web jails', rules: [{ name: 'node exporter', action: 'allow', direction: 'in', proto: 'tcp', from: ['tag:web'], ports: ['9100'] }] }, status: unused },
   ]
 }
 

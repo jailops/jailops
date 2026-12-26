@@ -1,6 +1,7 @@
 package imagegen
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"path"
@@ -424,7 +425,7 @@ func (p PkgBase) Install(b *Build) ([]plan.Step, error) {
 		r.step("pkg-install", append([]string{"install", "-y", "-r", "jailops"}, p.sets(b.Spec)...)...),
 		r.verifyReleaseStep(),
 		r.step("pkg-clean", "clean", "-y"),
-		p.homeStep(b), p.rcConfStep(b), p.periodicConfStep(b), p.pkgReposStep(b), p.baseRepoOffStep(b), p.lockRootStep(b))
+		p.homeStep(b), p.rcConfStep(b), p.periodicConfStep(b), p.pkgReposStep(b), p.baseRepoOffStep(b), p.pkgConfStep(b), p.lockRootStep(b))
 	return steps, nil
 }
 
@@ -521,6 +522,69 @@ const jailPkgRepos = `# Defaults for a JailOps jail: the kernel is the host's, s
 FreeBSD-ports-kmods: { enabled: no }
 `
 
+// PkgConfPath and PkgConfRwhichOff are pkg's configuration file of a jail and the line that turns the file listing of the
+// repositories off: pkg 2.9 fetches it and recompresses it at every update of a catalogue (minutes of CPU, tens of MiB)
+// for pkg rwhich, which a service jail does not use. pkg which, info and the rest are not touched.
+const (
+	PkgConfPath      = "usr/local/etc/pkg.conf"
+	PkgConfRwhichOff = "PKG_RWHICH_DATABASE = NO;\n"
+)
+
+// rePkgRwhich is a setting of PKG_RWHICH_DATABASE in UCL: the key, quoted or not, at the start of a line, then a
+// separator (=, : or a blank). It is matched against the file without its comments (ucComments).
+var (
+	rePkgRwhich = regexp.MustCompile(`(?im)^\s*"?PKG_RWHICH_DATABASE"?(\s|[:=])`)
+	ucComments  = regexp.MustCompile(`(?s)/\*.*?\*/|(?m)(#|//)[^\n]*`)
+)
+
+// WithRwhichOff is the pkg.conf b with PkgConfRwhichOff after what it has, and true. b is returned as it is, and false,
+// when it sets PKG_RWHICH_DATABASE already (whatever it says: the jail's own choice is kept), and when its top level is
+// in braces ({ ... }), where a line after the closing brace would make the file invalid: such a file is left to its
+// owner.
+func WithRwhichOff(b []byte) ([]byte, bool) {
+	bare := ucComments.ReplaceAll(b, nil)
+	if rePkgRwhich.Match(bare) || bytes.HasPrefix(bytes.TrimSpace(bare), []byte("{")) {
+		return b, false
+	}
+	out := append([]byte(nil), b...)
+	if len(out) > 0 && out[len(out)-1] != '\n' {
+		out = append(out, '\n')
+	}
+	return append(out, PkgConfRwhichOff...), true
+}
+
+// EnsureRwhichOff adds PkgConfRwhichOff to the pkg.conf of the root, or writes the file with it when there is none. It
+// is for a root nothing has run in yet (an image being built, a jail being made): a tenant's root is not written to.
+func EnsureRwhichOff(ctx context.Context, f interface {
+	WriteAtomic(ctx context.Context, path string, data []byte) error
+	ReadFile(ctx context.Context, path string) ([]byte, error)
+	Exists(ctx context.Context, path string) (bool, error)
+	MkdirAll(ctx context.Context, path string) error
+}, root string) error {
+	dst := path.Join(root, PkgConfPath)
+	var old []byte
+	if ok, err := f.Exists(ctx, dst); err != nil {
+		return err
+	} else if ok {
+		if old, err = f.ReadFile(ctx, dst); err != nil {
+			return err
+		}
+	} else if err := f.MkdirAll(ctx, path.Dir(dst)); err != nil {
+		return err
+	}
+	b, changed := WithRwhichOff(old)
+	if !changed {
+		return nil
+	}
+	return f.WriteAtomic(ctx, dst, b)
+}
+
+// pkgConfStep turns pkg's file listing off in the image (EnsureRwhichOff).
+func (PkgBase) pkgConfStep(b *Build) plan.Step {
+	return plan.Step{Name: "write-pkg-conf", Describe: "add " + strings.TrimSpace(PkgConfRwhichOff) + " to " + path.Join(b.Root, PkgConfPath) + " unless it sets PKG_RWHICH_DATABASE",
+		Do: func(ctx context.Context) error { return EnsureRwhichOff(ctx, b.M.Files, b.Root) }}
+}
+
 // BaseRepoOffPath and BaseRepoOff are the file that keeps the FreeBSD-base repository disabled inside a jail, as FreeBSD
 // 15 ships it (contract rule 2): FreeBSD 16 ships it enabled in /etc/pkg/FreeBSD.conf (verified on 16.0-CURRENT), and a
 // file of /usr/local/etc/pkg/repos overrides that. The base of a jail is upgraded from the host; inside the jail
@@ -574,7 +638,7 @@ func (p PkgBase) Upgrade(b *Build) ([]plan.Step, error) {
 		r.verifyReleaseStep(),
 		r.step("pkg-clean", "clean", "-y"),
 		// a generation of an image made before JailOps wrote the file gets it with its next generation
-		p.homeStep(b), p.baseRepoOffStep(b)), nil
+		p.homeStep(b), p.baseRepoOffStep(b), p.pkgConfStep(b)), nil
 }
 
 func (p PkgBase) Check(b *Build) []plan.Step {

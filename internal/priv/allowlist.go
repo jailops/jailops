@@ -412,6 +412,10 @@ var CommandRules = []Rule{
 	{
 		Name: "pkg", Binary: "/usr/sbin/pkg", Reason: "build images and upgrade the root of a jail from the host (-r), or install and update packages inside a running jail (-j)",
 		Verify: verifyPkg,
+		// pkg 2.9 fetches and recompresses the file listing of every repository (for pkg rwhich) at each catalogue update
+		// unless PKG_RWHICH_DATABASE is off; pkg reads its options from the environment too, so every run of the
+		// helper, with -r and with -j, skips it without a wider -o allow-list.
+		Env: []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C", "LC_ALL=C", "PKG_RWHICH_DATABASE=NO"},
 
 		Flags:      []flagRule{{Flag: "-r", Path: pathJailTree}, {Flag: "-j", Check: checkPkgJail}, {Flag: "-o", Check: checkPkgOption, Many: true}},
 		OneOfFlags: []string{"-r", "-j"},

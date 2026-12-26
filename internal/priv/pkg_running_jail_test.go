@@ -59,7 +59,7 @@ func TestCheckRoot(t *testing.T) {
 	os.Symlink("/usr/local/www", filepath.Join(root, "var/www"))
 	os.Symlink("/etc/master.passwd", filepath.Join(root, "srv/data/passwd-link"))
 	os.Symlink("/usr/share/misc/termcap", filepath.Join(root, "etc/termcap"))
-	os.WriteFile(filepath.Join(root, "usr/local/etc/pkg.conf"), []byte("# PKG_ENABLE_PLUGINS = true;\n#PLUGINS [\n/* PLUGINS */\nPKG_ENABLE_PLUGINS = false;\nPACKAGESITE = \"http://example.org/\";\n"), 0o644)
+	os.WriteFile(filepath.Join(root, "usr/local/etc/pkg.conf"), []byte("# PKG_ENABLE_PLUGINS = true;\n#PLUGINS [\n/* PLUGINS */\nPKG_ENABLE_PLUGINS = false;\nPACKAGESITE = \"http://example.org/\";\nPKG_RWHICH_DATABASE = NO;\n"), 0o644)
 	base := []string{"/etc/crontab", "/etc/ssl/openssl.cnf", "/etc/termcap", "/bin/sh", "/usr/share/zoneinfo/Europe/Berlin"}
 	if err := e.local.CheckRoot(ctx, RootCheckReq{Root: root, Paths: base}); err != nil {
 		t.Fatalf("a healthy root: %v", err)

@@ -50,14 +50,17 @@ address set/hq: removed 192.0.2.10
 
 $ jailops firewall policy create documented --default-in deny --default-out allow --comment the public web server
 firewall policy/documented created
+! note: policy documented is used by no jail; its rules apply once it is attached: jailops firewall policy attach documented JAIL
 
 $ jailops firewall rule add documented in --action allow --proto tcp --port 80,443 --comment the site
 firewall policy/documented: rule 1 added: allow in tcp port 80,443
 ! note: without --from the rule is for the jail's link (the project's jails and the host); to let the Internet in name a source, --from any, or use: jailops expose JAIL PORTS
+! note: policy documented is used by no jail; its rules apply once it is attached: jailops firewall policy attach documented JAIL
 
 $ jailops firewall rule add documented in --action allow --proto tcp --from set:hq --port 22 --comment ssh from the office
 firewall policy/documented: rule 2 added: allow in tcp from set:hq port 22
 ! note: the rule opens the uplink of the jails with this policy that have a routed address, from set:hq (review: jailops firewall show JAIL)
+! note: policy documented is used by no jail; its rules apply once it is attached: jailops firewall policy attach documented JAIL
 
 $ jailops firewall policy show documented -o yaml
 metadata:
@@ -106,17 +109,21 @@ Firewall policy documented
 
 $ jailops firewall policy create switchable
 firewall policy/switchable created
+! note: policy switchable is used by no jail; its rules apply once it is attached: jailops firewall policy attach switchable JAIL
 
 $ jailops firewall rule add switchable in --action allow --proto tcp --port 80 --comment the site
 firewall policy/switchable: rule 1 added: allow in tcp port 80
 ! note: without --from the rule is for the jail's link (the project's jails and the host); to let the Internet in name a source, --from any, or use: jailops expose JAIL PORTS
+! note: policy switchable is used by no jail; its rules apply once it is attached: jailops firewall policy attach switchable JAIL
 
 $ jailops firewall rule add switchable in --action allow --proto tcp --port 22 --disabled --comment ssh, switched off
 firewall policy/switchable: rule 2 added: allow in tcp port 22 disabled
+! note: policy switchable is used by no jail; its rules apply once it is attached: jailops firewall policy attach switchable JAIL
 
 $ jailops firewall rule add switchable in --action deny --proto tcp --port 23 --disabled
 firewall policy/switchable: rule 3 added: deny in tcp port 23 disabled
 ! note: the rule has no comment; say why it is there with: jailops firewall rule edit switchable 3 --comment TEXT
+! note: policy switchable is used by no jail; its rules apply once it is attached: jailops firewall policy attach switchable JAIL
 
 $ jailops firewall policy show switchable
 Firewall policy switchable
@@ -166,24 +173,29 @@ status:
 
 $ jailops firewall policy create nodefaults
 firewall policy/nodefaults created
+! note: policy nodefaults is used by no jail; its rules apply once it is attached: jailops firewall policy attach nodefaults JAIL
 
 $ jailops firewall policy create web --default-in deny --default-out allow
 firewall policy/web created
+! note: policy web is used by no jail; its rules apply once it is attached: jailops firewall policy attach web JAIL
 
 $ jailops firewall rule add web in --action allow --proto tcp --port 80,443
 firewall policy/web: rule 1 added: allow in tcp port 80,443
 ! note: the rule has no comment; say why it is there with: jailops firewall rule edit web 1 --comment TEXT
 ! note: without --from the rule is for the jail's link (the project's jails and the host); to let the Internet in name a source, --from any, or use: jailops expose JAIL PORTS
+! note: policy web is used by no jail; its rules apply once it is attached: jailops firewall policy attach web JAIL
 
 $ jailops firewall rule add web in --action allow --proto tcp --from set:office --port 22 --log
 firewall policy/web: rule 2 added: allow in tcp from set:office port 22 log
 ! note: the rule has no comment; say why it is there with: jailops firewall rule edit web 2 --comment TEXT
 ! note: the rule opens the uplink of the jails with this policy that have a routed address, from set:office (review: jailops firewall show JAIL)
+! note: policy web is used by no jail; its rules apply once it is attached: jailops firewall policy attach web JAIL
 
 $ jailops firewall rule add web in
 firewall policy/web: rule 3 added: allow in
 ! note: the rule has no comment; say why it is there with: jailops firewall rule edit web 3 --comment TEXT
 ! note: without --from the rule is for the jail's link (the project's jails and the host); to let the Internet in name a source, --from any, or use: jailops expose JAIL PORTS
+! note: policy web is used by no jail; its rules apply once it is attached: jailops firewall policy attach web JAIL
 
 $ jailops firewall rule add web in --action allow --proto bogus
 ! invalid: proto "bogus" must be tcp, udp, icmp or icmp6

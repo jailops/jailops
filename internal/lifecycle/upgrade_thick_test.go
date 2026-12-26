@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"jailops.net/jailops/internal/imagegen"
 	"jailops.net/jailops/sdk/api"
 )
 
@@ -440,6 +441,16 @@ func TestThickJailKeepsTheBaseRepoDisabled(t *testing.T) {
 	}
 	if b2, _ := w.Files.ReadFile(bg, baseRepoPath); string(b2) != string(b) {
 		t.Fatalf("the upgrade changed the file: %q", b2)
+	}
+}
+
+// A new jail's pkg fetches no file listing of the repositories, also when its image is older than the line that says
+// so: the creation adds it to the jail's pkg.conf.
+func TestThickJailPkgConfHasRwhichOff(t *testing.T) {
+	w := thickUpgradable(t)
+	b, err := w.Files.ReadFile(bg, jroot+"/root/"+imagegen.PkgConfPath)
+	if err != nil || !strings.Contains(string(b), "PKG_RWHICH_DATABASE = NO;") {
+		t.Fatalf("%q %v", b, err)
 	}
 }
 

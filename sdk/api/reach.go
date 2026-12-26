@@ -171,6 +171,7 @@ type JailReach struct {
 	RulesID string `json:"rules_id,omitempty"`
 	// Error says why the anchor could not be built; the other fields are then empty.
 	Error string `json:"error,omitempty"`
-	// Notes say what the computation cannot know (a raw PF fragment, the host's own rules).
+	// Notes say what the computation cannot know (a raw PF fragment, the host's own rules), and name the policies of the
+	// project that have allow in rules but that no jail uses.
 	Notes []string `json:"notes,omitempty"`
 }

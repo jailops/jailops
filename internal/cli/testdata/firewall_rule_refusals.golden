@@ -1,14 +1,17 @@
 $ jailops firewall policy create web
 firewall policy/web created
+! note: policy web is used by no jail; its rules apply once it is attached: jailops firewall policy attach web JAIL
 
 $ jailops firewall rule add web in --action allow --proto tcp --port 80 --name site --comment the site
 firewall policy/web: rule 1 added: allow in tcp port 80
 ! note: without --from the rule is for the jail's link (the project's jails and the host); to let the Internet in name a source, --from any, or use: jailops expose JAIL PORTS
+! note: policy web is used by no jail; its rules apply once it is attached: jailops firewall policy attach web JAIL
 
 $ jailops firewall rule add web in
 firewall policy/web: rule 2 added: allow in
 ! note: the rule has no comment; say why it is there with: jailops firewall rule edit web 2 --comment TEXT
 ! note: without --from the rule is for the jail's link (the project's jails and the host); to let the Internet in name a source, --from any, or use: jailops expose JAIL PORTS
+! note: policy web is used by no jail; its rules apply once it is attached: jailops firewall policy attach web JAIL
 
 $ jailops firewall rule add web sideways --action allow
 ! usage: the direction is in (to the jail) or out (from the jail), not "sideways"

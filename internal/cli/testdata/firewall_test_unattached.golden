@@ -1,0 +1,69 @@
+$ jailops jail create db --image freebsd-151 --network lan --storage default --start
+jail/db created
+jail/db started
+
+$ jailops jail create web --image freebsd-151 --network lan --storage default --start
+jail/web created
+jail/web started
+
+$ jailops firewall policy create floor --default-in deny
+firewall policy/floor created
+! note: policy floor is used by no jail; its rules apply once it is attached: jailops firewall policy attach floor JAIL
+
+$ jailops firewall policy attach floor --mandatory
+project/main: policy floor is mandatory now
+
+$ jailops firewall address-set create pg-allow --address jail:web --comment the web jail
+address set/pg-allow created
+
+$ jailops firewall policy create postgres --comment PostgreSQL for the web jail
+firewall policy/postgres created
+! note: policy postgres is used by no jail; its rules apply once it is attached: jailops firewall policy attach postgres JAIL
+
+$ jailops firewall rule add postgres in --proto tcp --from set:pg-allow --port 5432 --comment who may reach PostgreSQL
+firewall policy/postgres: rule 1 added: allow in tcp from set:pg-allow port 5432
+! note: the rule opens the uplink of the jails with this policy that have a routed address, from set:pg-allow (review: jailops firewall show JAIL)
+! note: policy postgres is used by no jail; its rules apply once it is attached: jailops firewall policy attach postgres JAIL
+
+$ jailops firewall test --from jail:web --to jail:db --port 5432
+tcp port 5432 10.20.0.11 -> 10.20.0.10 (inet): BLOCK
+  web sends: allowed (no rule matched: default out allow, no policy says deny)
+  db takes: blocked (no rule matched: default in deny, set by: floor [project])
+
+hint: policy postgres rule 1 would allow this but is attached to no jail: jailops firewall policy attach postgres db
+
+(-v shows the rendered pf rules and what the test does not cover)
+[exit 9]
+
+$ jailops firewall show db
+Policies of jail/db, in the order they are rendered
+#   POLICY            RULES   STATES DEFAULT
+1   floor (project)   0       in deny
+
+Reaches jail/db
+
+SOURCE     FAMILY   PROTO   PORTS   LIMITED TO   REACH    BY
+Internet   -        -       -       -            closed   no allow in rule with an external source and no port forward
+
+The jail reaches (default out: allow (no policy says deny))
+  Internet:       all
+  Host:           DNS and ping
+  Other jails:    all
+  Other projects: none
+
+Note: policy postgres has allow in rules but is attached to no jail: jailops firewall policy attach postgres db
+
+$ jailops firewall policy attach postgres db
+jail/db: policy postgres attached
+
+$ jailops firewall test --from jail:web --to jail:db --port 5432
+tcp port 5432 10.20.0.11 -> 10.20.0.10 (inet): PASS
+  web sends: allowed (no rule matched: default out allow, no policy says deny)
+  db takes: allowed by policy postgres rule 1 "who may reach PostgreSQL"
+
+(-v shows the rendered pf rules and what the test does not cover)
+
+$ jailops firewall rule add postgres in --proto tcp --from set:pg-allow --port 5433 --comment the replica
+firewall policy/postgres: rule 2 added: allow in tcp from set:pg-allow port 5433
+! note: the rule opens the uplink of the jails with this policy that have a routed address, from set:pg-allow (review: jailops firewall show JAIL)
+
