@@ -25,9 +25,10 @@ type fiodgnameArg struct {
 // openPTY allocates a pseudo-terminal pair the way posix_openpt(3) does on
 // FreeBSD: the posix_openpt system call returns the master (there is no
 // /dev/ptmx), FIODGNAME names the slave below /dev (pts/<n>), and grantpt and
-// unlockpt have nothing to do for pts(4).
+// unlockpt have nothing to do for pts(4). The master is close-on-exec, like every descriptor Go opens: a process the
+// helper starts later, a command in a jail included, must not hold the terminal of a session.
 func openPTY() (master, slave *os.File, err error) {
-	fd, _, errno := unix.Syscall(unix.SYS_POSIX_OPENPT, uintptr(unix.O_RDWR|unix.O_NOCTTY), 0, 0)
+	fd, _, errno := unix.Syscall(unix.SYS_POSIX_OPENPT, uintptr(unix.O_RDWR|unix.O_NOCTTY|unix.O_CLOEXEC), 0, 0)
 	if errno != 0 {
 		return nil, nil, fmt.Errorf("posix_openpt: %w", errno)
 	}

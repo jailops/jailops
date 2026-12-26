@@ -283,3 +283,47 @@ func TestSessionLeaderProtocolIsStable(t *testing.T) {
 		t.Fatalf("after the exit report: %q, %v", rest, err)
 	}
 }
+
+// The helper signals only process groups of the session it started. A report of the leader is a line on a pipe; whatever
+// group it names that is not in the leader's session (to kill(2), 1 is every process, 0 the helper's own group and -1 the
+// process init) is never signalled, by the end of the session or by Signal.
+func TestLeaderReportOfAForeignGroupIsNeverSignalled(t *testing.T) {
+	var sent []int
+	signalProcess = func(pid int, sig syscall.Signal) error { sent = append(sent, pid); return nil }
+	t.Cleanup(func() { signalProcess = syscall.Kill })
+	for _, pgid := range []int{1, 0, -1, syscall.Getpgrp()} {
+		if err := signalGroup(pgid, syscall.SIGKILL); err == nil {
+			t.Errorf("signalGroup(%d) was not refused", pgid)
+		}
+	}
+	if len(sent) != 0 {
+		t.Fatalf("refused groups were signalled: %v", sent)
+	}
+	// a leader of a session of its own, as the helper starts it
+	leader := exec.Command("sleep", "30")
+	leader.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := leader.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { leader.Process.Kill(); leader.Wait() })
+	s := &localSession{pgid: leader.Process.Pid, cmdDone: make(chan struct{}), done: make(chan struct{})}
+	for _, pgid := range []int{1, 0, -1, os.Getpid(), syscall.Getpgrp(), os.Getppid(), leader.Process.Pid} {
+		s.leaderReported(leaderReport{pgid: pgid})
+	}
+	s.leaderReported(leaderReport{pgid: 1, exitCode: 0, exited: true})
+	if g := s.commandGroup(); g != 0 {
+		t.Fatalf("the session kept the reported group %d", g)
+	}
+	s.killGroup()
+	if err := s.Signal(int(syscall.SIGTERM)); err != nil {
+		t.Fatal(err)
+	}
+	for _, pid := range sent {
+		if pid != -leader.Process.Pid {
+			t.Errorf("signalled %d; only the leader's own group -%d may be", pid, leader.Process.Pid)
+		}
+	}
+	if len(sent) != 2 {
+		t.Errorf("signals %v, want the leader's group twice", sent)
+	}
+}
