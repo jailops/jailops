@@ -1,6 +1,7 @@
 package imagegen
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"path"
@@ -529,12 +530,20 @@ const (
 	PkgConfRwhichOff = "PKG_RWHICH_DATABASE = NO;\n"
 )
 
-var rePkgRwhich = regexp.MustCompile(`(?im)^\s*PKG_RWHICH_DATABASE\s*[:=]`)
+// rePkgRwhich is a setting of PKG_RWHICH_DATABASE in UCL: the key, quoted or not, at the start of a line, then a
+// separator (=, : or a blank). It is matched against the file without its comments (ucComments).
+var (
+	rePkgRwhich = regexp.MustCompile(`(?im)^\s*"?PKG_RWHICH_DATABASE"?(\s|[:=])`)
+	ucComments  = regexp.MustCompile(`(?s)/\*.*?\*/|(?m)(#|//)[^\n]*`)
+)
 
-// WithRwhichOff is the pkg.conf b with PkgConfRwhichOff after what it has, and true, unless b sets PKG_RWHICH_DATABASE
-// already (whatever it says: the jail's own choice is kept).
+// WithRwhichOff is the pkg.conf b with PkgConfRwhichOff after what it has, and true. b is returned as it is, and false,
+// when it sets PKG_RWHICH_DATABASE already (whatever it says: the jail's own choice is kept), and when its top level is
+// in braces ({ ... }), where a line after the closing brace would make the file invalid: such a file is left to its
+// owner.
 func WithRwhichOff(b []byte) ([]byte, bool) {
-	if rePkgRwhich.Match(b) {
+	bare := ucComments.ReplaceAll(b, nil)
+	if rePkgRwhich.Match(bare) || bytes.HasPrefix(bytes.TrimSpace(bare), []byte("{")) {
 		return b, false
 	}
 	out := append([]byte(nil), b...)

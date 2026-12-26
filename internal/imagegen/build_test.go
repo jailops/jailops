@@ -320,7 +320,7 @@ var _ = fault.ErrInjected
 var _ = time.Now
 
 // The line that turns pkg's file listing off is added to a pkg.conf that lacks a setting of it, after what is there;
-// a file that sets it, in any spelling, is left as it is.
+// a file that sets it, in any spelling of UCL, is left as it is, and so is a file whose top level is in braces.
 func TestWithRwhichOff(t *testing.T) {
 	for _, c := range []struct{ in, want string }{
 		{"", PkgConfRwhichOff},
@@ -329,6 +329,16 @@ func TestWithRwhichOff(t *testing.T) {
 		{"#PKG_RWHICH_DATABASE = yes;\n", "#PKG_RWHICH_DATABASE = yes;\n" + PkgConfRwhichOff},
 		{"PKG_RWHICH_DATABASE = yes;\n", "PKG_RWHICH_DATABASE = yes;\n"},
 		{"  pkg_rwhich_database: false\n", "  pkg_rwhich_database: false\n"},
+		// a setting inside a comment sets nothing
+		{"/*\nPKG_RWHICH_DATABASE = yes;\n*/\n", "/*\nPKG_RWHICH_DATABASE = yes;\n*/\n" + PkgConfRwhichOff},
+		{"// PKG_RWHICH_DATABASE = yes;\n", "// PKG_RWHICH_DATABASE = yes;\n" + PkgConfRwhichOff},
+		// a quoted key, and a key without a separator, are settings of UCL too
+		{"\"PKG_RWHICH_DATABASE\": yes;\n", "\"PKG_RWHICH_DATABASE\": yes;\n"},
+		{"PKG_RWHICH_DATABASE yes;\n", "PKG_RWHICH_DATABASE yes;\n"},
+		{"PKG_RWHICH_DATABASEX = 1;\n", "PKG_RWHICH_DATABASEX = 1;\n" + PkgConfRwhichOff},
+		// a file in braces is left alone: a line after the closing brace would make it invalid
+		{"# pkg\n{\n  FETCH_RETRY = 5;\n}\n", "# pkg\n{\n  FETCH_RETRY = 5;\n}\n"},
+		{"/* x */ { FETCH_RETRY = 5; }", "/* x */ { FETCH_RETRY = 5; }"},
 	} {
 		got, changed := WithRwhichOff([]byte(c.in))
 		if string(got) != c.want || changed != (c.in != c.want) {

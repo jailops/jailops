@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"context"
 	"fmt"
 	"slices"
 	"strconv"
@@ -89,21 +88,11 @@ jailops firewall address-set create office --comment "the office"
 jailops firewall address-set add office 192.0.2.0/24
 jailops firewall validate -f policy.yaml`, "fw")
 	pd := policyDesc()
-	pd.afterCreate = func(*cobra.Command) func(context.Context, string) error {
-		return func(ctx context.Context, name string) error {
-			if a.quiet || a.dryRun {
-				return nil
-			}
-			c, err := a.connect(ctx)
-			if err != nil {
-				return err
-			}
-			if p, err := c.Firewall().Policies().Get(ctx, name); err == nil {
-				if n := unusedPolicyNote(p); n != "" {
-					fprintf(a.env.Stderr, "note: %s\n", n)
-				}
-			}
-			return nil
+	// a policy made by create opens and closes nothing until it is attached (the answer says who uses it); apply makes
+	// the jails of the same file afterwards, so it says nothing there
+	pd.created = func(a *app, p api.FirewallPolicy) {
+		if n := unusedPolicyNote(p); n != "" {
+			fprintf(a.env.Stderr, "note: %s\n", n)
 		}
 	}
 	pc := group("policy", "Manage firewall policies", "Create, inspect, edit and delete firewall policies, attach one to jails or detach it (one policy at a time), and list which policy is attached to which jail.",

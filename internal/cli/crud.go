@@ -71,6 +71,9 @@ type kindDesc[T any] struct {
 	// notes are what the server said about a created object that is worth knowing and is no fault (nil for a kind
 	// that has none); each is printed on standard error as "note: ...", after the warnings.
 	notes func(x T) []string
+	// created prints, on standard error, what is worth knowing about an object that create made (not apply), from the
+	// answer of the creation (nil for a kind that says nothing).
+	created func(a *app, x T)
 	// updated prints, on standard error, what the server said about an updated object (nil for a kind that says nothing).
 	updated func(a *app, x T)
 	// granted is set for a kind that lives in the projects that are granted it (networks, storage): "list" shows what
@@ -866,6 +869,9 @@ documents; each one is created in order.`,
 					return err
 				}
 				createWarnings(a, d, out)
+				if d.created != nil && !a.quiet {
+					d.created(a, out)
+				}
 				if d.nextStep != nil {
 					if line := d.nextStep(cmd.Context(), a, c, name); line != "" {
 						fprintf(a.env.Stdout, "%s\n", line)

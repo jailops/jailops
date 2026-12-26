@@ -209,7 +209,8 @@ jailops firewall show web -o json`,
 			for _, n := range r.Notes {
 				fprintf(w, "\nNote: %s\n", n)
 			}
-			if len(r.Policies) == 0 {
+			// a note that names a policy to attach says it better than the generic hint
+			if len(r.Policies) == 0 && !slices.ContainsFunc(r.Notes, func(n string) bool { return strings.Contains(n, "jailops firewall policy attach ") }) {
 				fprintf(w, "\n%s\n", attachHint(r.Jail))
 			}
 			return nil

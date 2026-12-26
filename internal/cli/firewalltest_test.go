@@ -124,3 +124,50 @@ func TestFirewallTestNamesAnUnattachedPolicy(t *testing.T) {
 	tr.ok("firewall", "rule", "add", "postgres", "in", "--proto", "tcp", "--from", "set:pg-allow", "--port", "5433", "--comment", "the replica")
 	tr.golden("firewall_test_unattached")
 }
+
+// policy create says that no jail uses the new policy from the answer of the creation itself: no second request.
+func TestPolicyCreateNoteNeedsNoSecondRequest(t *testing.T) {
+	h := newHarness(t)
+	h.seed()
+	before := len(h.srv.Requests())
+	_, errs, code := h.run("", "firewall", "policy", "create", "lonely")
+	if code != 0 || !strings.Contains(errs, "note: policy lonely is used by no jail") {
+		t.Fatalf("%d %s", code, errs)
+	}
+	for _, r := range h.srv.Requests()[before:] {
+		if r.Method == "GET" && strings.Contains(r.Path, "/firewall/policies/lonely") {
+			t.Fatalf("a second request after the creation: %s %s", r.Method, r.Path)
+		}
+	}
+}
+
+// firewall show of a jail without a policy names the unattached policy that would open it and not, below it, the
+// generic way to attach one.
+func TestFirewallShowNamesOneWayToAttach(t *testing.T) {
+	h := newHarness(t)
+	h.seed()
+	h.srv.SeedImage(api.Image{Metadata: api.ObjectMeta{Name: "freebsd-151"},
+		Spec: api.ImageSpec{OS: api.OSFreeBSD, Release: "15.1-RELEASE", Arch: "amd64", Source: api.ImageSource{Type: "pkgbase"}}})
+	h.srv.SeedGeneration("freebsd-151")
+	for _, args := range [][]string{
+		{"jail", "create", "web", "--image", "freebsd-151", "--network", "lan", "--storage", "default", "--start"},
+		{"firewall", "policy", "create", "site"},
+		{"firewall", "rule", "add", "site", "in", "--proto", "tcp", "--from", "any", "--port", "443", "--comment", "the site"},
+	} {
+		if o, e, code := h.run("", args...); code != 0 {
+			t.Fatalf("%v: %s %s", args, o, e)
+		}
+	}
+	out, _, code := h.run("", "firewall", "show", "web")
+	if code != 0 || !strings.Contains(out, "Note: policy site has allow in rules but is attached to no jail: jailops firewall policy attach site web") ||
+		strings.Contains(out, "attach one:") {
+		t.Fatalf("%d %s", code, out)
+	}
+	// without such a policy the generic way is shown
+	if _, e, code := h.run("", "firewall", "policy", "delete", "site", "-y"); code != 0 {
+		t.Fatal(e)
+	}
+	if out, _, _ := h.run("", "firewall", "show", "web"); !strings.Contains(out, "attach one: jailops firewall policy attach POLICY web") {
+		t.Fatal(out)
+	}
+}

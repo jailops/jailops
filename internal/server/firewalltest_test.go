@@ -409,6 +409,20 @@ func TestFirewallTestNamesAnUnattachedPolicyThatWouldAllow(t *testing.T) {
 		t.Fatalf("show db says nothing of postgres: %q", r.Notes)
 	}
 
+	// used by another jail, it is named as not attached to this one
+	web, err := e.Admin.Jails().Get(c, "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	web.Spec.Firewall.Policies = []string{"postgres"}
+	if _, err := e.Admin.Jails().Update(c, "web", web, ""); err != nil {
+		t.Fatal(err)
+	}
+	other := "policy postgres rule 1 would allow this but is not attached to db: jailops firewall policy attach postgres db"
+	if res := test(5432); len(res.Hints) != 1 || res.Hints[0] != other {
+		t.Fatalf("hints with postgres on web: %q", res.Hints)
+	}
+
 	// attached, it lets web in; nothing is hinted any more, here or in show
 	db, err := e.Admin.Jails().Get(c, "db")
 	if err != nil {
@@ -431,5 +445,96 @@ func TestFirewallTestNamesAnUnattachedPolicyThatWouldAllow(t *testing.T) {
 				t.Fatalf("show %s still names postgres: %q", j, n)
 			}
 		}
+	}
+}
+
+// From outside, a hop on the uplink or on a tunnel that nothing admits names the unattached policy that would admit it,
+// but only when the jail's own link lets the packet through too: a deny rule without a source stands on the link only,
+// and attaching the policy would not get past it.
+func TestFirewallTestHintsOnTheUplinkAndTheTunnel(t *testing.T) {
+	e := seeded(t)
+	c := ctxT(t)
+	fw := e.Admin.Firewall()
+	if _, err := e.Admin.Networks().Create(c, api.Network{Metadata: api.ObjectMeta{Name: "pub"}, Spec: api.NetworkSpec{Uplink: "em0",
+		IPv6: &api.IPv6Net{NDPProxy: true, Subnet: "2001:db8:1:2:100::/80", Range: "2001:db8:1:2:100::10-2001:db8:1:2:100::ff"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Global().WireGuard().Create(c, api.WireGuard{Metadata: api.ObjectMeta{Name: "office"}, Spec: api.WireGuardSpec{
+		Mode: api.WireGuardServer, Address: []string{"10.99.0.1/24"}, Networks: []string{"lan"}, Endpoint: "vpn.example.com:51820"}}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := e.Admin.Projects().Get(c, "alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Spec.Networks = append(p.Spec.Networks, api.ProjectNetwork{Network: "pub"})
+	mk := func(name string, spec api.FirewallPolicySpec) {
+		t.Helper()
+		if _, err := fw.Policies().Create(c, api.FirewallPolicy{Metadata: api.ObjectMeta{Name: name}, Spec: spec}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mk("floor", api.FirewallPolicySpec{Rules: []api.FirewallRule{{Action: "deny", Direction: "in", Proto: "tcp", Ports: []string{"6000"}, Comment: "never X11"}}})
+	p.Spec.FirewallPolicies = []string{"floor"}
+	if _, err := e.Admin.Projects().Update(c, "alpha", p, ""); err != nil {
+		t.Fatal(err)
+	}
+	edge := dtest.WebJailOn("edge", "pub")
+	edge.Spec.Network[0].IPv6, edge.Spec.Network[0].IPv4 = "auto", ""
+	startJailIn(t, e.Admin, edge)
+	startJailIn(t, e.Admin, dtest.WebJailOn("web", "lan"))
+	mk("public", api.FirewallPolicySpec{Rules: []api.FirewallRule{
+		{Action: "allow", Direction: "in", Proto: "tcp", From: []string{"any"}, Ports: []string{"443", "6000"}, Comment: "the site"}}})
+	for _, c2 := range []struct{ from, to, side string }{{"2001:db8:9::77", "edge", "uplink"}, {"10.99.0.5", "web", "tunnel"}} {
+		test := func(port int) api.FirewallTestResult {
+			t.Helper()
+			res, err := fw.Test(c, api.FirewallTestRequest{From: c2.from, To: "jail:" + c2.to, Proto: "tcp", Port: port})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return res
+		}
+		res := test(443)
+		if h := res.Cases[0].Hops; res.Verdict != api.TestBlock || h[len(h)-1].Side != c2.side {
+			t.Fatalf("%s -> %s:443 is blocked on the %s: %+v", c2.from, c2.to, c2.side, res)
+		}
+		want := "policy public rule 1 would allow this but is attached to no jail: jailops firewall policy attach public " + c2.to
+		if len(res.Hints) != 1 || res.Hints[0] != want {
+			t.Fatalf("%s -> %s:443 hints: %q", c2.from, c2.to, res.Hints)
+		}
+		// public admits 6000 there, but the floor's deny on the jail's link would still block it
+		if res := test(6000); res.Verdict != api.TestBlock || len(res.Hints) != 0 {
+			t.Fatalf("%s -> %s:6000: %s %q", c2.from, c2.to, res.Verdict, res.Hints)
+		}
+	}
+}
+
+// What comes from another project is closed by the isolation of projects unless an allow in rule with a source admits
+// it: an unattached policy with such a rule is named.
+func TestFirewallTestHintsAboveTheIsolationOfProjects(t *testing.T) {
+	e := seeded(t)
+	c := ctxT(t)
+	fw := e.Admin.Firewall()
+	net := e.MakeNetwork("b")
+	if _, err := e.Admin.Projects().Create(c, api.Project{Metadata: api.ObjectMeta{Name: "beta"}, Spec: api.ProjectSpec{
+		Networks: []api.ProjectNetwork{{Network: net}}, Storage: []api.ProjectStorage{{Storage: "default"}}}}); err != nil {
+		t.Fatal(err)
+	}
+	startJailIn(t, e.Admin, dtest.WebJailOn("db", "lan"))
+	if _, err := fw.Policies().Create(c, api.FirewallPolicy{Metadata: api.ObjectMeta{Name: "from-beta"}, Spec: api.FirewallPolicySpec{Rules: []api.FirewallRule{
+		{Action: "allow", Direction: "in", Proto: "tcp", From: []string{"10.31.0.0/24"}, Ports: []string{"5432"}, Comment: "the reports of beta"}}}}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := fw.Test(c, api.FirewallTestRequest{From: "10.31.0.20", To: "jail:db", Proto: "tcp", Port: 5432})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := res.Cases[0].Hops
+	if by := h[len(h)-1].DecidedBy; res.Verdict != api.TestBlock || by == nil || by.Stage != "isolation" {
+		t.Fatalf("beta -> db:5432 is closed by the isolation: %+v", res)
+	}
+	want := "policy from-beta rule 1 would allow this but is attached to no jail: jailops firewall policy attach from-beta db"
+	if len(res.Hints) != 1 || res.Hints[0] != want {
+		t.Fatalf("hints: %q", res.Hints)
 	}
 }

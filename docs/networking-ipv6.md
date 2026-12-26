@@ -541,10 +541,12 @@ project policy. The exit status is 0 pass, 9 block, 8 unknown; 1 to 7 are errors
 `--icmp-type` names another type, and say so.
 
 **A policy that is attached to no jail.** A policy opens nothing until a jail uses it, and a policy written for a
-connection and never attached is a common reason the connection is blocked. So when the default of an anchor blocks a hop,
-the test runs the same packet through each policy of the project that the jail does not use (its own list, its profiles'
-and the project's mandatory list), and names each one that would allow it, with the command that attaches it (at most
-three, `hints` in the JSON):
+connection and never attached is a common reason the connection is blocked. So when the default of an anchor, the
+isolation of projects or the lack of any rule on an uplink or a tunnel blocks a hop, the test runs the same packet
+through each policy of the project that the jail does not use (its own list, its profiles' and the project's mandatory
+list), and names each one that would allow it, with the command that attaches it (at most three, `hints` in the JSON).
+From an uplink or a tunnel the packet must get through the jail's own link as well, where a deny rule without a source
+stands:
 
     hint: policy postgres rule 1 would allow this but is attached to no jail: jailops firewall policy attach postgres db
 

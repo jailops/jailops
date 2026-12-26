@@ -308,7 +308,8 @@ snapshot and health check as an upgrade (a package already installed answers "no
 **No file listing of the repositories.** pkg 2.9 downloads the list of every file of every repository (for
 `pkg rwhich`) and recompresses it after each catalogue change: more than a minute of CPU per `pkg update` of every
 jail, for a command a service jail never runs. So the `pkg.conf` of a new jail has `PKG_RWHICH_DATABASE = NO;`
-(added at the end, unless the file already sets it; a jail made from an older image gets it at its creation), and every
+(added at the end, unless the file already sets it or its top level is in braces, where a line after the closing brace
+would break it; a jail made from an older image gets it at its creation), and every
 pkg that JailOps runs from the host, with `-r` or `-j`, has the same setting in its environment. `pkg rwhich` then
 finds nothing; `pkg which`, `pkg info -l`, `pkg search` and `pkg install` are unchanged. A jail made earlier gets it
 with the line `PKG_RWHICH_DATABASE = NO;` at the end of its `/usr/local/etc/pkg.conf`; a jail that wants `pkg rwhich`
