@@ -18,6 +18,11 @@
 .Op Fl appliance-modules Ar list
 .Nm
 .Cm version
+.Nm
+.Cm restore-state
+.Op Fl config Ar file
+.Op Fl replace
+.Ar dir | Fl from-node Op Ar id
 .Sh DESCRIPTION
 .Nm
 is the per-host daemon of JailOps, a ZFS-native platform for
@@ -102,6 +107,50 @@ Needs root; never used by the rc.d script.
 Print the version and exit.
 .Fl -version
 does the same.
+.It Cm restore-state
+Put the host's own state back from a state bundle: the database (users,
+tokens, the audit log, the host's UUID),
+.Pa seal.key ,
+.Pa secrets.key ,
+.Pa tls/
+and the configuration objects.
+.Ar dir
+is a bundle that
+.Dq jailops backup state dump
+wrote;
+.Fl from-node
+lists the state backups on
+.Sy backup.node
+and, with an
+.Ar id ,
+takes that one, opened with the host key (load it first with
+.Dq jailops backup key import ) .
+Run it as root while the daemon is stopped: it refuses while
+.Nm
+holds the lock of
+.Sy state_dir .
+Every file is checked against
+.Pa manifest.json
+before anything is replaced; a bundle of a newer release or database schema is
+refused
+.Pq Sy version_skew ;
+a host with objects of its own besides the default storage is refused unless
+.Fl replace
+is given.
+The replaced files are kept in
+.Pa replaced- Ns Ar time
+of
+.Sy data_dir
+and
+.Sy state_dir ,
+the old host's
+.Pa jailopsd.yaml
+and host specifications in
+.Pa restored- Ns Ar time
+of
+.Sy data_dir ,
+for reference: they are not applied.
+The database is migrated forward at the next start.
 .El
 .Sh RC.CONF
 The rc.d script

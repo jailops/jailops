@@ -78,7 +78,7 @@ migrated and that has no copy is refused by the older binary (`version_skew`), b
 | Helper configuration | `priv.conf`, flags of `jailops-priv` | retired keys are read as their replacement (`retiredKeys`) | `cmd/jailops-priv` |
 | Backup node configuration | `backupd.yaml` | unknown keys are refused; the file each release ships is read | `internal/upgradecheck` |
 | Fleet repository, YAML given to the CLI | files of an administrator | read as the current shapes (`api.UpgradeSpec`), reported by `jailops-sync validate` | `sdk/api`, `internal/fleet`, `internal/cli` |
-| State bundle of the host | `jailops backup state dump`, the `host-state` backup | `manifest.json` carries the format, the release and the database schema; the database inside is migrated forward at the first start like any other, one newer than the binary is refused (`version_skew`) | `internal/daemon` |
+| State bundle of the host | `jailops backup state dump`, the `host-state` backup | `manifest.json` carries the format, the release and the database schema. `jailopsd restore-state` puts a bundle of the same or an older release back as it is and the next start migrates the database and the objects forward like any other; a newer format, release or schema is refused (`version_skew`) before anything is replaced | `internal/daemon`, `internal/daemon/backupe2e` |
 
 Not covered by a fixture: the generations of an image and the user properties of datasets (they need ZFS: the nightly run
 on a real machine and the end-to-end script exercise them through the fleet they make), the chunk repositories of backup

@@ -43,8 +43,11 @@ func run(args []string) int {
 	var appliance modList
 	fs.Var(&appliance, "appliance-modules", "host management modules rc.conf turns on (jailops_appliance; the rc script passes it), added to host.manage.modules; \"all\" is every module. The helper's own list decides what it changes")
 	fs.Usage = func() {
-		fmt.Fprintf(fs.Output(), "usage: jailopsd [flags]\n       jailopsd version | --version\n\nflags:\n")
+		fmt.Fprintf(fs.Output(), "usage: jailopsd [flags]\n       jailopsd version | --version\n       jailopsd restore-state [-config FILE] [-replace] DIR | -from-node [ID]\n\nflags:\n")
 		fs.PrintDefaults()
+	}
+	if len(args) > 0 && args[0] == "restore-state" {
+		return restoreState(args[1:], os.Stdout, os.Stderr)
 	}
 	if len(args) > 0 && (args[0] == "version" || args[0] == "--version" || args[0] == "-version") {
 		fmt.Println("jailopsd", version)

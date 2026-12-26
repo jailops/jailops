@@ -357,8 +357,8 @@ directory of the host, for a tool of your own (a borgmatic job, rsync) to copy.
 
 The copy holds the keys of the host in clear, as the data directory does: the directory is mode 0700 and the files are
 0600, owned by the daemon's user. It never holds the backup key, the operation journal or the helper's own files. A
-global administrator only. Putting a bundle back by hand is in docs/operations.md.`,
-		"jailops backup state run\njailops backup state dump\njailops backup state dump /var/backups/jailops")
+global administrator only. jailopsd restore-state puts a bundle back (docs/backup-restore.md).`,
+		"jailops backup state run\njailops backup state dump\njailops backup state dump /var/db/jailops-state")
 	run := &cobra.Command{
 		Use:   "run",
 		Short: "Back up the host's state to the backup node now",
@@ -402,7 +402,7 @@ schema and the host's UUID, so that a copy taken while a dump runs can be checke
 
 The files hold the keys of the host in clear: let only your own backup tool read the directory. Needs the admin role,
 global, and a server with a backup backend (extension backup_state). backup.state_dump_schedule writes it on a schedule.`,
-		Example: "jailops backup state dump\njailops backup state dump /var/backups/jailops\njailops backup state dump --no-wait",
+		Example: "jailops backup state dump\njailops backup state dump /var/db/jailops-state\njailops backup state dump --no-wait",
 		Args:    cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			dir := ""
