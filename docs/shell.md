@@ -203,9 +203,9 @@ A jail whose prompt is `default` takes a changed `prompt_color` at its next star
 keeps it.
 
 Jails are not stopped for an upgrade, so a running jail keeps its prompt files until its next start, also after a release
-that writes them differently or a changed `prompt_color`. `jailops doctor` names such jails (`jail.prompt`), and
-`jailops jail audit NAME --suggest` says it under `shell.prompt`. `jailops jail shell-setup NAME` rewrites the files at
-once, without a restart.
+that writes them differently, a changed `prompt_color` or a changed prompt of one of its profiles. `jailops doctor` names
+such jails (`jail.prompt`), and `jailops jail audit NAME --suggest` says it under `shell.prompt`.
+`jailops jail shell-setup NAME` rewrites the files at once, without a restart, and leaves the jail's keys as they are.
 
 `jailops create web --shell sh` or `--prompt none` (and `shell`/`prompt` in a file for `jailops apply` or `jailops-sync`)
 choose per jail at creation; a profile may set both keys too.
@@ -217,9 +217,10 @@ upgrade. Ask for it (it also gives a jail made before the hook of `profile.d` th
 
     jailops jail shell-setup web
 
-It fills the keys the jail does not set from the host's defaults and writes the prompt; it prints the `PS1` it wrote and
-what it did, and names a preferred shell that is not installed with the command that installs it. It installs nothing.
-Running it again repairs the files. The jail must run. In the console, a jail whose preferred shell is not installed
+It fills the keys the jail does not set from the host's defaults and writes the prompt. A jail that already has a prompt
+(with its profiles) keeps its keys: its empty shell means sh, chosen when it was made, and a later `jails.shell` does not
+change it. It prints the `PS1` it wrote and what it did, and names a preferred shell that is not installed with the
+command that installs it. It installs nothing. Running it again repairs the files. The jail must run. In the console, a jail whose preferred shell is not installed
 says how to install it on its Console tab and can open sh for the session (**Open sh**).
 
 ## What a prompt may contain

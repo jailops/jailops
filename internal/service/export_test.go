@@ -134,3 +134,13 @@ func SetBackupAdmin(s *Service, a BackupAdmin) { s.d.BackupAdmin = a }
 
 // SetPromptColor sets jails.prompt_color of the daemon's configuration.
 func SetPromptColor(s *Service, c int) { s.d.JailPromptColor = c }
+
+// SetJailDefaults sets jails.shell and jails.prompt of the daemon's configuration.
+func SetJailDefaults(s *Service, shell, prompt string) { s.d.JailShell, s.d.JailPrompt = shell, prompt }
+
+// DoctorPrompt runs the doctor's check of the prompt files of running jails alone.
+func DoctorPrompt(s *Service, ctx context.Context) []api.DoctorCheck {
+	c := &checkSet{}
+	s.doctorPrompt(ctx, c)
+	return c.list
+}

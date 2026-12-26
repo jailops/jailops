@@ -70,12 +70,14 @@ func (s *Service) JailAudit(ctx context.Context, name string, suggest bool) (api
 		vulns.NotRun = ra.VulnErr
 	}
 	vulns.Packages = ra.Vulns
+	// the shell and the prompt the jail has with its profiles, as the files are written from them
+	eff := s.effective(j)
 	in := jailaudit.Input{Jail: name, Facts: ra.Facts, HasPkgDB: ra.HasPkgDB, Owned: ra.Owned, Packages: ra.Packages, BasePackages: ra.BasePackages,
-		UsedBytes: s.jailsDiskUsed(ctx, []string{key})[key], DiskLimit: j.Spec.Resources.Disk, Running: running, Shell: j.Spec.Shell, Prompt: j.Spec.Prompt,
+		UsedBytes: s.jailsDiskUsed(ctx, []string{key})[key], DiskLimit: j.Spec.Resources.Disk, Running: running, Shell: eff.Shell, Prompt: eff.Prompt,
 		Vulns: vulns}
 	if running {
 		in.Processes = s.jailProcesses(actx, key)
-		in.PromptStale = s.promptStale(actx, key, j)
+		in.PromptStale = s.promptNeedsRewrite(key, j)
 	}
 	in.Hostname = j.Spec.Hostname
 	if in.Hostname == "" {

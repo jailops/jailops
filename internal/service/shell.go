@@ -237,7 +237,11 @@ func (s *Service) applyPrompt(ctx context.Context, key, ps1 string) ([]string, e
 			if err := f.WriteAtomic(ctx, root+api.ShrcPath, []byte(next)); err != nil {
 				return steps, fmt.Errorf("write %s: %w", api.ShrcPath, err)
 			}
-			steps = append(steps, "wrote the jailops block of "+api.ShrcPath)
+			if withPrompt {
+				steps = append(steps, "wrote the jailops block of "+api.ShrcPath)
+			} else {
+				steps = append(steps, "removed the jailops block of "+api.ShrcPath)
+			}
 		}
 	} else if !notExist(err) {
 		return steps, fmt.Errorf("read %s: %w", api.ShrcPath, err)
@@ -315,18 +319,20 @@ func promptCurrent(st string, m shellMark) bool {
 	return st == m.Applied && m.Format == promptFormat
 }
 
-// promptStale says whether a jail that runs has prompt files older than what JailOps writes now: an earlier release's
-// format, or a jails.prompt_color that changed since. Its next start rewrites them, but jails are not stopped for an
-// upgrade, so the doctor and the audit name it. A jail whose last writing failed has the ShellSetup condition instead.
-func (s *Service) promptStale(ctx context.Context, key string, j api.Jail) bool {
+// promptNeedsRewrite says whether the prompt files of a FreeBSD jail are older than what JailOps writes now: an earlier
+// release's format, a jails.prompt_color or a profile that changed since. A start rewrites them, but jails are not
+// stopped for an upgrade, so the doctor and the audit name a running one. A jail whose last writing failed has the
+// ShellSetup condition instead.
+func (s *Service) promptNeedsRewrite(key string, j api.Jail) bool {
 	if j.Spec.OS != api.OSFreeBSD {
 		return false
 	}
 	st, m := s.promptState(key, s.effective(j)), s.shellMark(key)
-	return st != "" && m.Error == "" && !promptCurrent(st, m) && s.jailRunning(ctx, key)
+	return st != "" && m.Error == "" && !promptCurrent(st, m)
 }
 
-// doctorPrompt names the running jails whose prompt files are older than what JailOps writes now (promptStale).
+// doctorPrompt names the running jails whose prompt files are older than what JailOps writes now (promptNeedsRewrite).
+// The running jails are listed once (a run of jls), and only when a jail needs it.
 func (s *Service) doctorPrompt(ctx context.Context, c *checkSet) {
 	s.mu.RLock()
 	keys := sortedKeys(s.jails)
@@ -335,16 +341,32 @@ func (s *Service) doctorPrompt(ctx context.Context, c *checkSet) {
 		jails[i] = s.jails[k].jail
 	}
 	s.mu.RUnlock()
-	var names, fixes []string
+	var stale []int
 	for i, j := range jails {
-		if s.promptStale(ctx, keys[i], j) {
-			names = append(names, j.Metadata.Project+"/"+j.Metadata.Name)
-			fixes = append(fixes, "jailops jail shell-setup "+j.Metadata.Name+" --project "+j.Metadata.Project)
+		if s.promptNeedsRewrite(keys[i], j) {
+			stale = append(stale, i)
+		}
+	}
+	if len(stale) == 0 || s.d.Jails == nil {
+		return
+	}
+	up, err := s.d.Jails.List(ctx)
+	if err != nil {
+		return
+	}
+	running := map[string]bool{}
+	for _, r := range up {
+		running[r.Name] = true
+	}
+	var names []string
+	for _, i := range stale {
+		if running[keys[i]] {
+			names = append(names, jails[i].Metadata.Project+"/"+jails[i].Metadata.Name)
 		}
 	}
 	if len(names) > 0 {
-		c.add("jail.prompt", api.DoctorInfo, "running jails with prompt files older than what JailOps writes now (an earlier release, or a changed jails.prompt_color); they get new ones at their next start: "+strings.Join(names, ", "),
-			strings.Join(fixes, "; ")+" rewrites them now, without a restart")
+		c.add("jail.prompt", api.DoctorInfo, jailList(names)+" run with prompt files older than what JailOps writes now (an earlier release, a changed jails.prompt_color or a changed profile); a start writes the new ones",
+			"jailops jail shell-setup NAME --project PROJECT rewrites the prompt files of a running jail now, without a restart")
 	}
 }
 
@@ -430,7 +452,12 @@ func (s *Service) ShellSetupJail(ctx context.Context, name string, _ api.ShellSe
 			}
 			profs, _ := s.resolveProfiles(p.Meta.Name, cur.Spec.Profiles)
 			spec := cur.Spec
-			s.shellDefaults(&spec, profs)
+			// only a jail JailOps leaves alone (no prompt, with its profiles) gets the host's defaults: in a jail that has a
+			// prompt an empty shell is sh, chosen when it was made, and today's jails.shell must not change it when the
+			// command only rewrites older prompt files
+			if s.effective(cur).Prompt == "" {
+				s.shellDefaults(&spec, profs)
+			}
 			if spec.Shell != cur.Spec.Shell || spec.Prompt != cur.Spec.Prompt {
 				in := cur
 				in.Spec = spec
