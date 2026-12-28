@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"os/exec"
 	"regexp"
@@ -174,8 +175,9 @@ type localSession struct {
 	tty    bool
 	cmd    *exec.Cmd
 	pgid   int
-	master *os.File // pty master, TTY mode
-	mfd    int      // its descriptor, used under mu while not closed
+	kill   func(pid int, sig syscall.Signal) error // kill(2) when nil; a test records the signals instead
+	master *os.File                                // pty master, TTY mode
+	mfd    int                                     // its descriptor, used under mu while not closed
 
 	stdin          io.WriteCloser
 	stdout, stderr io.Reader
@@ -237,6 +239,7 @@ func startSession(ctx context.Context, bin string, args []string, o ExecOpts, re
 	cmd.Env = []string{"PATH=/sbin:/bin:/usr/sbin:/usr/bin"}
 	s.cmd = cmd
 	var childEnds []*os.File
+	var report *os.File // the leader's report pipe, TTY mode
 	fail := func(err error) (*localSession, error) {
 		for _, f := range append(childEnds, s.toClose...) {
 			f.Close()
@@ -294,15 +297,7 @@ func startSession(ctx context.Context, bin string, args []string, o ExecOpts, re
 		cmd.ExtraFiles = []*os.File{relR, repW}
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
-		go readLeaderReport(repR, func(r leaderReport) {
-			s.rmu.Lock()
-			first := !s.rep.exited && r.exited
-			s.rep = r
-			s.rmu.Unlock()
-			if first {
-				close(s.cmdDone)
-			}
-		})
+		report = repR
 		s.stdin = &ttyStdin{f: master}
 		s.stdout = ttyReader{f: master}
 		s.drains = 1
@@ -341,6 +336,9 @@ func startSession(ctx context.Context, bin string, args []string, o ExecOpts, re
 		f.Close()
 	}
 	s.pgid = cmd.Process.Pid
+	if report != nil {
+		go readLeaderReport(report, s.leaderReported)
+	}
 	var left = s.drains
 	var dmu sync.Mutex
 	wrap := func(r io.Reader) io.Reader {
@@ -410,7 +408,7 @@ func (s *localSession) reap(ctx context.Context) {
 	// No process of the session outlives it. A daemon the command started is in the group of the command until it has
 	// made a session of its own, which takes it a moment after its parent exited: killing the group at once would take
 	// it too (one start in ten of `daemon -f`), so what is left is given that moment first.
-	if syscall.Kill(-s.pgid, 0) == nil {
+	if s.signal(s.pgid, 0) == nil {
 		time.Sleep(daemonSetsid)
 	}
 	s.killGroup()
@@ -456,10 +454,71 @@ func (s *localSession) waitOutputRead(ctx context.Context) {
 }
 
 func (s *localSession) killGroup() {
-	_ = syscall.Kill(-s.pgid, syscall.SIGKILL)
+	_ = s.signal(s.pgid, syscall.SIGKILL)
 	if g := s.commandGroup(); g > 0 {
-		_ = syscall.Kill(-g, syscall.SIGKILL)
+		_ = s.signal(g, syscall.SIGKILL)
 	}
+}
+
+// errNotSessionGroup refuses a signal to a process group that is not one of a session.
+var errNotSessionGroup = errors.New("not the process group of a session")
+
+// validPID says whether n can name a process or a process group of a session. kill(2) reads 1 as every process of the
+// host, 0 as the caller's own group and a negative number as a single process, and kill(2) and getsid(2) take a 32-bit
+// pid_t: a larger number is cut to its low 32 bits (1<<32 + 1 is 1).
+func validPID(n int) bool { return n > 1 && n <= math.MaxInt32 }
+
+// signalGroup sends sig to the process group pgid with kill (kill(2) when nil). Every signal of a session's processes
+// goes through it. What validPID refuses is no group of a session, and neither is the helper's own group.
+func signalGroup(kill func(int, syscall.Signal) error, pgid int, sig syscall.Signal) error {
+	if !validPID(pgid) || pgid == syscall.Getpgrp() {
+		return errNotSessionGroup
+	}
+	if kill == nil {
+		kill = syscall.Kill
+	}
+	return kill(-pgid, sig)
+}
+
+// signal sends sig to the process group pgid of the session.
+func (s *localSession) signal(pgid int, sig syscall.Signal) error {
+	return signalGroup(s.kill, pgid, sig)
+}
+
+// leaderReported takes a report of the leader of a terminal session. The leader learns the command's process group from
+// fork(2), but a report is a line on a pipe: an older leader left that pipe open to the command, so a process in the jail
+// could write a group of its own choosing, and the helper signals that group as root. The helper keeps only the first
+// group reported, and only if it is in the session the helper started.
+func (s *localSession) leaderReported(r leaderReport) {
+	pgid := s.commandGroup()
+	if pgid == 0 && validPID(r.pgid) && r.pgid != s.pgid && r.pgid != syscall.Getpgrp() && s.inSession(r.pgid) {
+		pgid = r.pgid
+	}
+	s.rmu.Lock()
+	first := !s.rep.exited && r.exited
+	s.rep = r
+	s.rep.pgid = pgid
+	s.rmu.Unlock()
+	if first {
+		close(s.cmdDone)
+	}
+}
+
+// inSession says whether the process group pgid is in the session of the leader, whose pid is the session id. The
+// group's own leader tells (getsid). A command that exited fast may be reaped before the helper reads the report while
+// what it left still lives in its group; that group is still the foreground group of the session's terminal. The kernel
+// lets no process move into another session, and makes only a group of the terminal's session its foreground group.
+func (s *localSession) inSession(pgid int) bool {
+	if sid, err := unix.Getsid(pgid); err == nil {
+		return sid == s.pgid
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.master == nil {
+		return false
+	}
+	fg, err := unix.IoctlGetInt(s.mfd, unix.TIOCGPGRP)
+	return err == nil && fg == pgid
 }
 
 // commandGroup is the process group of the command of a terminal session (the leader reported it), or 0.
@@ -510,11 +569,11 @@ func (s *localSession) Signal(sig int) error {
 	if s.isDone() {
 		return api.Errorf(api.CodeNotFound, "the session has ended")
 	}
-	target := -s.pgid
+	target := s.pgid
 	if g := s.commandGroup(); g > 0 {
-		target = -g // the command runs in a process group of its own, below its leader
+		target = g // the command runs in a process group of its own, below its leader
 	}
-	if err := syscall.Kill(target, syscall.Signal(sig)); err != nil && !errors.Is(err, syscall.ESRCH) {
+	if err := s.signal(target, syscall.Signal(sig)); err != nil && !errors.Is(err, syscall.ESRCH) {
 		return api.Errorf(api.CodeInternal, "signal: %v", err)
 	}
 	return nil

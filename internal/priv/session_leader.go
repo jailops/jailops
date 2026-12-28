@@ -25,17 +25,27 @@ const sessionLeaderArg = "__jailops-session-leader"
 // output was read. The command itself sees an ordinary terminal and its own process group, as a shell does.
 //
 // File descriptors of the leader: 0, 1 and 2 are the terminal; 3 is the pipe the helper closes to release the leader;
-// 4 is the pipe on which the leader writes "pgid N" when the command started and "exit N" when it ended.
+// 4 is the pipe on which the leader writes "pgid N" when the command started and "exit N" when it ended. Neither pipe
+// reaches the command: what runs in the jail must not hold the leader's release or write the helper a report.
 func init() {
 	if len(os.Args) > 2 && os.Args[1] == sessionLeaderArg {
 		os.Exit(runSessionLeader(os.Args[2:]))
 	}
 }
 
+// maxInheritedFD bounds the descriptors the leader marks close-on-exec. A helper holds a few per session and connection;
+// its default limits (64 sessions, 32 connections) keep it far below.
+const maxInheritedFD = 4096
+
 func runSessionLeader(argv []string) int {
 	release, report := os.NewFile(3, "release"), os.NewFile(4, "report")
 	if release == nil || report == nil {
 		return 125
+	}
+	// Nothing the leader holds reaches the command: not its two pipes, and not what an older helper, still running after
+	// an upgrade, left open to it (it opened the masters of its terminals without close-on-exec on FreeBSD).
+	for fd := 3; fd < maxInheritedFD; fd++ {
+		syscall.CloseOnExec(fd)
 	}
 	signals := make(chan os.Signal, 8)
 	signal.Notify(signals, syscall.SIGHUP, syscall.SIGINT, syscall.SIGQUIT, syscall.SIGTERM, syscall.SIGWINCH, syscall.SIGUSR1, syscall.SIGUSR2)
@@ -57,7 +67,7 @@ func runSessionLeader(argv []string) int {
 				select {
 				case sig := <-signals:
 					if s, ok := sig.(syscall.Signal); ok {
-						_ = syscall.Kill(-cmd.Process.Pid, s)
+						_ = signalGroup(syscall.Kill, cmd.Process.Pid, s)
 					}
 				case <-done:
 					return

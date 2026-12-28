@@ -6,14 +6,19 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"jailops.net/jailops/sdk/api"
 )
@@ -281,5 +286,213 @@ func TestSessionLeaderProtocolIsStable(t *testing.T) {
 	}
 	if rest, err := io.ReadAll(report); err != nil || len(rest) != 0 {
 		t.Fatalf("after the exit report: %q, %v", rest, err)
+	}
+}
+
+// The helper signals only process groups of the session it started. A report of the leader is a line on a pipe; whatever
+// group it names that is not in the leader's session (to kill(2), 1 is every process, 0 the helper's own group and -1 the
+// process init) is never signalled, by the end of the session or by Signal.
+func TestLeaderReportOfAForeignGroupIsNeverSignalled(t *testing.T) {
+	var sent []int
+	record := func(pid int, sig syscall.Signal) error { sent = append(sent, pid); return nil }
+	// kill(2) takes a 32-bit pid_t: a larger number is cut to its low 32 bits, so 1<<32+1 is 1 and 1<<32 is 0
+	foreign := []int{1, 0, -1, syscall.Getpgrp(), 1<<32 + 1, 1 << 32, 1<<32 + syscall.Getpgrp(), math.MaxInt32 + 1, 1<<32 - 1}
+	for _, pgid := range foreign {
+		if err := signalGroup(record, pgid, syscall.SIGKILL); err == nil {
+			t.Errorf("signalGroup(%d) was not refused", pgid)
+		}
+	}
+	if len(sent) != 0 {
+		t.Fatalf("refused groups were signalled: %v", sent)
+	}
+	// a leader of a session of its own, as the helper starts it
+	leader := exec.Command("sleep", "30")
+	leader.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := leader.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { leader.Process.Kill(); leader.Wait() })
+	s := &localSession{pgid: leader.Process.Pid, kill: record, cmdDone: make(chan struct{}), done: make(chan struct{})}
+	for _, pgid := range append(foreign, os.Getpid(), os.Getppid(), leader.Process.Pid, 1<<32+leader.Process.Pid) {
+		s.leaderReported(leaderReport{pgid: pgid})
+	}
+	s.leaderReported(leaderReport{pgid: 1, exitCode: 0, exited: true})
+	if g := s.commandGroup(); g != 0 {
+		t.Fatalf("the session kept the reported group %d", g)
+	}
+	s.killGroup()
+	if err := s.Signal(int(syscall.SIGTERM)); err != nil {
+		t.Fatal(err)
+	}
+	for _, pid := range sent {
+		if pid != -leader.Process.Pid {
+			t.Errorf("signalled %d; only the leader's own group -%d may be", pid, leader.Process.Pid)
+		}
+	}
+	if len(sent) != 2 {
+		t.Errorf("signals %v, want the leader's group twice", sent)
+	}
+}
+
+// leaderRun is a session leader started as the helper starts it, with the helper's ends of its terminal and pipes.
+type leaderRun struct {
+	cmd    *exec.Cmd
+	master *os.File
+	relW   *os.File
+	report *bufio.Reader
+	mu     sync.Mutex
+	out    []byte        // what the terminal printed so far
+	ended  chan struct{} // closed when the terminal's output ended
+}
+
+// startLeader starts the leader on a terminal of its own with script as its command; extra descriptors follow the two
+// pipes (fd 5 on). The leader is released and waited for at the end of the test.
+func startLeader(t *testing.T, script string, extra ...*os.File) *leaderRun {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	master, slave, err := openPTY()
+	if err != nil {
+		t.Fatal(err)
+	}
+	relR, relW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	repR, repW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(self, sessionLeaderArg, "/bin/sh", "-c", script)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
+	cmd.ExtraFiles = append([]*os.File{relR, repW}, extra...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
+	err = cmd.Start()
+	slave.Close()
+	relR.Close()
+	repW.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := &leaderRun{cmd: cmd, master: master, relW: relW, report: bufio.NewReader(repR), ended: make(chan struct{})}
+	go func() {
+		defer close(l.ended)
+		b := make([]byte, 4096)
+		for {
+			n, err := master.Read(b)
+			l.mu.Lock()
+			l.out = append(l.out, b[:n]...)
+			l.mu.Unlock()
+			if err != nil {
+				return
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		relW.Close()
+		_ = cmd.Wait()
+		master.Close()
+		<-l.ended
+		repR.Close()
+	})
+	if err := repR.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	return l
+}
+
+// printed is what the terminal printed so far.
+func (l *leaderRun) printed() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return string(l.out)
+}
+
+// next reads the leader's next report.
+func (l *leaderRun) next(t *testing.T) leaderReport {
+	t.Helper()
+	line, err := l.report.ReadString('\n')
+	if err != nil {
+		t.Fatalf("the report ended after %q: %v", line, err)
+	}
+	var rep leaderReport
+	readLeaderReport(strings.NewReader(line), func(r leaderReport) { rep = r })
+	return rep
+}
+
+// printedPID waits until the terminal printed "<word> <pid>" and returns the pid.
+func (l *leaderRun) printedPID(t *testing.T, word string) int {
+	t.Helper()
+	re := regexp.MustCompile(word + ` (\d+)`)
+	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		if m := re.FindStringSubmatch(l.printed()); m != nil {
+			n, _ := strconv.Atoi(m[1])
+			return n
+		}
+	}
+	t.Fatalf("the terminal never printed %q: %q", word, l.printed())
+	return 0
+}
+
+// The leader passes the command nothing but the terminal, also not what the helper that started it left open (an
+// older helper opened the masters of its terminals without close-on-exec on FreeBSD).
+func TestSessionLeaderPassesTheCommandOnlyTheTerminal(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+	// r is fd 5 and w fd 9 in the leader
+	l := startLeader(t, `for f in $(seq 3 12); do (: >&$f) 2>/dev/null && echo "fd $f open"; done; echo checked`, r, nil, nil, nil, w)
+	l.next(t)
+	if rep := l.next(t); !rep.exited {
+		t.Fatalf("report %+v, want the exit", rep)
+	}
+	l.relW.Close()
+	<-l.ended
+	if out := l.printed(); !strings.Contains(out, "checked") || strings.Contains(out, "open") {
+		t.Errorf("the command holds more than the terminal: %q", out)
+	}
+}
+
+// The helper keeps the command's group the leader reports first, and nothing a later report names. It keeps it also when
+// the command exited and was reaped before the report was read (getsid of the group's number then fails) while what
+// it left still lives in the group: the group is still the foreground group of the session's terminal, and the end of
+// the session kills what is in it.
+func TestLeaderReportKeepsTheCommandGroupAlsoAfterAFastExit(t *testing.T) {
+	// bg stays in the command's group and ignores the hangup; job leads a group of its own in the same session (set -m)
+	l := startLeader(t, `trap "" HUP; sleep 300 & echo "bg $!"; set -m; sleep 300 & echo "job $!"`)
+	bg, job := l.printedPID(t, "bg"), l.printedPID(t, "job")
+	t.Cleanup(func() { syscall.Kill(bg, syscall.SIGKILL); syscall.Kill(job, syscall.SIGKILL) })
+	first := l.next(t)
+	if rep := l.next(t); !rep.exited {
+		t.Fatalf("report %+v, want the exit", rep)
+	}
+	// the leader reaped the command before it wrote the exit: what the helper reads now is the fast exit
+	if _, err := unix.Getsid(first.pgid); err == nil {
+		t.Fatalf("getsid(%d) answers after the command was reaped", first.pgid)
+	}
+	if g, err := syscall.Getpgid(job); err != nil || g != job || g == first.pgid {
+		t.Fatalf("the job is in group %d (%v), want a group of its own", g, err)
+	}
+	s := &localSession{pgid: l.cmd.Process.Pid, master: l.master, mfd: int(l.master.Fd()), cmdDone: make(chan struct{}), done: make(chan struct{})}
+	s.leaderReported(first)
+	s.leaderReported(leaderReport{pgid: job}) // a group of the session too, but not the first reported
+	if g := s.commandGroup(); g != first.pgid {
+		t.Fatalf("the session keeps group %d, want the command's %d", g, first.pgid)
+	}
+	if err := s.signal(s.commandGroup(), syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(10 * time.Second); syscall.Kill(bg, 0) == nil; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("what the command left in its group (%d) outlived the kill of the group", bg)
+		}
+	}
+	if syscall.Kill(job, 0) != nil {
+		t.Error("the kill of the command's group reached another group")
 	}
 }
