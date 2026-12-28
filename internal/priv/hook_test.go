@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -668,5 +669,45 @@ func TestHookPreStartFindsTheFstabMountsWhereTheyBelong(t *testing.T) {
 	table = nil
 	if err := h.local.RunHook(ctx, PhasePreStart, "alpha_web"); !api.IsCode(err, api.CodeForbidden) {
 		t.Errorf("a missing mount: %v (want forbidden)", err)
+	}
+}
+
+// Every mount of the fstab is checked, whatever its type, and a mount whose mount point led through a link is undone
+// where it landed, by its file system ID.
+func TestHookPreStartChecksEveryFstabMount(t *testing.T) {
+	h := newHookEnv(t, api.OSLinux, "10.20.0.12", "fd00:20::12")
+	ctx := context.Background()
+	root := filepath.Join(h.cfg.MountBase, "projects", "alpha", "jails", "web", "root")
+	fstab := filepath.Join(h.cfg.ConfDir, "alpha_web.fstab")
+	mustWrite(t, fstab, "devfs "+root+"/dev devfs rw,ruleset=5128 0 0\ntmpfs "+root+"/compat/linux/dev/shm tmpfs rw,mode=1777 0 0\nlinprocfs "+root+"/proc linprocfs rw 0 0\n")
+	mustWrite(t, filepath.Join(h.cfg.ConfDir, "alpha_web.conf"), strings.Replace(h.goodConf(), "\tmount.devfs;\n", "\tmount.devfs;\n\tmount.fstab = \""+fstab+"\";\n", 1))
+	all := []mountEntry{{dev: "devfs", mp: root + "/dev", typ: "devfs"}, {dev: "tmpfs", mp: root + "/compat/linux/dev/shm", typ: "tmpfs"}, {dev: "linprocfs", mp: root + "/proc", typ: "linprocfs"}}
+	table := all
+	unmounted := withMountStubs(t, func() ([]mountEntry, error) { return table, nil })
+	if err := h.local.RunHook(ctx, PhasePreStart, "alpha_web"); err != nil {
+		t.Fatalf("every mount where it belongs: %v", err)
+	}
+	// the tmpfs is missing: its mount point led elsewhere
+	table = all[:1]
+	if err := h.local.RunHook(ctx, PhasePreStart, "alpha_web"); !api.IsCode(err, api.CodeForbidden) {
+		t.Errorf("a missing tmpfs: %v (want forbidden)", err)
+	}
+	// a directory of the mount point is a link now: the mount that landed where it leads is undone
+	outside := filepath.Join(h.base, "hostetc")
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, root+"/proc"); err != nil {
+		t.Fatal(err)
+	}
+	table = []mountEntry{all[0], all[1], {dev: "linprocfs", mp: outside, typ: "linprocfs", fsid: "FSID:8:8"}}
+	if err := h.local.RunHook(ctx, PhasePreStart, "alpha_web"); !api.IsCode(err, api.CodeForbidden) {
+		t.Errorf("a redirected linprocfs: %v (want forbidden)", err)
+	}
+	if !slices.Contains(*unmounted, "fsid:"+outside) {
+		t.Errorf("the redirected mount was not undone by its file system ID: %v", *unmounted)
 	}
 }

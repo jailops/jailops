@@ -264,3 +264,97 @@ func TestCreateReplacesOrRefusesADevfsRulesetWithOtherRules(t *testing.T) {
 		t.Fatalf("rules were added to a foreign ruleset: %q", h.devfsAdds())
 	}
 }
+
+// jail(8) takes the last of two lines that set one parameter, and the helper's readers would see the first: so a
+// jail.conf sets every parameter once, whatever the parameter. The renderer writes each one once.
+func TestJailConfSetsEveryParameterOnce(t *testing.T) {
+	h := newHookEnv(t, api.OSFreeBSD, "10.20.0.12", "fd00:20::12")
+	ctx := context.Background()
+	fstab := filepath.Join(h.cfg.ConfDir, "alpha_web.fstab")
+	tun, _, _ := render.DevfsRuleset([]string{"tun"})
+	for name, extra := range map[string]string{
+		"devfs_ruleset": fmt.Sprintf("\tdevfs_ruleset = %d;\n", tun),
+		"mount.fstab":   "\tmount.fstab = \"" + fstab + "\";\n\tmount.fstab = \"" + fstab + "\";\n",
+		"path":          "\tpath = \"" + filepath.Join(h.cfg.MountBase, "projects", "alpha", "jails", "web", "root") + "\";\n",
+		"securelevel":   "\tsecurelevel = 1;\n",
+	} {
+		h := newHookEnv(t, api.OSFreeBSD, "10.20.0.12", "fd00:20::12")
+		conf := filepath.Join(h.cfg.ConfDir, "alpha_web.conf")
+		mustWrite(t, fstab, "")
+		text := strings.Replace(h.goodConf(), "\tmount.devfs;\n", "\tmount.devfs;\n"+extra, 1)
+		if err := h.cfg.checkJailConf(WithAdmin(ctx, "a"), "alpha_web", text); err == nil {
+			t.Errorf("%s twice: accepted", name)
+		}
+		// a file written behind the helper's back is held to the same when the jail is made
+		mustWrite(t, conf, text)
+		if err := h.local.Jails().Create(ctx, conf, "alpha_web"); err == nil || h.created() {
+			t.Errorf("%s twice: the jail was created (%v)", name, err)
+		}
+	}
+	conf2, err := render.JailConf(render.JailConfInput{Name: "alpha_web", Hostname: "web", Path: "/x/projects/alpha/jails/web/root", Interfaces: []string{"jo0123456789a0b"},
+		FstabPath: fstab, OS: api.OSFreeBSD, Allow: []string{"raw_sockets", "sysvipc"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, l := range strings.Split(conf2, "\n") {
+		if m := paramRE.FindStringSubmatch(strings.TrimLeft(l, "\t")); m != nil {
+			if seen[m[1]] {
+				t.Errorf("the renderer writes %s twice", m[1])
+			}
+			seen[m[1]] = true
+		}
+	}
+}
+
+// A jail whose devices (or whose being a Linux jail) give it a private ruleset is not started on the stock ruleset of
+// jails either: the stock one unhides nodes the private one leaves out.
+func TestCreateRefusesTheStockRulesetForAJailWithItsOwn(t *testing.T) {
+	for _, os := range []api.OS{api.OSFreeBSD, api.OSLinux} {
+		devices := []string{"tun"}
+		if os == api.OSLinux {
+			devices = nil
+		}
+		h := newHookEnv(t, os, "10.20.0.12", "fd00:20::12", devices...)
+		if err := h.create(t, 4); !api.IsCode(err, api.CodeForbidden) || h.created() {
+			t.Errorf("%s jail on the stock ruleset: %v (want forbidden)", os, err)
+		}
+	}
+}
+
+// The stock rulesets a private one includes must hold their rules, not merely exist: an empty one hides nothing.
+func TestCreateRefusesAnEmptyStockRulesetItIncludes(t *testing.T) {
+	h := newHookEnv(t, api.OSFreeBSD, "10.20.0.12", "fd00:20::12", "tun")
+	h.devfs[1] = nil
+	n, _, _ := render.DevfsRuleset([]string{"tun"})
+	if err := h.create(t, n); err == nil || h.created() || len(h.devfsAdds()) != 0 {
+		t.Fatalf("an empty stock ruleset 1: %v, loaded %q", err, h.devfsAdds())
+	}
+}
+
+// Jails with the same devices that start at once load their shared ruleset one after the other: rules loaded twice
+// over each other, or a ruleset emptied while the other jail mounts it, would leave a /dev that hides less.
+func TestConcurrentStartsLoadASharedRulesetOnce(t *testing.T) {
+	h := newHookEnv(t, api.OSFreeBSD, "10.20.0.12", "fd00:20::12", "tun")
+	ctx := context.Background()
+	rec, err := h.local.loadRecord(ctx, JailName{Project: "alpha", Name: "web"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, rules, _ := render.DevfsRuleset([]string{"tun"})
+	errs := make(chan error, 8)
+	for i := 0; i < 8; i++ {
+		go func() {
+			_, err := h.local.loadDevfs(ctx, rec)
+			errs <- err
+		}()
+	}
+	for i := 0; i < 8; i++ {
+		if err := <-errs; err != nil {
+			t.Error(err)
+		}
+	}
+	if len(h.devfs[n]) != len(rules) {
+		t.Fatalf("ruleset %d holds %q", n, h.devfs[n])
+	}
+}

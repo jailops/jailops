@@ -55,22 +55,25 @@ func plainBelow(root, p string) error {
 	return nil
 }
 
+// longestWithin is the longest of dirs that p lies in or below ("" when none): nested directories (two storage mounts,
+// two admin-host-mount lines) hold a path to the innermost one, whatever their order.
+func longestWithin(dirs []string, p string) string {
+	best := ""
+	for _, d := range dirs {
+		if within(d, p) && len(d) > len(best) {
+			best = d
+		}
+	}
+	return best
+}
+
 // fstabRoot is the directory a path of an fstab is held to: the storage mount it lies in, or for a source the
 // directory of admin-host-mount it lies below ("" when none).
 func (c Config) fstabRoot(p string, source bool) string {
-	for _, m := range c.reg.mounts() {
-		if within(m, p) {
-			return m
-		}
+	if m := longestWithin(c.reg.mounts(), p); m != "" || !source {
+		return m
 	}
-	if source {
-		for _, r := range c.Admin.HostMountRoots {
-			if within(r, p) {
-				return r
-			}
-		}
-	}
-	return ""
+	return longestWithin(c.Admin.HostMountRoots, p)
 }
 
 // plainPath is where p, which lies below root, is when nothing below root is a symbolic link: root resolved (its links
@@ -90,10 +93,11 @@ func plainPath(root, p string) (string, error) {
 
 // checkFstabLanded runs in the prestart hook, once jail(8) has mounted the jail's fstab and before it makes the jail.
 // mount(8) resolved every path of the fstab with every link in it at that moment, after the helper checked them
-// (checkFstabPaths): a directory of a source that another jail writes to (a shared host directory, a volume), swapped
-// for a link in between, would carry the mount to another directory of the host. The kernel records where a mount came
-// from and where it landed, so every nullfs line must be in the host's mount table exactly as the fstab names it. A
-// mount on the line's mount point from anywhere else is unmounted by its file system ID (which resolves no path), and the
+// (checkFstabPaths): a directory of a source that another jail writes to (a shared host directory, a volume), or of a
+// mount point, swapped for a link in between, would carry the mount to another directory of the host. The kernel
+// records where a mount came from and where it landed, so every line, of every type, must be in the host's mount table
+// exactly as the fstab names it. A mount on the line's mount point from anywhere else, and a mount of the line that
+// landed where its mount point leads now, are unmounted by their file system ID (which resolves no path), and the
 // start fails: jail(8) unmounts the rest.
 func (l *Local) checkFstabLanded(ctx context.Context, jn JailName) error {
 	conf, ok := l.confFileFor(jn.Internal())
@@ -112,42 +116,49 @@ func (l *Local) checkFstabLanded(ctx context.Context, jn JailName) error {
 	if err != nil {
 		return err
 	}
-	var table []mountEntry
-	for i, e := range parseFstab(string(ft)) {
-		if e.typ != "nullfs" {
-			continue
-		}
-		if table == nil {
-			if table, err = mountTableReader(); err != nil {
-				return forbidden("the host's mount table cannot be read, so the mounts of jail %s cannot be checked: %v", jn.Internal(), err)
-			}
-		}
-		mr, sr := l.cfg.fstabRoot(e.mp, false), l.cfg.fstabRoot(e.dev, true)
-		if mr == "" || sr == "" {
-			return forbidden("fstab line %d: %s or %s is outside every approved directory", i+1, e.dev, e.mp)
+	lines := parseFstab(string(ft))
+	if len(lines) == 0 {
+		return nil
+	}
+	table, err := mountTableReader()
+	if err != nil {
+		return forbidden("the host's mount table cannot be read, so the mounts of jail %s cannot be checked: %v", jn.Internal(), err)
+	}
+	for i, e := range lines {
+		mr := l.cfg.fstabRoot(e.mp, false)
+		if mr == "" {
+			return forbidden("fstab line %d: %s is outside every storage root", i+1, e.mp)
 		}
 		mp, err := plainPath(mr, e.mp)
 		if err != nil {
 			return forbidden("fstab line %d: %v", i+1, err)
 		}
-		dev, err := plainPath(sr, e.dev)
-		if err != nil {
-			return forbidden("fstab line %d: %v", i+1, err)
+		dev := e.dev // the kernel names a file system that is not nullfs by its type, as the fstab does
+		if e.typ == "nullfs" {
+			sr := l.cfg.fstabRoot(e.dev, true)
+			if sr == "" {
+				return forbidden("fstab line %d: %s is outside every approved directory", i+1, e.dev)
+			}
+			if dev, err = plainPath(sr, e.dev); err != nil {
+				return forbidden("fstab line %d: %v", i+1, err)
+			}
 		}
+		// where the mount point leads now: a mount of this line there landed through a link
+		now, _ := evalPrefix(e.mp)
 		found := false
 		var stray []string
 		for _, m := range table {
 			switch {
-			case m.mp != mp || m.typ != "nullfs":
-			case m.dev == dev:
+			case m.typ != e.typ:
+			case m.mp == mp && m.dev == dev:
 				found = true
-			default:
+			case m.mp == mp && e.typ == "nullfs", m.mp == now && now != mp && m.dev == dev:
 				_ = forceUnmountEntry(m)
-				stray = append(stray, m.dev)
+				stray = append(stray, m.dev+" on "+m.mp)
 			}
 		}
 		if len(stray) > 0 {
-			return forbidden("fstab line %d: %s was mounted from %s and not from %s (a link in a path): it was unmounted and jail %s is not started", i+1, mp, strings.Join(stray, ", "), dev, jn.Internal())
+			return forbidden("fstab line %d: %s landed elsewhere than %s from %s (a link in a path): it was unmounted and jail %s is not started", i+1, strings.Join(stray, ", "), mp, dev, jn.Internal())
 		}
 		if !found {
 			return forbidden("fstab line %d: nothing from %s is mounted on %s (a link in a path): jail %s is not started", i+1, dev, mp, jn.Internal())
@@ -168,11 +179,7 @@ func (c Config) checkFstabPaths(text, jailRoot string) error {
 			}
 			base = jailRoot
 		} else {
-			for _, m := range c.reg.mounts() {
-				if within(m, e.mp) {
-					base = m
-				}
-			}
+			base = c.fstabRoot(e.mp, false)
 		}
 		if base != "" {
 			if err := plainBelow(base, e.mp); err != nil {
@@ -182,19 +189,7 @@ func (c Config) checkFstabPaths(text, jailRoot string) error {
 		if e.typ != "nullfs" {
 			continue
 		}
-		src := ""
-		for _, m := range c.reg.mounts() {
-			if within(m, e.dev) {
-				src = m
-			}
-		}
-		if src == "" {
-			for _, r := range c.Admin.HostMountRoots {
-				if within(r, e.dev) {
-					src = r
-				}
-			}
-		}
+		src := c.fstabRoot(e.dev, true)
 		if src == "" {
 			return forbidden("fstab line %d: source %q is outside every approved directory", i+1, e.dev)
 		}

@@ -148,3 +148,34 @@ func TestAnUnchangedHostMountSurvivesARewriteByAnOperator(t *testing.T) {
 		t.Fatal("an operator added another host mount")
 	}
 }
+
+// Nested admin-host-mount directories: a path is held to the longest one it lies below, in every check, whatever the
+// order of the lines in priv.conf (a link in the path of an approved directory is the operator's).
+func TestFstabPathsUseTheLongestApprovedDirectory(t *testing.T) {
+	e := newEnv(t)
+	real := filepath.Join(e.base, "real")
+	mnt := filepath.Join(e.base, "mnt")
+	for _, d := range []string{filepath.Join(real, "x"), mnt} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(real, filepath.Join(mnt, "share")); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(mnt, "share", "x")
+	root := filepath.Join(e.cfg.MountBase, "projects", "alpha", "jails", "web", "root")
+	if err := os.MkdirAll(filepath.Join(root, "data"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, order := range [][]string{{mnt, filepath.Join(mnt, "share")}, {filepath.Join(mnt, "share"), mnt}} {
+		c := e.cfg
+		c.Admin.HostMountRoots = order
+		if got := c.fstabRoot(src, true); got != filepath.Join(mnt, "share") {
+			t.Errorf("%v: fstabRoot = %s", order, got)
+		}
+		if err := c.checkFstabPaths(src+" "+root+"/data nullfs rw 0 0\n", root); err != nil {
+			t.Errorf("%v: %v", order, err)
+		}
+	}
+}

@@ -110,14 +110,22 @@ func (l *Local) loadDevfs(ctx context.Context, rec *jailRecord) (int, error) {
 			return 0, err
 		}
 	}
+	l.devfsMu.Lock()
+	defer l.devfsMu.Unlock()
 	have, err := l.devfsSets(ctx)
 	if err != nil {
 		return 0, err
 	}
 	for _, r := range rules {
 		if len(r) == 7 && r[4] == "add" && r[5] == "include" {
-			if m, err := strconv.Atoi(r[6]); err == nil && !have[m] {
+			m, err := strconv.Atoi(r[6])
+			if err == nil && !have[m] {
 				return 0, api.Errorf(api.CodeInternal, "devfs: the stock ruleset %d is not loaded: the jail's /dev would not be hidden; start the devfs service first", m)
+			}
+			if err == nil {
+				if err := l.stockDevfsLoaded(ctx, m); err != nil {
+					return 0, err
+				}
 			}
 		}
 	}
@@ -167,8 +175,9 @@ func (l *Local) loadDevfs(ctx context.Context, rec *jailRecord) (int, error) {
 }
 
 // checkDevfsForStart binds the devfs rulesets a jail's start mounts to the ones the helper loads for it: jail.conf's
-// devfs_ruleset is the ruleset of the jail's own devices (loaded now, before jail(8) mounts /dev), the stock ruleset of
-// jails, or one the operator listed in priv.conf (admin-devfs-ruleset), and either of the last two must hold rules.
+// devfs_ruleset is the ruleset of the jail's own devices (loaded now, before jail(8) mounts /dev; the stock ruleset of
+// jails for a jail that has none of its own), or one the operator listed in priv.conf (admin-devfs-ruleset); a stock or
+// listed ruleset must hold rules.
 // Every devfs line of the jail's fstab carries that same ruleset. conf is the text checkJailConf accepted, fstab the
 // text of its mount.fstab ("" when it has none).
 func (l *Local) checkDevfsForStart(ctx context.Context, jn JailName, conf, fstab string) error {
@@ -182,7 +191,7 @@ func (l *Local) checkDevfsForStart(ctx context.Context, jn JailName, conf, fstab
 			return forbidden("fstab line %d: a devfs mount of the jail carries the jail's ruleset %d, once", i+1, rs)
 		}
 	}
-	if rs == render.DefaultDevfsRuleset || slices.Contains(l.cfg.Admin.DevfsRulesets, rs) {
+	if slices.Contains(l.cfg.Admin.DevfsRulesets, rs) {
 		return l.stockDevfsLoaded(ctx, rs)
 	}
 	rec, err := l.loadRecord(ctx, jn)
@@ -192,6 +201,10 @@ func (l *Local) checkDevfsForStart(ctx context.Context, jn JailName, conf, fstab
 	n, _, err := jailDevfsRuleset(rec)
 	if err != nil {
 		return invalid("devfs: %v", err)
+	}
+	// the stock ruleset only for a jail that has no ruleset of its own: it unhides nodes a private one leaves out
+	if rs == render.DefaultDevfsRuleset && n == rs {
+		return l.stockDevfsLoaded(ctx, rs)
 	}
 	if rs != n {
 		return forbidden("jail.conf of %s: devfs ruleset %d is not the ruleset of the jail's devices (%d)", jn.Internal(), rs, n)

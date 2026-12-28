@@ -333,6 +333,11 @@ func TestDevfsUnhideIsAllowListed(t *testing.T) {
 			t.Errorf("%v: %v", ok, err)
 		}
 	}
+	for _, n := range []string{"65536", "99999", "4999"} {
+		if err := devfsRuleOK([]string{"rule", "-s", n, "add", "hide"}); err == nil {
+			t.Errorf("ruleset %s accepted", n)
+		}
+	}
 	for _, bad := range [][]string{rule("unhide"), rule("path", "mem", "unhide"), rule("path", "*", "unhide"), rule("path", "kmem", "unhide"), rule("path", "ada*", "unhide")} {
 		if err := devfsRuleOK(bad); err == nil {
 			t.Errorf("%v accepted", bad)

@@ -58,12 +58,7 @@ func checkVolumeMountTarget(ctx context.Context, l *Local, src, target string) e
 // jailRootPath is the root of the jail p lies in (<storage mount>/projects/<project>/jails/<name>/root), whether or not
 // p is the root itself; the second result is false for a path that is not below the root of a jail.
 func (c Config) jailRootPath(p string) (string, bool) {
-	best := ""
-	for _, m := range c.reg.mounts() {
-		if within(m, p) && len(m) > len(best) {
-			best = m
-		}
-	}
+	best := longestWithin(c.reg.mounts(), p)
 	if best == "" {
 		return "", false
 	}

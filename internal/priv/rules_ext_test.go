@@ -364,7 +364,13 @@ func TestDevfsRule(t *testing.T) {
 		{"rule", "-s", b, "add", "path", "random", "mode", "666"}, {"rule", "-s", b, "add", "path", "tty", "mode", "0666"},
 		{"rule", "-s", b, "add", "path", "tty", "user", "root"}, {"rule", "-s", b, "add", "path", "tty", "group", "tty"},
 	} {
-		r.ok(t, append([]string{"devfs"}, a...)...)
+		// the build ruleset is the daemon's system actor's, like its deletion
+		if err := r.check(WithAdmin(context.Background(), "jailopsd"), append([]string{"devfs"}, a...)...); err != nil {
+			t.Errorf("%q: %v", a, err)
+		}
+		if err := r.check(context.Background(), append([]string{"devfs"}, a...)...); err == nil {
+			t.Errorf("%q without the admin assertion: accepted", a)
+		}
 	}
 	tun, _, _ := render.DevfsRuleset([]string{"tun"})
 	for _, a := range [][]string{

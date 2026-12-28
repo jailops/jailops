@@ -139,3 +139,43 @@ func TestPkgRootIsAPlaceTheHelperKnows(t *testing.T) {
 		}
 	}
 }
+
+// The place of a root is decided by where it resolves to: an image build root or an upgrade's scratch root that is a
+// link to a jail's root or a volume is refused, and runs no package script.
+func TestPkgRootThatIsALinkIsRefused(t *testing.T) {
+	e := newEnv(t)
+	ctx := WithAdmin(context.Background(), "a")
+	m := e.cfg.MountBase
+	root := filepath.Join(m, "projects", "alpha", "jails", "db", "root")
+	vol := filepath.Join(m, "projects", "alpha", "volumes", "data")
+	for _, d := range []string{root, vol, filepath.Join(m, "images", "x"), filepath.Join(m, "projects", "alpha", "jails", "db", ".upgrade-1")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	staging := filepath.Join(m, "images", "x", "staging-g1")
+	scratch := filepath.Join(m, "projects", "alpha", "jails", "db", ".upgrade-1", "scratch")
+	if err := os.Symlink(root, staging); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(vol, scratch); err != nil {
+		t.Fatal(err)
+	}
+	e.runner.On("/usr/sbin/pkg", []string{run.RestArgs}, "ok\n")
+	for _, p := range []string{staging, scratch} {
+		for _, sub := range [][]string{{"query", "%n"}, {"install", "-y", "nginx"}} {
+			if _, err := e.local.Runner().Run(ctx, run.Cmd{Name: "pkg", Args: append([]string{"-r", p}, sub...)}); !api.IsCode(err, api.CodeForbidden) {
+				t.Errorf("pkg -r %s %s (a link): %v (want forbidden)", p, sub[0], err)
+			}
+		}
+	}
+	l := &Local{cfg: e.cfg}
+	argv, cleanup, err := l.hardenPkgRoot(ctx, []string{"pkg", "-r", staging, "install", "-y", "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	if !slices.Contains(argv, "RUN_SCRIPTS=false") {
+		t.Errorf("a linked image build root runs package scripts: %q", argv)
+	}
+}

@@ -255,26 +255,38 @@ func (l *Local) hardenPkgRoot(ctx context.Context, argv []string) ([]string, fun
 		return nil, none, fmt.Errorf("the configuration of pkg: %w", err)
 	}
 	extra := []string{"-C", conf, "-o", "PKG_ENABLE_PLUGINS=false"}
-	if !l.cfg.imageStagingRoot(filepath.Clean(roots[0])) && !(l.jailRoot(roots[0]) && l.scriptsAllowed(ctx, roots[0])) {
+	scripts := l.cfg.imageStagingRoot(filepath.Clean(roots[0])) || l.jailRoot(roots[0]) && l.scriptsAllowed(ctx, roots[0])
+	if !scripts || !l.plainRoot(roots[0]) {
 		extra = append(extra, "-o", "RUN_SCRIPTS=false")
 	}
 	out := append(append([]string{argv[0]}, extra...), argv[1:]...)
 	return out, cleanup, nil
 }
 
-// pkgRootPlace says whether a path is one of the roots pkg -r may work on, by its place below a storage mount: an image
+// pkgRootPlace says whether a path is one of the roots pkg -r may work on, by its place below a storage mount, reached
+// without a symbolic link (plainRoot): an image
 // being built (images/<image>/staging-g<N>), the root of a jail (projects/P/jails/J/root) and the scratch root an
 // upgrade or an audit reads a jail's package database into (projects/P/jails/J/.upgrade-<name>/scratch). Nothing below
 // or beside them: a directory inside a jail's tree or a volume is written by its tenant (and a volume can be mounted in
 // a running jail), and pkg would write there as root of the host.
 func (l *Local) pkgRootPlace(root string) bool {
 	root = filepath.Clean(root)
+	if !l.plainRoot(root) {
+		return false
+	}
 	if l.cfg.imageStagingRoot(root) || l.jailRoot(root) {
 		return true
 	}
 	r := l.cfg.mountRel(root)
 	s := strings.Split(r.rel, "/")
 	return r.root != "" && len(s) == 6 && s[0] == "projects" && s[2] == "jails" && strings.HasPrefix(s[4], ".upgrade-") && s[5] == "scratch"
+}
+
+// plainRoot says whether root reaches its place below its storage mount through plain directories: its place is what
+// it resolves to, and a root that is a link to another tree (a jail's root, a volume) is not the place its name says.
+func (l *Local) plainRoot(root string) bool {
+	r := l.cfg.mountRel(filepath.Clean(root))
+	return r.root != "" && plainBelow(r.root, filepath.Clean(root)) == nil
 }
 
 // jailRoot says whether a path is the root of a jail by its place: <storage>/projects/P/jails/J/root.

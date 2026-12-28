@@ -95,6 +95,9 @@ func (c Config) checkJailConf(ctx context.Context, name, text string) error {
 	}
 	admin := isAdmin(ctx)
 	var open, closed, hasVnet, hasPath bool
+	// jail(8) takes the last line that sets a parameter and the helper reads the first: every parameter is set once,
+	// as the renderer writes it
+	seen := map[string]bool{}
 	for i, line := range strings.Split(text, "\n") {
 		ln := i + 1
 		line = strings.TrimRight(line, "\r")
@@ -122,6 +125,10 @@ func (c Config) checkJailConf(ctx context.Context, name, text string) error {
 			return invalid("jail.conf line %d: not a parameter line", ln)
 		}
 		key, val := m[1], m[2]
+		if seen[key] {
+			return forbidden("jail.conf line %d: %s is set twice", ln, key)
+		}
+		seen[key] = true
 		hasVal := strings.Contains(t, " = ")
 		if err := c.checkJailParam(ctx, name, key, val, hasVal, admin); err != nil {
 			return fmt.Errorf("jail.conf line %d: %w", ln, err)

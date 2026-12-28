@@ -383,7 +383,7 @@ var CommandRules = []Rule{
 	},
 	{
 		Name: "devfs", Binary: "/sbin/devfs", MaxTimeoutSeconds: 30, Custom: customDevfs,
-		Reason: "define the private devfs ruleset of a jail (a small rule grammar, rulesets 100 and up), and read the stock rulesets 1 to 4 (showsets, show)",
+		Reason: "load and drop the devfs ruleset of the image build jail (a small rule grammar; the rulesets of jails are the helper's own), and read the stock rulesets 1 to 4 (showsets, show)",
 	},
 	{
 		Name: "jexec", Binary: "/usr/sbin/jexec", MaxTimeoutSeconds: 1800, Custom: customJexec, Verify: verifyJexec,

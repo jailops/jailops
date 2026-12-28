@@ -11,6 +11,7 @@ import (
 
 	"jailops.net/jailops/internal/render"
 	"jailops.net/jailops/internal/sys/ifconfig"
+	"jailops.net/jailops/internal/sys/run"
 	"jailops.net/jailops/internal/sys/zfs"
 	"jailops.net/jailops/sdk/api"
 )
@@ -630,6 +631,7 @@ func TestJailControlRules(t *testing.T) {
 		t.Error("create without a conf file")
 	}
 	mustWrite(t, conf, e.goodConf())
+	e.jailRecord(t, "alpha_web")
 	if err := j.Create(ctx, conf, "-x"); err == nil {
 		t.Error("jail named -x")
 	}
@@ -816,7 +818,7 @@ func TestZFSMountpointIsHeldToWhatItResolvesTo(t *testing.T) {
 	}
 	e.managedDS("tank/jailops/projects/alpha/other")
 	var table []mountEntry
-	unmounted := withMountStubs(t, func() ([]mountEntry, error) { return table, nil })
+	unmounted := withMountStubs(t, func() ([]mountEntry, error) { return mounted(e, table), nil })
 	create := func(name, mp string) error {
 		props := map[string]string{"jailops:managed": "on"}
 		if mp != "" {
@@ -868,4 +870,224 @@ func TestZFSMountpointIsHeldToWhatItResolvesTo(t *testing.T) {
 	if len(*unmounted) != 1 || (*unmounted)[0] != "fsid:"+outside {
 		t.Errorf("the stray mount was not undone by its file system ID: %v", *unmounted)
 	}
+}
+
+// zfsTree lays out what TestZFS* below need: the storage root, a project with a jail (container and root dataset), a
+// link that root in the jail made in its tree, and a host directory outside the storage root.
+func zfsTree(t *testing.T) (e *env, root, outside string) {
+	t.Helper()
+	e = newEnv(t)
+	ctx := context.Background()
+	m := e.cfg.MountBase
+	container := filepath.Join(m, "projects", "alpha", "jails", "web")
+	root = filepath.Join(container, "root")
+	outside = filepath.Join(e.base, "victim")
+	for _, d := range []string{root, outside} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "evil")); err != nil {
+		t.Fatal(err)
+	}
+	e.managedDS("tank/jailops/projects")
+	e.managedDS("tank/jailops/projects/alpha")
+	if err := e.zfs.Create(ctx, zfs.CreateOpts{Name: "tank/jailops/projects/alpha/jails", Props: map[string]string{"jailops:managed": "on", "mountpoint": filepath.Join(m, "projects", "alpha", "jails")}}); err != nil {
+		t.Fatal(err)
+	}
+	for ds, mp := range map[string]string{"tank/jailops/projects/alpha/jails/web": container} {
+		if err := e.zfs.Create(ctx, zfs.CreateOpts{Name: ds, Props: map[string]string{"jailops:managed": "on", "mountpoint": mp}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := e.zfs.Create(ctx, zfs.CreateOpts{Name: "tank/jailops/projects/alpha/jails/web/root", Props: map[string]string{"jailops:managed": "on", "mountpoint": root}}); err != nil {
+		t.Fatal(err)
+	}
+	return e, root, outside
+}
+
+// zfs create -p, clone -p and rename -p make the missing parents too, and the parents inherit a mountpoint and are
+// mounted at once: they are held to the same rules as the dataset itself, and the mounts are checked from the highest
+// parent that was made.
+func TestZFSParentsAreHeldToTheMountpointRules(t *testing.T) {
+	e, _, outside := zfsTree(t)
+	ctx := context.Background()
+	z := e.local.ZFS()
+	safe := map[string]string{"jailops:managed": "on", "mountpoint": filepath.Join(e.cfg.MountBase, "projects", "alpha", "safe")}
+	leaf := "tank/jailops/projects/alpha/jails/web/root/evil/leaf"
+	if err := z.Create(ctx, zfs.CreateOpts{Name: leaf, Props: safe, Parents: true}); !api.IsCode(err, api.CodeForbidden) {
+		t.Errorf("create -p below a jail root: %v (want forbidden)", err)
+	}
+	e.managedDS("tank/jailops/projects/alpha/src")
+	if err := e.zfs.Snapshot(ctx, zfs.SnapshotOpts{Names: []string{"tank/jailops/projects/alpha/src@s"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := z.Clone(ctx, "tank/jailops/projects/alpha/src@s", leaf, safe, true); !api.IsCode(err, api.CodeForbidden) {
+		t.Errorf("clone -p below a jail root: %v (want forbidden)", err)
+	}
+	if err := e.zfs.Create(ctx, zfs.CreateOpts{Name: "tank/jailops/projects/alpha/own", Props: safe}); err != nil {
+		t.Fatal(err)
+	}
+	if err := z.Rename(ctx, "tank/jailops/projects/alpha/own", leaf, zfs.RenameOpts{Parents: true}); !api.IsCode(err, api.CodeForbidden) {
+		t.Errorf("rename -p below a jail root: %v (want forbidden)", err)
+	}
+	for _, ds := range []string{"tank/jailops/projects/alpha/jails/web/root/evil", leaf} {
+		if ok, _ := e.zfs.Exists(ctx, ds); ok {
+			t.Errorf("%s was made", ds)
+		}
+	}
+	// a parent that -p made and that the kernel mounted elsewhere is undone, not only the dataset asked for
+	table := []mountEntry{{dev: "tank/jailops/projects/alpha/newp", mp: outside, typ: "zfs", fsid: "FSID:7:7"}}
+	unmounted := withMountStubs(t, func() ([]mountEntry, error) { return mounted(e, table), nil })
+	if err := z.Create(ctx, zfs.CreateOpts{Name: "tank/jailops/projects/alpha/newp/leaf", Props: safe, Parents: true}); !api.IsCode(err, api.CodeForbidden) {
+		t.Errorf("a parent that landed on %s: %v (want forbidden)", outside, err)
+	}
+	if len(*unmounted) != 1 || (*unmounted)[0] != "fsid:"+outside {
+		t.Errorf("the parent's stray mount was not undone: %v", *unmounted)
+	}
+}
+
+// A new mountpoint of a dataset moves the mountpoints its children inherit: they are held to the rules too, for a set,
+// an inherit and a rename, and for the children a receive brings.
+func TestZFSChildrenAreHeldToTheMountpointRules(t *testing.T) {
+	e, _, _ := zfsTree(t)
+	ctx := context.Background()
+	z := e.local.ZFS()
+	jails := filepath.Join(e.cfg.MountBase, "projects", "alpha", "jails")
+	mk := func(name string) {
+		t.Helper()
+		_ = e.zfs.Destroy(ctx, name, zfs.DestroyOpts{Recursive: true})
+		if err := e.zfs.Create(ctx, zfs.CreateOpts{Name: name, Props: map[string]string{"jailops:managed": "on", "mountpoint": "none"}}); err != nil {
+			t.Fatal(err)
+		}
+		// a child root (the tree of a jail when the parent is mounted on a container's path) and a grandchild in it
+		for _, c := range []string{name + "/root", name + "/root/x"} {
+			if err := e.zfs.Create(ctx, zfs.CreateOpts{Name: c, Props: map[string]string{"jailops:managed": "on"}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	a := "tank/jailops/projects/alpha/jails/web2"
+	mk(a)
+	if err := z.Set(ctx, a, map[string]string{"mountpoint": filepath.Join(jails, "web2")}); !api.IsCode(err, api.CodeForbidden) {
+		t.Errorf("set: a grandchild inherits a mountpoint inside a jail's root: %v (want forbidden)", err)
+	}
+	if err := z.Inherit(ctx, a, "mountpoint"); !api.IsCode(err, api.CodeForbidden) {
+		t.Errorf("inherit: %v (want forbidden)", err)
+	}
+	mk("tank/jailops/projects/alpha/moved")
+	_ = e.zfs.Inherit(ctx, "tank/jailops/projects/alpha/moved", "mountpoint")
+	if err := z.Rename(ctx, "tank/jailops/projects/alpha/moved", "tank/jailops/projects/alpha/jails/web3", zfs.RenameOpts{}); !api.IsCode(err, api.CodeForbidden) {
+		t.Errorf("rename: %v (want forbidden)", err)
+	}
+	// a dataset without such children may be set there
+	e.managedDS("tank/jailops/projects/alpha/jails/web4")
+	if err := z.Set(ctx, "tank/jailops/projects/alpha/jails/web4", map[string]string{"mountpoint": filepath.Join(jails, "web4")}); err != nil {
+		t.Errorf("set without children: %v", err)
+	}
+	// a receive that brought a child which inherits a mountpoint inside a jail's tree: refused, and the child is given
+	// no mountpoint, so nothing mounts it at boot
+	tgt := "tank/jailops/projects/alpha/jails/web5"
+	if err := e.zfs.Create(ctx, zfs.CreateOpts{Name: tgt, Props: map[string]string{"jailops:managed": "on", "mountpoint": filepath.Join(jails, "web5")}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.zfs.Snapshot(ctx, zfs.SnapshotOpts{Names: []string{tgt + "@a"}}); err != nil {
+		t.Fatal(err)
+	}
+	g, _ := e.zfs.Get(ctx, tgt+"@a", "guid")
+	for _, c := range []string{tgt + "/root", tgt + "/root/x"} {
+		if err := e.zfs.Create(ctx, zfs.CreateOpts{Name: c, Props: map[string]string{"jailops:managed": "on"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stream := fmt.Sprintf("{\"fake\":\"zfs\",\"snapshot\":\"src@b\",\"guid\":99,\"from_guid\":%s}\n", g["guid"].Value)
+	if err := z.Receive(ctx, zfs.ReceiveOpts{Target: tgt}, strings.NewReader(stream)); !api.IsCode(err, api.CodeForbidden) {
+		t.Errorf("receive: %v (want forbidden)", err)
+	}
+	if p, _ := e.zfs.Get(ctx, tgt+"/root/x", "mountpoint"); p["mountpoint"].Value != "none" {
+		t.Errorf("the received child keeps mountpoint %q", p["mountpoint"].Value)
+	}
+}
+
+// The check of where a mount landed runs no program before it has undone a mount outside the storage roots: such a
+// mount may cover the directory the program lives in.
+func TestZFSMountCheckRunsNothingWhileAStrayMountIsUp(t *testing.T) {
+	e, _, _ := zfsTree(t)
+	ctx := context.Background()
+	rec := &orderZFS{Fake: e.zfs}
+	l, err := NewLocal(e.cfg, Deps{ZFS: rec, Jails: e.jails, PF: e.pf, Net: e.net, Runner: e.runner, Jexec: e.jexec, NDP: newFakeNDP(e.base)}, WithoutChown())
+	if err != nil {
+		t.Fatal(err)
+	}
+	table := []mountEntry{{dev: "tank/jailops/projects/alpha/n1", mp: "/sbin", typ: "zfs", fsid: "FSID:5:5"}}
+	orig := forceUnmountEntry
+	withMountStubs(t, func() ([]mountEntry, error) { return mounted(e, table), nil })
+	forceUnmountEntry = func(e mountEntry) error { rec.log = append(rec.log, "unmount "+e.mp); table = nil; return nil }
+	t.Cleanup(func() { forceUnmountEntry = orig })
+	err = l.ZFS().Create(ctx, zfs.CreateOpts{Name: "tank/jailops/projects/alpha/n1", Props: map[string]string{"jailops:managed": "on", "mountpoint": filepath.Join(e.cfg.MountBase, "projects", "alpha", "n1")}})
+	if !api.IsCode(err, api.CodeForbidden) {
+		t.Errorf("a mount on /sbin: %v (want forbidden)", err)
+	}
+	if len(rec.log) == 0 || rec.log[0] != "unmount /sbin" {
+		t.Errorf("after the creation: %q, want the stray mount undone first", rec.log)
+	}
+}
+
+// orderZFS records what the helper asks ZFS once a dataset was made.
+type orderZFS struct {
+	*zfs.Fake
+	made bool
+	log  []string
+}
+
+func (o *orderZFS) Create(ctx context.Context, c zfs.CreateOpts) error {
+	err := o.Fake.Create(ctx, c)
+	o.made = true
+	return err
+}
+
+func (o *orderZFS) Get(ctx context.Context, name string, props ...string) (map[string]zfs.Prop, error) {
+	if o.made {
+		o.log = append(o.log, "get "+name)
+	}
+	return o.Fake.Get(ctx, name, props...)
+}
+
+// An encrypted volume is held to the mountpoint rules like any other dataset.
+func TestZFSEncryptedVolumeIsHeldToTheMountpointRules(t *testing.T) {
+	e, root, outside := zfsTree(t)
+	ctx := context.Background()
+	if err := e.zfs.Create(ctx, zfs.CreateOpts{Name: "tank/jailops/projects/alpha/volumes", Props: map[string]string{"jailops:managed": "on", "jailops:kind": "volumes", "mountpoint": filepath.Join(root, "evil")}}); err != nil {
+		t.Fatal(err)
+	}
+	e.runner.On("zfs", []string{run.RestArgs}, "")
+	props := map[string]string{"jailops:managed": "on", "jailops:kind": "volume"}
+	if err := e.local.CreateEncrypted(ctx, zfs.CreateOpts{Name: "tank/jailops/projects/alpha/volumes/v", Props: props}, []byte("a passphrase long enough")); !api.IsCode(err, api.CodeForbidden) {
+		t.Errorf("an inherited mountpoint in a jail's root: %v (want forbidden)", err)
+	}
+	_ = e.zfs.Set(ctx, "tank/jailops/projects/alpha/volumes", map[string]string{"mountpoint": "none"})
+	e.runner.Prepend(run.Rule{Name: "zfs", Args: []string{run.RestArgs}, Fn: func(c run.Cmd) (run.Result, error) {
+		return run.Result{}, e.zfs.Create(ctx, zfs.CreateOpts{Name: c.Args[len(c.Args)-1], Props: map[string]string{"jailops:managed": "on"}})
+	}})
+	unmounted := withMountStubs(t, func() ([]mountEntry, error) {
+		return mounted(e, []mountEntry{{dev: "tank/jailops/projects/alpha/volumes/v", mp: outside, typ: "zfs", fsid: "FSID:3:3"}}), nil
+	})
+	props["mountpoint"] = filepath.Join(e.cfg.MountBase, "projects", "alpha", "volumes", "v")
+	if err := e.local.CreateEncrypted(ctx, zfs.CreateOpts{Name: "tank/jailops/projects/alpha/volumes/v", Props: props}, []byte("a passphrase long enough")); !api.IsCode(err, api.CodeForbidden) {
+		t.Errorf("a volume that landed on %s: %v (want forbidden)", outside, err)
+	}
+	if len(*unmounted) != 1 {
+		t.Errorf("the stray mount was not undone: %v", *unmounted)
+	}
+}
+
+// mounted keeps the rows of table whose dataset exists in the fake: a mount appears when its dataset is made.
+func mounted(e *env, table []mountEntry) []mountEntry {
+	var out []mountEntry
+	for _, m := range table {
+		if ok, _ := e.zfs.Exists(context.Background(), m.dev); ok {
+			out = append(out, m)
+		}
+	}
+	return out
 }

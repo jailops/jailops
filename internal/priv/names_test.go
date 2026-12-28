@@ -251,6 +251,7 @@ func TestJailMayOnlyBeUsedWhenItsConfExists(t *testing.T) {
 		t.Error("moved an interface into a jail without a conf")
 	}
 	mustWrite(t, conf, e.goodConfNamed(internal))
+	e.jailRecord(t, internal)
 	if err := j.Create(ctx, conf, internal); err != nil {
 		t.Errorf("create with conf: %v", err)
 	}
