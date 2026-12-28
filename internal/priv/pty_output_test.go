@@ -2,6 +2,7 @@ package priv
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -40,16 +41,25 @@ func TestTTYSessionDeliversTheOutputOfAShortCommand(t *testing.T) {
 // report pipes, and not the master of its own or of another session's terminal. Whatever runs in the jail could otherwise
 // name the helper a process group to kill, or read and type into a terminal.
 func TestTTYSessionCommandHoldsOnlyTheTerminal(t *testing.T) {
-	other, err := startSession(context.Background(), "/bin/sleep", []string{"30"}, ExecOpts{TTY: true}, func() {})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	other, err := startSession(ctx, "/bin/sleep", []string{"30"}, ExecOpts{TTY: true}, func() {})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer other.Close()
-	script := `for f in $(seq 3 64); do (: >&$f) 2>/dev/null && echo "fd $f open"; done; echo checked`
-	s, err := startSession(context.Background(), "/bin/sh", []string{"-c", script}, ExecOpts{TTY: true}, func() {})
+	defer func() {
+		cancel() // kills the group and ends the session
+		_, _ = other.Wait()
+		other.Close()
+	}()
+	go func() { _, _ = io.Copy(io.Discard, other.Stdout()) }()
+	// up to well past the other session's master, the highest descriptor of the helper
+	script := fmt.Sprintf(`for f in $(seq 3 %d); do (: >&$f) 2>/dev/null && echo "fd $f open"; done; echo checked`, max(64, other.mfd+8))
+	s, err := startSession(ctx, "/bin/sh", []string{"-c", script}, ExecOpts{TTY: true}, func() {})
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer s.Close()
 	done := make(chan string, 1)
 	go func() { b, _ := io.ReadAll(s.Stdout()); done <- string(b) }()
 	_, _ = s.Wait()

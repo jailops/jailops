@@ -482,8 +482,9 @@ func TestExecReapsAndLeavesNoBackgroundProcess(t *testing.T) {
 // What a terminal session's command left in its process group is killed at the end of the session.
 func TestExecTTYReapsAndLeavesNoBackgroundProcess(t *testing.T) {
 	execHosts(t, func(t *testing.T, h Host, e *env) {
-		// the background process ignores the hangup of the terminal: only the kill of the command's group ends it
-		s, err := h.Exec(context.Background(), "alpha_web", []string{"sh", "-c", `trap "" HUP; sleep 300 & echo "pid $!"`}, ExecOpts{TTY: true})
+		// The background process ignores the hangup of the terminal: only the kill of the command's group ends it. The
+		// command stays a moment, so that this is not the fast exit (TestLeaderReportKeepsTheCommandGroupAlsoAfterAFastExit).
+		s, err := h.Exec(context.Background(), "alpha_web", []string{"sh", "-c", `trap "" HUP; sleep 300 & echo "pid $!"; sleep 0.2`}, ExecOpts{TTY: true})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -492,6 +493,9 @@ func TestExecTTYReapsAndLeavesNoBackgroundProcess(t *testing.T) {
 		got := get(t, out)
 		_, after, _ := strings.Cut(got, "pid ")
 		pid, _ := strconv.Atoi(strings.TrimSpace(after))
+		if pid > 1 {
+			t.Cleanup(func() { syscall.Kill(pid, syscall.SIGKILL) })
+		}
 		if pid == 0 || !gone(pid) {
 			t.Errorf("the background process %d outlived the session (output %q)", pid, got)
 		}

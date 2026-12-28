@@ -33,13 +33,20 @@ func init() {
 	}
 }
 
+// maxInheritedFD bounds the descriptors the leader marks close-on-exec. A helper holds a few per session and connection;
+// its default limits (64 sessions, 32 connections) keep it far below.
+const maxInheritedFD = 4096
+
 func runSessionLeader(argv []string) int {
 	release, report := os.NewFile(3, "release"), os.NewFile(4, "report")
 	if release == nil || report == nil {
 		return 125
 	}
-	syscall.CloseOnExec(3)
-	syscall.CloseOnExec(4)
+	// Nothing the leader holds reaches the command: not its two pipes, and not what an older helper, still running after
+	// an upgrade, left open to it (it opened the masters of its terminals without close-on-exec on FreeBSD).
+	for fd := 3; fd < maxInheritedFD; fd++ {
+		syscall.CloseOnExec(fd)
+	}
 	signals := make(chan os.Signal, 8)
 	signal.Notify(signals, syscall.SIGHUP, syscall.SIGINT, syscall.SIGQUIT, syscall.SIGTERM, syscall.SIGWINCH, syscall.SIGUSR1, syscall.SIGUSR2)
 	cmd := exec.Command(argv[0], argv[1:]...)
@@ -60,7 +67,7 @@ func runSessionLeader(argv []string) int {
 				select {
 				case sig := <-signals:
 					if s, ok := sig.(syscall.Signal); ok {
-						_ = signalGroup(cmd.Process.Pid, s)
+						_ = signalGroup(syscall.Kill, cmd.Process.Pid, s)
 					}
 				case <-done:
 					return
