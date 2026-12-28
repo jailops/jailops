@@ -94,6 +94,12 @@ func newEnv(t *testing.T) *env {
 		"spec": api.NetworkSpec{Uplink: "em0", IPv6: &api.IPv6Net{NDPProxy: true, Subnet: "2001:db8:1:2:100::/80"}}})
 	mustWrite(t, filepath.Join(e.cfg.StateDir, "objects", "Network", "bbbb-1111-2222.json"), string(proxyNet))
 	e.runner = run.NewFake()
+	// the host's mount table holds nothing of the test's (a test that needs rows swaps in its own)
+	withMountStubs(t, func() ([]mountEntry, error) { return nil, nil })
+	// the stock ruleset of jails as the devfs service loads it (devfsrules_jail): a jail on it is checked for it
+	for _, bin := range []string{"devfs", "/sbin/devfs"} {
+		e.runner.On(bin, []string{"rule", "-s", "4", "show"}, "100 include 1\n200 include 2\n300 include 3\n400 path fuse unhide\n500 path zfs unhide\n")
+	}
 	l, err := NewLocal(e.cfg, Deps{ZFS: e.zfs, Jails: e.jails, PF: e.pf, Net: e.net, Runner: e.runner, Jexec: e.jexec,
 		NDP: newFakeNDP(dir)}, WithoutChown())
 	if err != nil {
@@ -123,6 +129,7 @@ alpha_web {
 	mount.devfs;
 	exec.clean;
 	exec.prestart = "/usr/local/libexec/jailops-priv hook prestart ${name}";
+	exec.created = "/usr/local/libexec/jailops-priv hook created ${name}";
 	exec.poststart = "/usr/local/libexec/jailops-priv hook poststart ${name}";
 	exec.prestop = "/usr/local/libexec/jailops-priv hook prestop ${name}";
 	exec.poststop = "/usr/local/libexec/jailops-priv hook poststop ${name}";

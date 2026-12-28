@@ -204,7 +204,10 @@ The key is written into the jail's configuration at its next start. `jailops sto
 ## Resource limits of a jail
 
 A jail has six limits. They are keys of the jail (`jailops config set JAIL KEY VALUE`, also in a profile or a file) and
-each one is enforced by the kernel, not by JailOps polling.
+each one is enforced by the kernel, not by JailOps polling. The rctl rules are in place before the jail is made (the kernel
+keys them by the jail's name), so the services its `/etc/rc` starts are already held to them: a jail never starts over
+its limits. A `resources.pids` too small for what the jail starts at boot makes the start fail, with `Cannot fork` in the
+jail's console log (`/var/log/jailops/jail_<project>_<name>_console.log`); raise it.
 
 | Key | Enforced with | What happens at the limit |
 |---|---|---|

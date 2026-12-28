@@ -224,8 +224,10 @@ func (c Config) checkJailParam(ctx context.Context, name, key, val string, hasVa
 		if err != nil {
 			return err
 		}
-		if n != 4 && !(n >= DevfsRulesetMin && n <= DevfsRulesetMax) && !(admin && slices.Contains(c.Admin.DevfsRulesets, n)) {
-			// the private range holds only rulesets defined through the helper's devfs grammar
+		// the stock ruleset of jails, a number of the private rulesets JailOps renders, or the operator's: which one the
+		// jail may mount is decided when it is created (checkDevfsForStart), against the jail's own devices
+		private := n >= render.DevfsRulesetBase && n < render.DevfsRulesetBase+2*render.DevfsLinuxOffset
+		if n != render.DefaultDevfsRuleset && !private && !(admin && slices.Contains(c.Admin.DevfsRulesets, n)) {
 			return forbidden("devfs ruleset %d needs the admin assertion and an allow-list entry", n)
 		}
 		return nil
@@ -277,7 +279,7 @@ func (c Config) checkJailParam(ctx context.Context, name, key, val string, hasVa
 			return invalid("invalid osrelease %q", s)
 		}
 		return nil
-	case "exec.prestart", "exec.poststart", "exec.prestop", "exec.poststop":
+	case "exec.prestart", "exec.created", "exec.poststart", "exec.prestop", "exec.poststop":
 		return hook(strings.TrimPrefix(key, "exec."))
 	case "exec.start":
 		if val != `"/bin/sh /etc/rc"` {
@@ -380,6 +382,11 @@ func (c Config) checkFstab(ctx context.Context, text, existing string) error {
 		if typ != "nullfs" {
 			if dev != typ {
 				return invalid("fstab line %d: device of a %s mount must be %q", i+1, typ, typ)
+			}
+			// a devfs mounted without a ruleset shows the host's whole /dev; which ruleset is checked when the jail
+			// is created (checkDevfsForStart)
+			if typ == "devfs" && len(devfsRulesetOpts(opts)) != 1 {
+				return forbidden("fstab line %d: a devfs mount carries one ruleset= option", i+1)
 			}
 			continue
 		}

@@ -26,6 +26,7 @@ import (
 // hooks of jail.conf (render.JailConf).
 const (
 	PhasePreStart  = "prestart"
+	PhaseCreated   = "created"
 	PhasePostStart = "poststart"
 	PhasePreStop   = "prestop"
 	PhasePostStop  = "poststop"
@@ -303,6 +304,8 @@ func (l *Local) RunHook(ctx context.Context, phase, jail string) error {
 	switch phase {
 	case PhasePreStop:
 		return nil // nothing to undo while the jail still runs
+	case PhaseCreated:
+		return l.hookCreated(ctx, jn)
 	case PhasePreStart, PhasePostStart, PhasePostStop:
 	default:
 		return invalid("unknown hook phase %q", phase)
@@ -317,12 +320,15 @@ func (l *Local) RunHook(ctx context.Context, phase, jail string) error {
 	}
 	switch phase {
 	case PhasePreStart:
+		if err := l.checkFstabLanded(ctx, jn); err != nil {
+			return err
+		}
 		rec, err := l.loadRecord(ctx, jn)
 		if err != nil {
 			return err
 		}
-		if err := l.loadDevfs(ctx, rec); err != nil {
-			return err // the jail must never start on a devfs ruleset that was not loaded
+		if err := l.applyLimits(ctx, jn, rec); err != nil {
+			return fmt.Errorf("resource limits: %w", err)
 		}
 		// jail(8) runs the hook as root with no caller behind it: the forwards of the jail's stored exposure were
 		// admitted when it was stored, and its anchor, which holds them, loads on that footing and no other
@@ -331,6 +337,48 @@ func (l *Local) RunHook(ctx context.Context, phase, jail string) error {
 		return l.hookPostStart(ctx, jn, atts)
 	}
 	return l.hookPostStop(ctx, jn, atts)
+}
+
+// hookCreated runs once jail(8) has made the jail and before anything runs in it. jail(8) resolves the jail's path when
+// it makes the jail, after the helper checked the path and after exec.prestart, and it follows a symbolic link there:
+// a path swapped in that window would make the jail on another directory, the host's / included. The kernel records
+// the resolved path, so the hook compares it with the jail's own root, as it resolves through plain directories below
+// its storage mount (checkJailRoot), and fails the start on any other: jail(8) then removes the jail.
+func (l *Local) hookCreated(ctx context.Context, jn JailName) error {
+	conf, ok := l.confFileFor(jn.Internal())
+	if !ok {
+		return forbidden("jail %s is not managed by JailOps", jn.Internal())
+	}
+	b, err := l.ReadFile(ctx, conf)
+	if err != nil {
+		return err
+	}
+	p, ok := confParam(string(b), "path")
+	if !ok {
+		return invalid("jail.conf of %s has no path", jn.Internal())
+	}
+	if err := l.cfg.checkJailRoot(jn.Internal(), p); err != nil {
+		return err
+	}
+	want := p
+	if r := l.cfg.mountRel(p); r.root != "" {
+		real, err := evalPrefix(r.root)
+		if err != nil {
+			return err
+		}
+		want = filepath.Join(real, r.rel)
+	}
+	j, found, err := l.d.Jails.Get(ctx, jn.Internal())
+	if err != nil {
+		return err
+	}
+	if !found {
+		return api.Errorf(api.CodeNotFound, "jail %s does not exist", jn.Internal())
+	}
+	if filepath.Clean(j.Path) != want {
+		return forbidden("jail %s was made on %s and not on its root %s: it is removed again", jn.Internal(), j.Path, want)
+	}
+	return nil
 }
 
 func ignoreNotFound(err error) error {
@@ -443,8 +491,16 @@ func (l *Local) hookPostStart(ctx context.Context, jn JailName, atts []attachmen
 			}
 		}
 	}
-	if err := l.applyLimits(ctx, jn); err != nil {
-		return fmt.Errorf("resource limits: %w", err)
+	// the cpuset needs the jail's id, so it is set once the jail exists (its processes move with it); it needs no
+	// accounting and is set whether or not racct is on
+	rec, err := l.loadRecord(ctx, jn)
+	if err != nil {
+		return err
+	}
+	if cs := rec.Spec.Resources.CPUSet; cs != "" {
+		if err := l.applyCPUSet(ctx, jn, cs); err != nil {
+			return fmt.Errorf("resource limits: %w", err)
+		}
 	}
 	return nil
 }

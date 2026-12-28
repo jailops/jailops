@@ -159,6 +159,9 @@ func (c Config) zfsProps(ctx context.Context, m map[string]string) error {
 				if c.isMountRoot(v) {
 					return forbidden("mountpoint %q is the mountpoint of a storage root", v)
 				}
+				if err := c.checkMountpointPath(v); err != nil {
+					return err
+				}
 			}
 		case "devices":
 			// device nodes are made by devfs; a dataset never serves them
@@ -183,6 +186,27 @@ func (c Config) zfsProps(ctx context.Context, m map[string]string) error {
 				return err
 			}
 		}
+	}
+	return nil
+}
+
+// checkMountpointPath holds a mountpoint below a storage mount to what it resolves to, not to its text: ZFS mounts a
+// dataset by its path and the kernel follows every symbolic link in it. The mountpoint is never inside a tree a jail or
+// a tenant writes (a jail's root, a volume, an image generation: jailTreeDepth), where root in the jail can put a link
+// that carries the dataset onto any directory of the host; the tree itself (the mountpoint of its own dataset) is fine.
+// And it reaches its place through plain directories below the storage mount. A mountpoint outside every storage mount
+// is the operator's (a request cannot name one: zfsProps).
+func (c Config) checkMountpointPath(mp string) error {
+	r := c.mountRel(mp)
+	if r.root == "" || r.rel == "." {
+		return nil
+	}
+	s := strings.Split(r.rel, "/")
+	if n := jailTreeDepth(r.rel); n > 0 && len(s) > n {
+		return forbidden("mountpoint %q lies inside %s, a tree a jail or its tenant writes: a dataset is never mounted there", mp, filepath.Join(r.root, strings.Join(s[:n], "/")))
+	}
+	if err := plainBelow(r.root, mp); err != nil {
+		return forbidden("mountpoint %q: %v", mp, err)
 	}
 	return nil
 }

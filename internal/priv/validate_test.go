@@ -572,7 +572,7 @@ func TestFstabContent(t *testing.T) {
 		return l.WriteFile(ctx, WriteFileReq{Path: path, Data: []byte(c), Mode: 0o644, Parents: true})
 	}
 	good := "# device mountpoint fstype options dump pass\n" +
-		"devfs " + b + "/jails/alpine1/root/dev devfs rw,late 0 0\n" +
+		"devfs " + b + "/jails/alpine1/root/dev devfs rw,late,ruleset=5128 0 0\n" +
 		"tmpfs " + b + "/jails/alpine1/root/dev/shm tmpfs rw,late,size=536870912,mode=1777 0 0\n" +
 		b + "/projects/alpha/volumes/db " + b + "/jails/alpine1/root/var/lib/db nullfs rw 0 0\n" +
 		b + "/projects/alpha/jails/alpine1/root " + b + "/projects/alpha/jails/alpine1/root/compat/linux nullfs rw,late 0 0\n"
@@ -776,5 +776,96 @@ func TestConfDirStopTimeout(t *testing.T) {
 		if err := w(strings.Replace(jc, "stop.timeout = 90;", "stop.timeout = "+v+";", 1)); err == nil {
 			t.Errorf("stop.timeout %s (%s) was accepted", name, v)
 		}
+	}
+}
+
+// A dataset is mounted by a path, and the kernel follows every symbolic link in it. A mountpoint is therefore held to
+// what it resolves to, not to its text: it is never inside a tree a jail or a tenant writes (a jail's root, a volume, an
+// image generation), where a link would carry the dataset onto a host directory, and nothing below its storage mount is
+// a link. That holds for a mountpoint that is set and for one a dataset inherits, and a mount that still lands
+// elsewhere is undone by its file system ID.
+func TestZFSMountpointIsHeldToWhatItResolvesTo(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	z := e.local.ZFS()
+	m := e.cfg.MountBase
+	container := filepath.Join(m, "projects", "alpha", "jails", "web")
+	root := filepath.Join(container, "root")
+	vol := filepath.Join(m, "projects", "alpha", "volumes", "data")
+	outside := filepath.Join(e.base, "victim")
+	for _, d := range []string{filepath.Join(root, "plain"), vol, outside} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// what root in the jail can do in its own tree, and a link below the storage mount outside every jail tree
+	if err := os.Symlink(outside, filepath.Join(root, "x")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(m, "projects", "alpha", "lnk")); err != nil {
+		t.Fatal(err)
+	}
+	e.managedDS("tank/jailops/projects")
+	e.managedDS("tank/jailops/projects/alpha")
+	e.managedDS("tank/jailops/projects/alpha/jails")
+	if err := e.zfs.Create(ctx, zfs.CreateOpts{Name: "tank/jailops/projects/alpha/jails/web", Props: map[string]string{"jailops:managed": "on", "mountpoint": container}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.zfs.Create(ctx, zfs.CreateOpts{Name: "tank/jailops/projects/alpha/jails/web/root", Props: map[string]string{"jailops:managed": "on", "mountpoint": root}}); err != nil {
+		t.Fatal(err)
+	}
+	e.managedDS("tank/jailops/projects/alpha/other")
+	var table []mountEntry
+	unmounted := withMountStubs(t, func() ([]mountEntry, error) { return table, nil })
+	create := func(name, mp string) error {
+		props := map[string]string{"jailops:managed": "on"}
+		if mp != "" {
+			props["mountpoint"] = mp
+		}
+		err := z.Create(ctx, zfs.CreateOpts{Name: name, Props: props, Parents: true})
+		_ = e.zfs.Destroy(ctx, name, zfs.DestroyOpts{})
+		return err
+	}
+	for _, mp := range []string{filepath.Join(root, "x"), filepath.Join(root, "x", "deeper"), filepath.Join(root, "plain"), filepath.Join(root, "new"),
+		filepath.Join(vol, "sub"), filepath.Join(m, "images", "base", "g1", "etc"), filepath.Join(m, "projects", "alpha", "lnk"), filepath.Join(m, "projects", "alpha", "lnk", "z")} {
+		if err := create("tank/jailops/projects/alpha/evil", mp); !api.IsCode(err, api.CodeForbidden) {
+			t.Errorf("create with mountpoint %s: %v (want forbidden)", mp, err)
+		}
+		if err := z.Set(ctx, "tank/jailops/projects/alpha/other", map[string]string{"mountpoint": mp}); !api.IsCode(err, api.CodeForbidden) {
+			t.Errorf("set mountpoint %s: %v (want forbidden)", mp, err)
+		}
+	}
+	// a child of a jail's root dataset inherits a mountpoint inside the jail's tree
+	if err := create("tank/jailops/projects/alpha/jails/web/root/x", ""); !api.IsCode(err, api.CodeForbidden) {
+		t.Errorf("a child of a jail root: %v (want forbidden)", err)
+	}
+	if err := z.Rename(ctx, "tank/jailops/projects/alpha/other", "tank/jailops/projects/alpha/jails/web/root/x", zfs.RenameOpts{}); !api.IsCode(err, api.CodeForbidden) {
+		t.Errorf("a rename below a jail root: %v (want forbidden)", err)
+	}
+	// a mountpoint set behind the helper's back is not mounted through it either
+	if err := e.zfs.Set(ctx, "tank/jailops/projects/alpha/other", map[string]string{"mountpoint": filepath.Join(root, "x")}); err != nil {
+		t.Fatal(err)
+	}
+	e.runner.On("zfs", []string{"mount", "tank/jailops/projects/alpha/other"}, "")
+	if err := e.local.Mount(ctx, "tank/jailops/projects/alpha/other"); !api.IsCode(err, api.CodeForbidden) {
+		t.Errorf("mount of a dataset whose mountpoint is in a jail's tree: %v (want forbidden)", err)
+	}
+	_ = e.zfs.Set(ctx, "tank/jailops/projects/alpha/other", map[string]string{"mountpoint": "none"})
+
+	// what JailOps lays out: a jail's container, its root, a volume, an image generation
+	for name, mp := range map[string]string{"tank/jailops/projects/alpha/jails/db": filepath.Join(m, "projects", "alpha", "jails", "db"),
+		"tank/jailops/projects/alpha/jails/db2": filepath.Join(container, "root.new"), "tank/jailops/projects/alpha/vol2": filepath.Join(m, "projects", "alpha", "volumes", "v2"),
+		"tank/jailops/images/base/g2": filepath.Join(m, "images", "base", "g2")} {
+		if err := create(name, mp); err != nil {
+			t.Errorf("create %s on %s: %v", name, mp, err)
+		}
+	}
+	// a mount that landed somewhere else than its mountpoint (a link swapped in after the check) is undone
+	table = []mountEntry{{dev: "tank/jailops/projects/alpha/jails/db", mp: outside, typ: "zfs", fsid: "FSID:9:9"}}
+	if err := create("tank/jailops/projects/alpha/jails/db", filepath.Join(m, "projects", "alpha", "jails", "db")); !api.IsCode(err, api.CodeForbidden) {
+		t.Errorf("a mount that landed on %s: %v (want forbidden)", outside, err)
+	}
+	if len(*unmounted) != 1 || (*unmounted)[0] != "fsid:"+outside {
+		t.Errorf("the stray mount was not undone by its file system ID: %v", *unmounted)
 	}
 }

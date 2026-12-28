@@ -11,6 +11,7 @@ alpha_alpine1 {
 	mount.fstab = "/jailops/projects/alpha/jails/alpine1/fstab";
 	exec.clean;
 	exec.prestart = "/usr/local/libexec/jailops-priv hook prestart ${name}";
+	exec.created = "/usr/local/libexec/jailops-priv hook created ${name}";
 	exec.poststart = "/usr/local/libexec/jailops-priv hook poststart ${name}";
 	exec.prestop = "/usr/local/libexec/jailops-priv hook prestop ${name}";
 	exec.poststop = "/usr/local/libexec/jailops-priv hook poststop ${name}";

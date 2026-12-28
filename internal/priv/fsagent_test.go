@@ -327,15 +327,14 @@ func TestOwnDirectoriesMustBeRootsAndPlain(t *testing.T) {
 }
 
 func TestDevfsUnhideIsAllowListed(t *testing.T) {
-	c := Config{}
 	rule := func(tail ...string) []string { return append([]string{"rule", "-s", "5001", "add"}, tail...) }
 	for _, ok := range [][]string{rule("path", "tun*", "unhide"), rule("path", "null", "unhide"), rule("hide"), rule("path", "dri/*", "unhide")} {
-		if err := customDevfs(c, false, ok); err != nil {
+		if err := devfsRuleOK(ok); err != nil {
 			t.Errorf("%v: %v", ok, err)
 		}
 	}
 	for _, bad := range [][]string{rule("unhide"), rule("path", "mem", "unhide"), rule("path", "*", "unhide"), rule("path", "kmem", "unhide"), rule("path", "ada*", "unhide")} {
-		if err := customDevfs(c, false, bad); err == nil {
+		if err := devfsRuleOK(bad); err == nil {
 			t.Errorf("%v accepted", bad)
 		}
 	}
@@ -423,11 +422,10 @@ func TestDebootstrapAlwaysChecksTheSignature(t *testing.T) {
 // Every rule JailOps renders for a jail's devfs ruleset is inside the helper's devfs grammar, and a rule outside it
 // is refused: the hook validates what it runs.
 func TestRenderedDevfsRulesAreInTheHelpersGrammar(t *testing.T) {
-	c := Config{}
 	check := func(rules [][]string) {
 		t.Helper()
 		for _, r := range rules {
-			if err := customDevfs(c, true, r[1:]); err != nil {
+			if err := devfsRuleOK(r[1:]); err != nil {
 				t.Errorf("%v refused: %v", r, err)
 			}
 		}
@@ -450,7 +448,7 @@ func TestRenderedDevfsRulesAreInTheHelpersGrammar(t *testing.T) {
 		{"rule", "-s", "5001", "delset", "x"},
 		{"rule", "-s", "5001", "add", "path", "../mem", "unhide"},
 	} {
-		if err := customDevfs(c, true, bad); err == nil {
+		if err := devfsRuleOK(bad); err == nil {
 			t.Errorf("%v accepted", bad)
 		}
 	}

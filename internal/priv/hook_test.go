@@ -13,6 +13,7 @@ import (
 
 	"jailops.net/jailops/internal/ipam"
 	"jailops.net/jailops/internal/sys/ifconfig"
+	"jailops.net/jailops/internal/sys/jailos"
 	"jailops.net/jailops/internal/sys/run"
 	"jailops.net/jailops/internal/sys/zfs"
 	"jailops.net/jailops/sdk/api"
@@ -81,10 +82,11 @@ func newHookEnv(t *testing.T, os api.OS, ipv4, ipv6 string, devices ...string) *
 		}
 		return run.Result{}, nil
 	}})
-	h.devfs = map[int][]string{1: nil, 2: nil, 3: nil, 4: nil, 5: nil} // the stock rulesets of a running host
+	// the stock rulesets of a running host
+	h.devfs = map[int][]string{1: {"hide"}, 2: {"path null unhide"}, 3: {"path pts unhide"}, 4: {"include 1", "include 2", "include 3"}, 5: {"include 1"}}
 	for _, bin := range []string{"devfs", "/sbin/devfs"} {
 		bin := bin
-		e.runner.Add(run.Rule{Name: bin, Args: []string{run.RestArgs}, Fn: func(c run.Cmd) (run.Result, error) {
+		e.runner.Prepend(run.Rule{Name: bin, Args: []string{run.RestArgs}, Fn: func(c run.Cmd) (run.Result, error) {
 			line := strings.Join(c.Args, " ")
 			h.devfsCmds = append(h.devfsCmds, line)
 			switch {
@@ -587,5 +589,84 @@ func TestHealNetworkDestroysTheOldLayoutThatNoRunningJailUses(t *testing.T) {
 		if d == "bridge7" || d == "em0" {
 			t.Errorf("destroyed %s, which is not JailOps's", d)
 		}
+	}
+}
+
+// jail(8) resolves the jail's path when it makes the jail, after the helper's checks and after exec.prestart, and it
+// follows a symbolic link there. The created hook runs once the jail exists and before anything runs in it: it reads
+// the path the kernel recorded and fails the start (jail(8) then removes the jail) unless it is the jail's own root.
+func TestHookCreatedRefusesAJailThatIsNotOnItsRoot(t *testing.T) {
+	h := newHookEnv(t, api.OSFreeBSD, "10.20.0.12", "fd00:20::12")
+	ctx := context.Background()
+	root := filepath.Join(h.cfg.MountBase, "projects", "alpha", "jails", "web", "root")
+	if err := h.local.RunHook(ctx, PhaseCreated, "alpha_web"); err == nil {
+		t.Error("a jail the kernel does not have passed")
+	}
+	for _, p := range []string{"/", filepath.Dir(root), filepath.Join(h.cfg.MountBase, "projects", "alpha", "jails", "db", "root"), root + "/x"} {
+		h.jails.Put(jailos.Jail{Name: "alpha_web", Path: p})
+		if err := h.local.RunHook(ctx, PhaseCreated, "alpha_web"); err == nil {
+			t.Errorf("a jail made on %s passed", p)
+		}
+	}
+	h.jails.Put(jailos.Jail{Name: "alpha_web", Path: root})
+	if err := h.local.RunHook(ctx, PhaseCreated, "alpha_web"); err != nil {
+		t.Errorf("the jail on its own root: %v", err)
+	}
+}
+
+// A jail is made only from a jail.conf that carries the helper's prestart and created hooks: the checks that hold once
+// jail(8) has mounted the jail's file systems and made the jail run there.
+func TestCreateNeedsTheHooksThatCheckTheStart(t *testing.T) {
+	h := newHookEnv(t, api.OSFreeBSD, "10.20.0.12", "fd00:20::12")
+	conf := filepath.Join(h.cfg.ConfDir, "alpha_web.conf")
+	for _, hook := range []string{"prestart", "created"} {
+		line := "\texec." + hook + " = \"/usr/local/libexec/jailops-priv hook " + hook + " ${name}\";\n"
+		if !strings.Contains(h.goodConf(), line) {
+			t.Fatalf("the test's jail.conf has no %s hook", hook)
+		}
+		mustWrite(t, conf, strings.Replace(h.goodConf(), line, "", 1))
+		if err := h.local.Jails().Create(context.Background(), conf, "alpha_web"); !api.IsCode(err, api.CodeForbidden) {
+			t.Errorf("a jail.conf without the %s hook: %v (want forbidden)", hook, err)
+		}
+	}
+	mustWrite(t, conf, h.goodConf())
+	if err := h.local.Jails().Create(context.Background(), conf, "alpha_web"); err != nil {
+		t.Errorf("the whole jail.conf: %v", err)
+	}
+}
+
+// jail(8) mounts the jail's fstab before exec.prestart, and mount(8) resolves the paths with every link in them at that
+// moment: a directory of a source (a host directory or a volume another jail writes to) swapped for a link after the
+// helper checked the fstab carries the mount to another directory. The prestart hook finds each mount in the host's
+// mount table as the fstab names it; one that came from anywhere else is unmounted by its file system ID and the start
+// fails.
+func TestHookPreStartFindsTheFstabMountsWhereTheyBelong(t *testing.T) {
+	h := newHookEnv(t, api.OSFreeBSD, "10.20.0.12", "fd00:20::12")
+	ctx := context.Background()
+	m := h.cfg.MountBase
+	root := filepath.Join(m, "projects", "alpha", "jails", "web", "root")
+	vol := filepath.Join(m, "projects", "alpha", "volumes", "data")
+	fstab := filepath.Join(h.cfg.ConfDir, "alpha_web.fstab")
+	mustWrite(t, fstab, vol+" "+root+"/srv/data nullfs rw,nosuid 0 0\n")
+	mustWrite(t, filepath.Join(h.cfg.ConfDir, "alpha_web.conf"), strings.Replace(h.goodConf(), "\tmount.devfs;\n", "\tmount.devfs;\n\tmount.fstab = \""+fstab+"\";\n", 1))
+	var table []mountEntry
+	unmounted := withMountStubs(t, func() ([]mountEntry, error) { return table, nil })
+
+	table = []mountEntry{{dev: "tank/jailops", mp: m, typ: "zfs"}, {dev: vol, mp: root + "/srv/data", typ: "nullfs", fsid: "FSID:1:2"}}
+	if err := h.local.RunHook(ctx, PhasePreStart, "alpha_web"); err != nil {
+		t.Fatalf("the mount where it belongs: %v", err)
+	}
+	// the source's path led through a link: the kernel recorded where the mount really came from
+	table = []mountEntry{{dev: "/etc", mp: root + "/srv/data", typ: "nullfs", fsid: "FSID:3:4"}}
+	if err := h.local.RunHook(ctx, PhasePreStart, "alpha_web"); !api.IsCode(err, api.CodeForbidden) {
+		t.Errorf("a mount from /etc: %v (want forbidden)", err)
+	}
+	if !slices.Contains(*unmounted, "fsid:"+root+"/srv/data") {
+		t.Errorf("the mount from /etc was not undone by its file system ID: %v", *unmounted)
+	}
+	// the mount is not there at all (its mount point led elsewhere)
+	table = nil
+	if err := h.local.RunHook(ctx, PhasePreStart, "alpha_web"); !api.IsCode(err, api.CodeForbidden) {
+		t.Errorf("a missing mount: %v (want forbidden)", err)
 	}
 }

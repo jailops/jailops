@@ -68,24 +68,25 @@ func (h *hookEnv) rctlCalls() []string {
 	return out
 }
 
-// The rules are added after the jail is up, once for each limit that is set.
-func TestHookPostStartAddsTheRctlRules(t *testing.T) {
+// The rules are in place before the jail exists (they are keyed by its name and apply from its creation on), so every
+// process of the jail's /etc/rc already runs under them; once for each limit that is set.
+func TestHookPreStartAddsTheRctlRules(t *testing.T) {
 	h := newHookEnv(t, api.OSFreeBSD, "10.20.0.12", "none")
 	h.setLimits(t, api.Resources{CPU: 2, Memory: "1G", PIDs: 100})
 	ctx := context.Background()
 	if err := h.local.RunHook(ctx, PhasePreStart, "alpha_web"); err != nil {
 		t.Fatal(err)
 	}
-	if got := h.rctlCalls(); len(got) != 0 {
-		t.Fatalf("rules before the jail exists: %v", got)
-	}
-	if err := h.local.RunHook(ctx, PhasePostStart, "alpha_web"); err != nil {
-		t.Fatal(err)
-	}
 	// the rules of an earlier run are removed first (the kernel keeps them by name), then each limit is added
 	want := []string{"-r jail:alpha_web", "-a jail:alpha_web:swapuse:deny=1073741824", "-a jail:alpha_web:maxproc:deny=100", "-a jail:alpha_web:pcpu:deny=200"}
 	if got := h.rctlCalls(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("rctl calls %q, want %q", got, want)
+	}
+	if err := h.local.RunHook(ctx, PhasePostStart, "alpha_web"); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.rctlCalls(); len(got) != len(want) {
+		t.Fatalf("poststart changed the rules again: %q", got[len(want):])
 	}
 	// and they are removed when the jail stops; a jail that has none (rctl says "No such process") is not an error
 	h.rctlStderr = "rctl: failed to remove rule 'jail:alpha_web': No such process"
@@ -99,7 +100,7 @@ func TestHookPostStartAddsTheRctlRules(t *testing.T) {
 }
 
 // A jail without limits adds no rule, and a host that has racct off still starts the jail.
-func TestHookPostStartWithoutLimitsOrWithoutRacct(t *testing.T) {
+func TestHookPreStartWithoutLimitsOrWithoutRacct(t *testing.T) {
 	h := newHookEnv(t, api.OSFreeBSD, "10.20.0.12", "none")
 	ctx := context.Background()
 	if err := h.local.RunHook(ctx, PhasePreStart, "alpha_web"); err != nil {
@@ -116,19 +117,13 @@ func TestHookPostStartWithoutLimitsOrWithoutRacct(t *testing.T) {
 	h.setLimits(t, api.Resources{PIDs: 100})
 	h.rctlStderr = "rctl: failed to add rule: RACCT/RCTL present, but disabled; enable using kern.racct.enable=1 tunable"
 	if err := h.local.RunHook(ctx, PhasePreStart, "alpha_web"); err != nil {
-		t.Fatal(err)
-	}
-	if err := h.local.RunHook(ctx, PhasePostStart, "alpha_web"); err != nil {
 		t.Fatalf("a host without racct must still start the jail: %v", err)
 	}
 
 	h = newHookEnv(t, api.OSFreeBSD, "10.20.0.12", "none")
 	h.setLimits(t, api.Resources{PIDs: 100})
 	h.rctlStderr = "rctl: some other failure"
-	if err := h.local.RunHook(ctx, PhasePreStart, "alpha_web"); err != nil {
-		t.Fatal(err)
-	}
-	if err := h.local.RunHook(ctx, PhasePostStart, "alpha_web"); err == nil || !strings.Contains(err.Error(), "resource limits") {
+	if err := h.local.RunHook(ctx, PhasePreStart, "alpha_web"); err == nil || !strings.Contains(err.Error(), "resource limits") {
 		t.Fatalf("another rctl failure must fail the start: %v", err)
 	}
 }

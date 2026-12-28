@@ -42,19 +42,12 @@ func rctlRules(jail string, r api.Resources) ([]string, error) {
 	return out, nil
 }
 
-// applyLimits adds the rctl rules of a jail that has just started. A host where kern.racct.enable is 0 refuses every
-// rule; the jail still starts, doctor fails and the jail reports that its limits are not enforced.
-func (l *Local) applyLimits(ctx context.Context, jn JailName) error {
-	rec, err := l.loadRecord(ctx, jn)
-	if err != nil {
-		return err
-	}
-	// the cpuset needs no accounting: it is set whether or not racct is on
-	if cs := rec.Spec.Resources.CPUSet; cs != "" {
-		if err := l.applyCPUSet(ctx, jn, cs); err != nil {
-			return err
-		}
-	}
+// applyLimits adds the rctl rules of a jail that is about to be created. The kernel keys a rule by the jail's name and
+// applies it from the jail's creation on, so the rules are in place before the jail's /etc/rc starts its first
+// process: added after the start, every service of the jail would start without them and the jail could end up over
+// its limits. A host where kern.racct.enable is 0 refuses every rule; the jail still starts, doctor fails and the jail
+// reports that its limits are not enforced.
+func (l *Local) applyLimits(ctx context.Context, jn JailName, rec *jailRecord) error {
 	rules, err := rctlRules(jn.Internal(), rec.Spec.Resources)
 	if err != nil {
 		return err
