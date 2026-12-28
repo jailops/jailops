@@ -214,7 +214,7 @@ func TestKeyOperationsRefuse(t *testing.T) {
 func TestCreateEncryptedOverTheSocket(t *testing.T) {
 	f, kw := newKeyFixture(t, "available")
 	ctx := context.Background()
-	mp := f.cfg.MountBase + "/projects/alpha/jails/web/root/srv/new"
+	mp := f.cfg.MountBase + "/projects/alpha/volumes/new"
 	props := map[string]string{"jailops:managed": "on", "jailops:kind": "volume", "canmount": "noauto", "mountpoint": mp}
 	refused := []struct {
 		name  string

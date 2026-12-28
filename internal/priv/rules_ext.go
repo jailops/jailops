@@ -28,13 +28,6 @@ import (
 // DefaultFetchHosts are the hosts fetch may download from.
 var DefaultFetchHosts = []string{"dl-cdn.alpinelinux.org", "pkg.freebsd.org", "pkg.jailops.net", "deb.debian.org", "archive.ubuntu.com", "ports.ubuntu.com"}
 
-// Devfs rulesets JailOps may define or mount: numbers below 100 belong to the
-// stock devfs.rules and are left alone (4 may be mounted, not changed).
-const (
-	DevfsRulesetMin = 100
-	DevfsRulesetMax = 65535
-)
-
 var (
 	reFetchURL   = regexp.MustCompile(`^https://[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?/[A-Za-z0-9._~/+%:@-]{0,400}$`)
 	reHostName   = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$`)
@@ -211,12 +204,7 @@ func (c Config) jailOfRoot(p string) (string, error) {
 	if !cleanAbs(p) {
 		return "", forbidden("path %q is not a clean absolute path", p)
 	}
-	best := ""
-	for _, m := range c.reg.mounts() {
-		if within(m, p) && len(m) > len(best) {
-			best = m
-		}
-	}
+	best := longestWithin(c.reg.mounts(), p)
 	if best == "" {
 		return "", forbidden("path %q is outside every registered storage root", p)
 	}
@@ -286,19 +274,15 @@ func (c Config) checkMountOptions(typ, opts string) error {
 				return forbidden("mount: %s has a setuid or setgid bit", o)
 			}
 		case typ == "devfs" && reMountRule.MatchString(o):
-			n, _ := strconv.Atoi(strings.TrimPrefix(o, "ruleset="))
-			if n != 4 && !c.devfsRulesetOK(n) {
-				return forbidden("mount: devfs ruleset %d is not allowed", n)
+			// a command mounts devfs only for the build jail of an image (verifyMount), with its ruleset
+			if o != "ruleset="+strconv.Itoa(render.BuildDevfsRuleset) {
+				return forbidden("mount: devfs is mounted with the ruleset of the build jail (%d), not %s", render.BuildDevfsRuleset, o)
 			}
 		default:
 			return forbidden("mount: option %q is not allowed", o)
 		}
 	}
 	return nil
-}
-
-func (c Config) devfsRulesetOK(n int) bool {
-	return n >= DevfsRulesetMin && n <= DevfsRulesetMax || slices.Contains(c.Admin.DevfsRulesets, n)
 }
 
 // customMount accepts: mount -t <type> [-o <options>] <device> <path>. The
@@ -321,6 +305,10 @@ func customMount(c Config, admin bool, args []string) error {
 	}
 	if len(rest) != 2 {
 		return invalid("mount: expected <device> <path>")
+	}
+	// a devfs mounted without a ruleset shows the host's whole /dev
+	if typ == "devfs" && (args[2] != "-o" || len(devfsRulesetOpts(args[3])) != 1) {
+		return forbidden("mount: devfs needs -o ruleset=%d", render.BuildDevfsRuleset)
 	}
 	if typ == "nullfs" {
 		if err := c.checkRulePath(pathJailTree, rest[0]); err != nil && !(admin && c.hostMountSource(rest[0])) {
@@ -346,6 +334,16 @@ func (c Config) hostMountSource(p string) bool {
 }
 
 func verifyMount(ctx context.Context, l *Local, args []string) error {
+	if args[1] == "devfs" {
+		// devfs below a jail's root is jail(8)'s, mounted from the jail's configuration with the ruleset the helper
+		// loaded for the jail (checkDevfsForStart); a command mounts it only for the build jail of an image
+		if !l.cfg.inImageStaging(args[len(args)-1]) {
+			return forbidden("mount: devfs is mounted by jail(8) from the jail's configuration, and by a command only below the root of an image build")
+		}
+		if err := l.checkBuildDevfs(ctx); err != nil {
+			return err
+		}
+	}
 	if i := slices.Index(args, "nullfs"); i == 1 && len(args) >= 4 {
 		if err := checkVolumeMountTarget(ctx, l, args[len(args)-2], args[len(args)-1]); err != nil {
 			return err
@@ -364,11 +362,9 @@ func verifyMount(ctx context.Context, l *Local, args []string) error {
 		}
 		// a source of the host's own directories is held to the allowed directory it lies below, links and all
 		src := args[len(args)-2]
-		for _, r := range l.cfg.Admin.HostMountRoots {
-			if within(r, src) {
-				if err := plainBelow(r, src); err != nil {
-					return err
-				}
+		if r := longestWithin(l.cfg.Admin.HostMountRoots, src); r != "" {
+			if err := plainBelow(r, src); err != nil {
+				return err
 			}
 		}
 	}
@@ -458,10 +454,8 @@ func customBuildJail(c Config, admin bool, args []string) error {
 	if err := c.checkRulePath(pathJailTree, root); err != nil {
 		return err
 	}
-	rs := strings.TrimPrefix(args[7], "devfs_ruleset=")
-	n, err := strconv.Atoi(rs)
-	if args[7] != "devfs_ruleset="+rs || err != nil || !reNumber.MatchString(rs) || n < DevfsRulesetMin || n > DevfsRulesetMax {
-		return forbidden("jail: %q is not an accepted devfs ruleset", args[7])
+	if args[7] != "devfs_ruleset="+strconv.Itoa(render.BuildDevfsRuleset) {
+		return forbidden("jail: %q is not the devfs ruleset of the build jail", args[7])
 	}
 	if args[3] != "host.hostname="+name || args[4] != "persist" || args[5] != "ip4=inherit" || args[6] != "ip6=inherit" || args[8] != "exec.clean" {
 		return forbidden("jail: the build jail takes exactly its fixed parameters")
@@ -516,21 +510,23 @@ func verifyJail(ctx context.Context, l *Local, args []string) error {
 	if key == "" || (name != "" && name != key) {
 		return forbidden("jail: %q is not the conf of %q", conf, name)
 	}
-	_, err := jailGuard{l}.confPathFor(ctx, conf, key)
-	return err
+	if _, err := (jailGuard{l}).confPathFor(ctx, conf, key); err != nil {
+		return err
+	}
+	if slices.Contains(args, "-c") {
+		return jailGuard{l}.prepareStart(ctx, conf, key)
+	}
+	return nil
 }
 
 // ---- devfs ----
 
-// customDevfs accepts the rules JailOps writes into its private rulesets:
+// customDevfs accepts, for the ruleset of the image build jail, the rules JailOps writes into its private rulesets:
 //
 //	devfs rule -s <n> add hide|unhide
 //	devfs rule -s <n> add include <m>
 //	devfs rule -s <n> add path <glob> hide|unhide|include <m>|mode <octal>|user <name>|group <name>
 func customDevfs(c Config, admin bool, args []string) error {
-	bad := func() error {
-		return forbidden("devfs: rule %q is not in the accepted grammar", strings.Join(args, " "))
-	}
 	// read-only: the sets the kernel has, and the rules of the stock sets 1 to 4 the jails build on (doctor:
 	// jail.devfs_ruleset)
 	if len(args) == 2 && args[0] == "rule" && args[1] == "showsets" {
@@ -542,22 +538,32 @@ func customDevfs(c Config, admin bool, args []string) error {
 		}
 		return nil
 	}
-	if len(args) == 4 && args[0] == "rule" && args[1] == "-s" && args[3] == "delset" { // drops a ruleset the build jail loaded
-		if !admin {
-			return forbidden("devfs: deleting a ruleset needs the admin assertion")
-		}
-		n, err := strconv.Atoi(args[2])
-		if err != nil || !reNumber.MatchString(args[2]) || n < DevfsRulesetMin || n > DevfsRulesetMax {
-			return forbidden("devfs: ruleset %q must be between %d and %d", args[2], DevfsRulesetMin, DevfsRulesetMax)
-		}
+	// the only ruleset a command writes or deletes is the build jail's; the ruleset of a jail is the helper's own, loaded
+	// when the jail is created (loadDevfs), and a ruleset that a command emptied or changed under a running jail would
+	// change what the jail sees
+	if len(args) >= 4 && args[0] == "rule" && args[1] == "-s" && (args[3] == "add" || args[3] == "delset") && args[2] != strconv.Itoa(render.BuildDevfsRuleset) {
+		return forbidden("devfs: a command writes only the ruleset of the build jail (%d), not %q", render.BuildDevfsRuleset, args[2])
+	}
+	if len(args) >= 4 && args[0] == "rule" && args[1] == "-s" && (args[3] == "add" || args[3] == "delset") && !admin {
+		return forbidden("devfs: writing or deleting the ruleset of the build jail needs the admin assertion")
+	}
+	if len(args) == 4 && args[0] == "rule" && args[1] == "-s" && args[3] == "delset" { // drops the ruleset the build jail loaded
 		return nil
+	}
+	return devfsRuleOK(args)
+}
+
+// devfsRuleOK is the grammar of the rules JailOps loads into a devfs ruleset: `rule -s <n> add ...` with the forms
+// customDevfs lists.
+func devfsRuleOK(args []string) error {
+	bad := func() error {
+		return forbidden("devfs: rule %q is not in the accepted grammar", strings.Join(args, " "))
 	}
 	if len(args) < 5 || args[0] != "rule" || args[1] != "-s" || args[3] != "add" || len(args) > 9 {
 		return bad()
 	}
-	n, err := strconv.Atoi(args[2])
-	if err != nil || !reNumber.MatchString(args[2]) || n < DevfsRulesetMin || n > DevfsRulesetMax {
-		return forbidden("devfs: ruleset %q must be between %d and %d", args[2], DevfsRulesetMin, DevfsRulesetMax)
+	if n, err := strconv.Atoi(args[2]); err != nil || !reNumber.MatchString(args[2]) || n < render.DevfsRulesetBase || n > 65535 {
+		return forbidden("devfs: ruleset %q is not one of JailOps", args[2])
 	}
 	r := args[4:]
 	switch {

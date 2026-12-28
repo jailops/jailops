@@ -5,9 +5,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
+	"jailops.net/jailops/internal/render"
 	"jailops.net/jailops/internal/sys/ifconfig"
 	"jailops.net/jailops/internal/sys/run"
 	"jailops.net/jailops/sdk/api"
@@ -16,6 +18,20 @@ import (
 type ruleEnv struct {
 	*env
 	root, state, conf string
+	devfsSets         map[int][]string
+}
+
+// loadBuildRuleset puts the rules of the build jail's ruleset into the fake kernel, as the image build loads them.
+func (r *ruleEnv) loadBuildRuleset(t *testing.T) {
+	t.Helper()
+	rules, err := render.LinuxDevfsRuleArgv(render.BuildDevfsRuleset, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.devfsSets[render.BuildDevfsRuleset] = nil
+	for _, a := range rules {
+		r.devfsSets[render.BuildDevfsRuleset] = append(r.devfsSets[render.BuildDevfsRuleset], strings.Join(a[5:], " "))
+	}
 }
 
 func newRuleEnv(t *testing.T) *ruleEnv {
@@ -32,6 +48,21 @@ func newRuleEnv(t *testing.T) *ruleEnv {
 	// the rules are checked without executing anything and without mounting anything: the host's real mount table (read by
 	// a syscall on FreeBSD) holds none of the paths made here, so it must not be asked
 	withMountStubs(t, func() ([]mountEntry, error) { return nil, errors.New("no mount table in this test") })
+	// the kernel's devfs rulesets as `devfs rule -s N show` lists them
+	r.devfsSets = map[int][]string{}
+	for _, bin := range []string{"devfs", "/sbin/devfs"} {
+		e.runner.Add(run.Rule{Name: bin, Args: []string{run.RestArgs}, Fn: func(c run.Cmd) (run.Result, error) {
+			if len(c.Args) == 4 && c.Args[0] == "rule" && c.Args[3] == "show" {
+				n, _ := strconv.Atoi(c.Args[2])
+				var out strings.Builder
+				for i, rule := range r.devfsSets[n] {
+					out.WriteString(strconv.Itoa((i+1)*100) + " " + rule + "\n")
+				}
+				return run.Result{Stdout: []byte(out.String())}, nil
+			}
+			return run.Result{}, nil
+		}})
+	}
 	// the jail ends of their epairs, in their vnets, with the marker they were created with
 	e.net.AddToJail("shop_web", ifconfig.Iface{Name: "jo0123456789ab", Groups: []string{"epair"}, Description: "jailops jail=shop/web net=lan (jail side)"})
 	e.net.AddToJail("default_plain", ifconfig.Iface{Name: "jo0123456789cb", Groups: []string{"epair"}, Description: ifconfig.Marker})
@@ -240,9 +271,6 @@ func TestMountRules(t *testing.T) {
 	dev, mirror := filepath.Join(r.root, "dev"), filepath.Join(r.root, "compat", "linux")
 	shm := filepath.Join(mirror, "dev", "shm")
 	os.MkdirAll(shm, 0o755)
-	r.ok(t, "mount", "-t", "devfs", "-o", "ruleset=100", "devfs", dev)
-	r.ok(t, "mount", "-t", "devfs", "-o", "ruleset=4", "devfs", dev)
-	r.ok(t, "mount", "-t", "devfs", "devfs", dev)
 	r.ok(t, "mount", "-t", "fdescfs", "fdescfs", filepath.Join(r.root, "dev", "fd"))
 	r.ok(t, "mount", "-t", "nullfs", r.root, mirror)
 	r.ok(t, "mount", "-t", "nullfs", "-o", "ro", r.root, mirror)
@@ -264,12 +292,31 @@ func TestMountRules(t *testing.T) {
 		{"-t", "devfs", "devfs", filepath.Join(r.cfg.MountBase, "projects", "shop", "jails", "ghost", "root", "dev")},
 		{"-t", "devfs", "devfs", filepath.Join(r.cfg.MountBase, "projects", "Shop", "jails", "web", "root", "dev")},
 		{"-t", "devfs", "devfs", filepath.Join(r.cfg.MountBase, "images", "x", "g1", "root", "dev")},
+		// devfs below a jail's root is mounted by jail(8) from the jail's own configuration, with the ruleset the helper
+		// loaded for it, and never by a command: not with a ruleset nobody loaded, not with the stock one, not without one
+		{"-t", "devfs", "-o", "ruleset=100", "devfs", dev}, {"-t", "devfs", "-o", "ruleset=4", "devfs", dev}, {"-t", "devfs", "devfs", dev},
+		{"-t", "devfs", "-o", "ruleset=31337", "devfs", dev}, {"-t", "devfs", "-o", "ruleset=" + strconv.Itoa(render.BuildDevfsRuleset), "devfs", dev},
 	} {
 		r.bad(t, append([]string{"mount"}, a...)...)
 	}
 	// a symlink inside the root that leads out
 	os.Symlink("/etc", filepath.Join(r.root, "evil"))
-	r.bad(t, "mount", "-t", "devfs", "devfs", filepath.Join(r.root, "evil"))
+	r.bad(t, "mount", "-t", "fdescfs", "fdescfs", filepath.Join(r.root, "evil"))
+	// the build jail of an image mounts devfs below its staging root, with the build ruleset once it holds the build
+	// rules, and with no other
+	staging := filepath.Join(r.cfg.MountBase, "images", "alpine", "staging-g1", "dev")
+	os.MkdirAll(staging, 0o755)
+	build := "ruleset=" + strconv.Itoa(render.BuildDevfsRuleset)
+	r.bad(t, "mount", "-t", "devfs", "-o", build, "devfs", staging) // not loaded yet
+	r.loadBuildRuleset(t)
+	r.ok(t, "mount", "-t", "devfs", "-o", build, "devfs", staging)
+	r.bad(t, "mount", "-t", "devfs", "-o", build, "devfs", dev) // the build ruleset, below a jail's root
+	for _, o := range []string{"ruleset=4", "ruleset=31337", "ruleset=" + strconv.Itoa(render.BuildDevfsRuleset+1)} {
+		r.bad(t, "mount", "-t", "devfs", "-o", o, "devfs", staging)
+	}
+	r.bad(t, "mount", "-t", "devfs", "devfs", staging)
+	r.devfsSets[render.BuildDevfsRuleset] = append(r.devfsSets[render.BuildDevfsRuleset], "path mem unhide")
+	r.bad(t, "mount", "-t", "devfs", "-o", build, "devfs", staging) // a set with other rules than the build rules
 	// umount
 	r.ok(t, "umount", dev)
 	r.ok(t, "umount", "-f", mirror)
@@ -280,10 +327,10 @@ func TestMountRules(t *testing.T) {
 	r.bad(t, "umount", filepath.Join(r.cfg.MountBase, "projects", "shop", "jails", "ghost", "root", "dev"))
 	// a project named default is an ordinary project; the layout from before projects does not exist
 	plain := filepath.Join(r.cfg.MountBase, "projects", "default", "jails", "plain", "root", "etc")
-	r.ok(t, "mount", "-t", "devfs", "devfs", plain)
+	r.ok(t, "mount", "-t", "fdescfs", "fdescfs", plain)
 	legacy := filepath.Join(r.cfg.MountBase, "jails", "plain", "root", "dev")
 	os.MkdirAll(legacy, 0o755)
-	r.bad(t, "mount", "-t", "devfs", "devfs", legacy)
+	r.bad(t, "mount", "-t", "fdescfs", "fdescfs", legacy)
 }
 
 func TestJailRule(t *testing.T) {
@@ -310,41 +357,51 @@ func TestJailRule(t *testing.T) {
 
 func TestDevfsRule(t *testing.T) {
 	r := newRuleEnv(t)
+	b := strconv.Itoa(render.BuildDevfsRuleset)
 	for _, a := range [][]string{
-		{"rule", "-s", "100", "add", "hide"}, {"rule", "-s", "100", "add", "include", "4"}, {"rule", "-s", "65535", "add", "path", "null", "unhide"},
-		{"rule", "-s", "101", "add", "path", "dri/*", "unhide"}, {"rule", "-s", "101", "add", "path", "zfs", "hide"}, {"rule", "-s", "101", "add", "path", "pts/*", "include", "4"},
-		{"rule", "-s", "101", "add", "path", "random", "mode", "666"}, {"rule", "-s", "101", "add", "path", "tty", "mode", "0666"},
-		{"rule", "-s", "101", "add", "path", "tty", "user", "root"}, {"rule", "-s", "101", "add", "path", "tty", "group", "tty"},
+		{"rule", "-s", b, "add", "hide"}, {"rule", "-s", b, "add", "include", "4"}, {"rule", "-s", b, "add", "path", "null", "unhide"},
+		{"rule", "-s", b, "add", "path", "dri/*", "unhide"}, {"rule", "-s", b, "add", "path", "zfs", "hide"}, {"rule", "-s", b, "add", "path", "pts/*", "include", "4"},
+		{"rule", "-s", b, "add", "path", "random", "mode", "666"}, {"rule", "-s", b, "add", "path", "tty", "mode", "0666"},
+		{"rule", "-s", b, "add", "path", "tty", "user", "root"}, {"rule", "-s", b, "add", "path", "tty", "group", "tty"},
 	} {
-		r.ok(t, append([]string{"devfs"}, a...)...)
+		// the build ruleset is the daemon's system actor's, like its deletion
+		if err := r.check(WithAdmin(context.Background(), "jailopsd"), append([]string{"devfs"}, a...)...); err != nil {
+			t.Errorf("%q: %v", a, err)
+		}
+		if err := r.check(context.Background(), append([]string{"devfs"}, a...)...); err == nil {
+			t.Errorf("%q without the admin assertion: accepted", a)
+		}
 	}
+	tun, _, _ := render.DevfsRuleset([]string{"tun"})
 	for _, a := range [][]string{
+		// the rulesets of jails are the helper's own, loaded when a jail is made: a command neither writes nor empties them
+		{"rule", "-s", strconv.Itoa(tun), "add", "path", "null", "unhide"}, {"rule", "-s", strconv.Itoa(tun), "delset"}, {"rule", "-s", "100", "add", "hide"},
+		{"rule", "-s", "65535", "add", "hide"}, {"rule", "-s", "5000", "add", "hide"},
 		{"rule", "-s", "4", "add", "hide"}, {"rule", "-s", "99", "add", "hide"}, {"rule", "-s", "0", "add", "hide"}, {"rule", "-s", "65536", "add", "hide"}, {"rule", "-s", "-1", "add", "hide"},
-		{"rule", "-s", "100x", "add", "hide"}, {"rule", "-s", "", "add", "hide"}, {"rule", "-s", "100", "del", "1"}, {"rule", "-s", "100", "apply", "hide"},
-		{"rule", "add", "hide"}, {"rule", "-s", "100", "add"}, {"rule", "-s", "100", "add", "path"}, {"rule", "-s", "100", "add", "path", "tty"}, {"rule", "-s", "100", "add", "show"},
-		{"rule", "-s", "100", "add", "path", "/dev/null", "unhide"}, {"rule", "-s", "100", "add", "path", "../x", "unhide"}, {"rule", "-s", "100", "add", "path", "a b", "unhide"},
-		{"rule", "-s", "100", "add", "path", "x;id", "unhide"}, {"rule", "-s", "100", "add", "path", "tty", "mode", "4755"}, {"rule", "-s", "100", "add", "path", "tty", "mode", "2755"},
-		{"rule", "-s", "100", "add", "path", "tty", "mode", "u+s"}, {"rule", "-s", "100", "add", "path", "tty", "mode", "77777"}, {"rule", "-s", "100", "add", "path", "tty", "user", "-x"},
-		{"rule", "-s", "100", "add", "path", "tty", "user", "a b"}, {"rule", "-s", "100", "add", "path", "tty", "user", "0"}, {"rule", "-s", "100", "add", "path", "tty", "include", "x"},
-		{"rule", "-s", "100", "add", "include", "x"}, {"rule", "-s", "100", "add", "hide", "extra"}, {"rule", "-s", "100", "add", "path", "tty", "unhide", "extra"},
-		{"-m", "/dev", "rule", "-s", "100", "add", "hide"}, {"ruleset", "100"}, {"rule", "-s", "5", "delset"},
-		{"rule", "-s", "5", "show"}, {"rule", "-s", "5000", "show"}, {"rule", "-s", "4", "show", "x"}, {"rule", "showsets", "x"}, {"-m", "/dev", "rule", "-s", "4", "show"}, {"rule", "-s", "100", "delset", "x"}, {"rule", "-s", "100", "add", "path", "tty", "mode", "666", "user", "root", "x", "y"},
-		{"rule", "-s", "100", "add", "path", "tty", "-x"}, {"rule", "-s", "100", "add", "path", "*", "unhide", ";", "id"}, {},
+		{"rule", "-s", b + "x", "add", "hide"}, {"rule", "-s", "", "add", "hide"}, {"rule", "-s", b, "del", "1"}, {"rule", "-s", b, "apply", "hide"},
+		{"rule", "add", "hide"}, {"rule", "-s", b, "add"}, {"rule", "-s", b, "add", "path"}, {"rule", "-s", b, "add", "path", "tty"}, {"rule", "-s", b, "add", "show"},
+		{"rule", "-s", b, "add", "path", "/dev/null", "unhide"}, {"rule", "-s", b, "add", "path", "../x", "unhide"}, {"rule", "-s", b, "add", "path", "a b", "unhide"},
+		{"rule", "-s", b, "add", "path", "x;id", "unhide"}, {"rule", "-s", b, "add", "path", "tty", "mode", "4755"}, {"rule", "-s", b, "add", "path", "tty", "mode", "2755"},
+		{"rule", "-s", b, "add", "path", "tty", "mode", "u+s"}, {"rule", "-s", b, "add", "path", "tty", "mode", "77777"}, {"rule", "-s", b, "add", "path", "tty", "user", "-x"},
+		{"rule", "-s", b, "add", "path", "tty", "user", "a b"}, {"rule", "-s", b, "add", "path", "tty", "user", "0"}, {"rule", "-s", b, "add", "path", "tty", "include", "x"},
+		{"rule", "-s", b, "add", "include", "x"}, {"rule", "-s", b, "add", "hide", "extra"}, {"rule", "-s", b, "add", "path", "tty", "unhide", "extra"},
+		{"-m", "/dev", "rule", "-s", b, "add", "hide"}, {"ruleset", b}, {"rule", "-s", "5", "delset"},
+		{"rule", "-s", "5", "show"}, {"rule", "-s", "5000", "show"}, {"rule", "-s", "4", "show", "x"}, {"rule", "showsets", "x"}, {"-m", "/dev", "rule", "-s", "4", "show"}, {"rule", "-s", b, "delset", "x"}, {"rule", "-s", b, "add", "path", "tty", "mode", "666", "user", "root", "x", "y"},
+		{"rule", "-s", b, "add", "path", "tty", "-x"}, {"rule", "-s", b, "add", "path", "*", "unhide", ";", "id"}, {},
 	} {
 		r.bad(t, append([]string{"devfs"}, a...)...)
 	}
-	// an admin may add rulesets below 100 through AdminPolicy.DevfsRulesets only for mounting, not defining
 	r.bad(t, "devfs", "rule", "-s", "10", "add", "hide")
 	// read-only: the sets the kernel has and the stock sets 1 to 4 (doctor: jail.devfs_ruleset)
 	r.ok(t, "devfs", "rule", "showsets")
 	for _, n := range []string{"1", "2", "3", "4"} {
 		r.ok(t, "devfs", "rule", "-s", n, "show")
 	}
-	// dropping the ruleset of a build jail is for an admin (the daemon's system actor) only
-	if err := r.check(WithAdmin(context.Background(), "jailopsd"), "devfs", "rule", "-s", "37885", "delset"); err != nil {
+	// dropping the ruleset of the build jail is for an admin (the daemon's system actor) only
+	if err := r.check(WithAdmin(context.Background(), "jailopsd"), "devfs", "rule", "-s", b, "delset"); err != nil {
 		t.Errorf("admin delset: %v", err)
 	}
-	if err := r.check(context.Background(), "devfs", "rule", "-s", "37885", "delset"); err == nil {
+	if err := r.check(context.Background(), "devfs", "rule", "-s", b, "delset"); err == nil {
 		t.Error("delset without the admin assertion")
 	}
 }
@@ -525,12 +582,12 @@ func TestExtendedRulesRunThroughTheRunner(t *testing.T) {
 	e := r.env
 	e.runner.On("/sbin/ifconfig", []string{"-j", "shop_web", "jo0123456789ab", "up"}, "")
 	e.runner.On("/sbin/route", []string{"-j", "shop_web", "add", "default", "10.20.0.1"}, "")
-	e.runner.On("/sbin/mount", []string{"-t", "devfs", "-o", "ruleset=100", "devfs", filepath.Join(r.root, "dev")}, "")
+	e.runner.On("/sbin/mount", []string{"-t", "fdescfs", "fdescfs", filepath.Join(r.root, "dev", "fd")}, "")
 	rn := e.local.Runner()
 	for _, c := range []run.Cmd{
 		{Name: "ifconfig", Args: []string{"-j", "shop_web", "jo0123456789ab", "up"}},
 		{Name: "route", Args: []string{"-j", "shop_web", "add", "default", "10.20.0.1"}},
-		{Name: "mount", Args: []string{"-t", "devfs", "-o", "ruleset=100", "devfs", filepath.Join(r.root, "dev")}},
+		{Name: "mount", Args: []string{"-t", "fdescfs", "fdescfs", filepath.Join(r.root, "dev", "fd")}},
 	} {
 		if _, err := rn.Run(ctx, c); err != nil {
 			t.Errorf("%s: %v", c.Name, err)
@@ -576,7 +633,7 @@ func TestCommandTableIsComplete(t *testing.T) {
 func TestBuildJailForms(t *testing.T) {
 	r := newRuleEnv(t)
 	root := r.cfg.reg.mounts()[0] + "/images/alpine/staging-g1"
-	good := []string{"jail", "-c", "name=jobuild-alpine-g1", "path=" + root, "host.hostname=jobuild-alpine-g1", "persist", "ip4=inherit", "ip6=inherit", "devfs_ruleset=37885", "exec.clean"}
+	good := []string{"jail", "-c", "name=jobuild-alpine-g1", "path=" + root, "host.hostname=jobuild-alpine-g1", "persist", "ip4=inherit", "ip6=inherit", "devfs_ruleset=" + strconv.Itoa(render.BuildDevfsRuleset), "exec.clean"}
 	admin := WithAdmin(context.Background(), "jailopsd")
 	if err := r.check(admin, good...); err != nil {
 		t.Fatalf("%v", err)
@@ -584,7 +641,10 @@ func TestBuildJailForms(t *testing.T) {
 	if err := r.check(context.Background(), good...); err == nil {
 		t.Error("build jail without the admin assertion")
 	}
-	for i, v := range map[int]string{2: "name=web", 3: "path=/", 8: "devfs_ruleset=3", 6: "ip6=new", 7: "exec.prestart=id"} {
+	for i, v := range map[int]string{2: "name=web", 3: "path=/", 8: "devfs_ruleset=3", 6: "ip6=new", 7: "exec.prestart=id", 9: "devfs_ruleset=31337"} {
+		if i == 9 {
+			i = 8 // a number in the private range that is not the build jail's
+		}
 		a := append([]string(nil), good...)
 		a[i] = v
 		if err := r.check(admin, a...); err == nil {

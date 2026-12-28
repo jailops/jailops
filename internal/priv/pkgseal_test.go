@@ -19,7 +19,7 @@ const sealGood = "jailops: {\n  url: \"https://pkg.freebsd.org/${ABI}/latest\",\
 
 func sealEnv(t *testing.T) (e *env, root, repos string) {
 	e = newEnv(t)
-	root = filepath.Join(e.cfg.MountBase, "images", "x", "g1", "root")
+	root = filepath.Join(e.cfg.MountBase, "images", "x", "staging-g1")
 	repos = filepath.Join(e.cfg.StateDir, "repos")
 	for _, d := range []string{root, repos} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
@@ -199,7 +199,7 @@ func TestFstabNothingIsMountedBelowAVolume(t *testing.T) {
 	if err := e.cfg.checkFstab(ctx, twice, twice); err == nil || !strings.Contains(err.Error(), "twice") {
 		t.Errorf("two volumes on one mount point: %v", err)
 	}
-	siblings := v1 + " " + root + "/srv nullfs rw 0 0\n" + v2 + " " + root + "/srv2 nullfs rw 0 0\ndevfs " + root + "/dev devfs rw 0 0\nfdescfs " + root + "/dev/fd fdescfs rw 0 0\n"
+	siblings := v1 + " " + root + "/srv nullfs rw 0 0\n" + v2 + " " + root + "/srv2 nullfs rw 0 0\ndevfs " + root + "/dev devfs rw,ruleset=5128 0 0\nfdescfs " + root + "/dev/fd fdescfs rw 0 0\n"
 	if err := e.cfg.checkFstab(ctx, siblings, siblings); err != nil {
 		t.Errorf("siblings and devfs with fdescfs: %v", err)
 	}

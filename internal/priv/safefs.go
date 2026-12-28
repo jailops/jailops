@@ -647,16 +647,20 @@ func (c Config) hostDirRoot(path string) (root, rel string, err error) {
 	if path == "" || len(path) > maxPath || strings.ContainsRune(path, 0) || !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return "", "", invalid("invalid path %q", path)
 	}
+	// the innermost approved directory strictly above the path (one that is the path itself does not count)
+	var above []string
 	for _, r := range c.Admin.HostMountRoots {
-		if !within(r, path) {
-			continue
+		if r != path {
+			above = append(above, r)
 		}
-		if path == r {
-			return "", "", api.Errorf(api.CodeForbidden, "%q is the allowed directory itself: its mount point has to lie below it", path).
-				WithHint("list the directory above the mount in admin-host-mount of priv.conf")
-		}
+	}
+	if r := longestWithin(above, path); r != "" {
 		rel, _ = filepath.Rel(r, path)
 		return r, rel, nil
+	}
+	if slices.Contains(c.Admin.HostMountRoots, path) {
+		return "", "", api.Errorf(api.CodeForbidden, "%q is the allowed directory itself: its mount point has to lie below it", path).
+			WithHint("list the directory above the mount in admin-host-mount of priv.conf")
 	}
 	return "", "", api.Errorf(api.CodeForbidden, "%q is not below a directory of admin-host-mount in priv.conf", path).
 		WithHint("the host operator lists the directories jails may be given with admin-host-mount")
@@ -670,10 +674,7 @@ func (c Config) hostSourceTree(path string) (resolved, error) {
 	if path == "" || len(path) > maxPath || strings.ContainsRune(path, 0) || !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return resolved{}, invalid("invalid path %q", path)
 	}
-	for _, r := range c.Admin.HostMountRoots {
-		if !within(r, path) {
-			continue
-		}
+	if r := longestWithin(c.Admin.HostMountRoots, path); r != "" {
 		return resolved{root: path, rel: ".", base: r}, nil
 	}
 	return resolved{}, api.Errorf(api.CodeForbidden, "%q is not below a directory of admin-host-mount in priv.conf", path).

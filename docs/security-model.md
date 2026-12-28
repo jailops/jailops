@@ -57,6 +57,18 @@ helper keeps four rules, each with a test (`internal/priv/invariants_test.go`):
   cannot set it, nor `setuid`, `exec`, `mountpoint`, `sharenfs`, `sharesmb`, `jailed` or `keylocation` (they are
   inherited). FreeBSD makes device nodes in devfs only; this is a second guard.
 
+**A dataset is mounted where its mountpoint resolves to, so its mountpoint follows no link.** ZFS mounts a dataset by its
+path, and the kernel follows every symbolic link in it: a link that root in a jail put into its own tree would carry the
+dataset onto any directory of the host. So a mountpoint, whether a request sets it or the dataset inherits it from its
+parent (a create, a clone, a receive, a rename, an inherit, a mount), never lies inside a tree a jail or a tenant writes
+(a jail's root, a volume, an image generation; the tree's own mountpoint is fine), and it reaches its place below the
+storage mount through plain directories only. The same holds for the parents that `-p` makes, which inherit a
+mountpoint and are mounted at once, and for the children of a dataset whose mountpoint changes, which inherit the new
+one and keep it on disk; a child a receive brought that would inherit a refused mountpoint gets `mountpoint=none`. After
+each of these operations the helper compares where the kernel mounted the datasets with their mountpoints: a mount
+outside the storage mounts is unmounted at once by its file system ID, which resolves no path, before any program runs
+(it could cover the directory the program lives in), and so is a mount anywhere else than its mountpoint.
+
 A restore writes a jail through a file agent, which runs as root chrooted to the dataset being restored. Into a jail's
 root it restores setuid and setgid files and device nodes as the backup recorded them,
 because the jail needs them; that is safe only because of the 0700 directory above. Into anything else (the jail's
@@ -86,7 +98,16 @@ inside it as well.
 **The root of a jail, its mounts and its links.** The `path` of a jail's `jail.conf` is exactly
 `<storage mount>/projects/<project>/jails/<name>/root` of that jail and reaches it without a symbolic link, checked when the
 file is written and again at every start: `jail(8)` follows a link in `path`, and a jail whose root is a link to `/` would
-have the host's files. Nothing is mounted below a volume or on a mount point that another line uses, because a link
+have the host's files. `jail(8)` resolves the path only when it makes the jail, after the helper's checks and after
+`exec.prestart`, so a `jail.conf` also carries the helper's `exec.created` hook (a `jail.conf` without it, or without the
+prestart hook, does not start): once the jail exists and before anything runs in it, the hook compares the path the kernel
+recorded with the jail's root, and on any other the start fails and `jail(8)` removes the jail. In the same way `mount(8)`
+resolves the paths of the jail's `fstab` when `jail(8)` mounts them, after the helper checked them: a directory of a source
+that another jail writes to (a shared host directory) could be a link by then. The prestart hook runs once the `fstab` is
+mounted and finds every mount of it, of every type, in the host's mount table from the source and on the mount point the
+`fstab` names; a mount on that point from anywhere else, and one that landed where a mount point leads through a link,
+is unmounted by its file system ID and the jail does not start. A `jail.conf` sets every parameter once: `jail(8)` takes
+the last of two lines and the helper's checks would read the first. Nothing is mounted below a volume or on a mount point that another line uses, because a link
 in the volume would carry the second mount over a directory of the host. After a `mount` the helper compares the host's
 mounts with those before, and a mount that appeared anywhere but at its path is unmounted at once; `umount` takes only a path
 that is a mount point now, and `chmod` is refused in the tree of a running jail. The helper reads a file of a jail's tree
@@ -238,8 +259,8 @@ loaded sets with FreeBSD's and warns (`jail.devfs_ruleset`) with the extra rules
 jails that get them, and fails when ruleset 4 is not loaded (it would hide nothing). A jail that is given devices (`devfs.NAME.device`), and every Linux jail, mounts it with a private ruleset. The
 ruleset is made of the stock sets that hide everything and unhide the basic and login nodes, then the paths of the
 allow-listed devices (`bpf`, `dri`, `fuse`, `pf`, `tap`, `tun`) or, for a Linux jail, the nodes of a Linux userland.
-Nothing else can be named: the device list is an allow-list, and the helper's `devfs` grammar refuses a bare `unhide`, a
-path outside the list and a ruleset number below 100.
+Nothing else can be named: the device list is an allow-list, and the helper's `devfs` grammar refuses a bare `unhide` and a
+path outside the list.
 
 A jail cannot send to the limited broadcast address (255.255.255.255): the anchor drops it, so a jail cannot reach a host
 service that listens on every address that way. Its neighbour discovery (NS and NA) goes only to link-local and
@@ -247,10 +268,20 @@ solicited-node destinations, which are never forwarded off its link. ICMPv6 erro
 discovery needs them); an error a jail sends goes with the state of the connection it is about, and any other is decided by
 its policies, so a jail whose policy denies everything sends no error to an address of its choosing.
 
-The kernel treats a ruleset number nobody loaded as an empty ruleset, and an empty ruleset hides nothing, so a jail
-started on it would see every device of the host, raw disks included. The helper therefore loads the ruleset in the
-prestart hook, before the jail is created, and **a jail whose ruleset is not in the kernel does not start**: the hook
-fails, with the stock ruleset missing or a rule refused as the reason. A jail's `/dev` holds no disk node.
+The kernel treats a ruleset number nobody loaded as an empty ruleset, and an empty ruleset hides nothing, so a devfs
+mounted with it would show every device of the host, raw disks included; so would a devfs mounted without a ruleset. And a
+rule applies to a device node when the node is made in a mount, not to the nodes already there, so a ruleset filled after
+the mount is too late. The helper therefore loads a jail's ruleset itself when it is asked to create the jail, before
+`jail(8)` mounts `/dev`, and **a jail mounts only a ruleset that is in the kernel as it must be**: the `devfs_ruleset` of
+its `jail.conf` is the ruleset of its own devices (the stock ruleset 4 only for a jail that has none of its own, since 4
+unhides nodes a private ruleset leaves out) or one listed in `admin-devfs-ruleset`, and the stock or listed one, like the
+stock rulesets 1 to 3 a private one includes, must hold rules; every devfs line of its `fstab` carries that same ruleset. Any other number, however it is spelled,
+and a missing stock ruleset or a refused rule, stop the start. No command writes or empties the ruleset of a jail (the
+daemon's `devfs` commands are for the ruleset of the image build jail, with the admin assertion, and a devfs it mounts
+is that jail's, below an image build root, once the ruleset holds exactly the build rules). Jails with the same devices
+that start at once load their shared ruleset one after the other. A ruleset that already holds a jail's rules is kept as
+it is when another jail with the same devices starts: FreeBSD empties a ruleset that a mounted devfs uses when it is
+deleted, and a node made while it was refilled would show in the running jail. A jail's `/dev` holds no disk node.
 
 ## The securelevel of a jail
 
@@ -456,9 +487,14 @@ the run, so the helper reads the whole directory itself (every entry, every file
 more than 32 entries), accepts exactly the one block JailOps writes with every key once, copies the bytes it checked into
 a directory of its own (root's, mode 0700) and runs `pkg` on that copy, which it removes afterwards.
 
-**Where `pkg -r` may run.** The helper runs `pkg -r TREE` (as root of the host) only on a tree no jail runs in, always with
-`-C` naming an empty configuration file of its own and plugins off, so nothing in the tree configures pkg, and on the root
-of a jail with no package scripts.
+**Where `pkg -r` may run.** pkg works as root of the host on the paths of the tree it is given. The helper runs
+`pkg -r TREE` only on a tree it lays out itself, reached without a symbolic link: an image being built
+(`images/<image>/staging-g<N>`), the root of a jail and the scratch root an upgrade reads a jail's package database into
+(`.upgrade-*/scratch` in the jail's container), never
+on a path below or beside one (a directory inside a jail's root, a volume, which a running jail can mount); only on a tree
+no jail runs in (the in-place upgrade aside); always with `-C` naming an empty configuration file of its own and plugins
+off, so nothing in the tree configures pkg; and with package scripts only on an image being built and on the root of a
+jail that has never run.
 That is the whole check, so what the tree holds matters: an image staging root is made by JailOps and holds nothing of
 a tenant's. The root of a jail that has run belongs to whoever holds the jail, and the package scripts `pkg -r` runs are
 host processes, as root, on paths of that root, which follow the links its tenant planted. JailOps
@@ -565,8 +601,8 @@ the helper, like `.seed-` and `.merge-`.
 `pkg -r ROOT` runs the scripts of a package on the host, as the user that started it, with `PKG_ROOTDIR` set to ROOT:
 the scripts of the base packages run the host's programs on paths below it (`pwd_mkdb -d ${PKG_ROOTDIR}/etc`). Started by
 the helper (root of the host), a script on the root of a jail would follow the links its tenant planted, as root of the
-host. So every `pkg -r` the helper runs on the root of a jail has `RUN_SCRIPTS=false`, next to `-C` naming an empty
-configuration and plugins off, with one exception: a jail that has never run. What the scripts of the base packages do
+host. So every `pkg -r` the helper runs has `RUN_SCRIPTS=false`, next to `-C` naming an empty configuration and plugins
+off, with two exceptions: an image being built, which holds nothing of a tenant's, and a jail that has never run. What the scripts of the base packages do
 runs inside the jail after the in-place upgrade, with the jail's rights.
 
 **The never-started marker.** When the daemon makes a jail it writes the file `never-started` into the jail's container

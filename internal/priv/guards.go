@@ -83,10 +83,40 @@ func (g jailGuard) Create(ctx context.Context, confPath, name string) error {
 	if err != nil {
 		return err
 	}
+	if err := g.prepareStart(ctx, p, name); err != nil {
+		return err
+	}
 	if err := g.vnetIfacesOwned(ctx, p); err != nil {
 		return err
 	}
 	return g.l.d.Jails.Create(ctx, p, name)
+}
+
+// prepareStart is what has to be in place before jail(8) makes the jail of a checked jail.conf and mounts its file
+// systems: the jail.conf carries the hooks that check what jail(8) did once it mounted the jail's file systems
+// (prestart) and made the jail (created), and the devfs rulesets it mounts are the jail's own, loaded now
+// (checkDevfsForStart).
+func (g jailGuard) prepareStart(ctx context.Context, confPath, name string) error {
+	jn, err := ParseJailName(name)
+	if err != nil {
+		return err
+	}
+	b, err := g.l.ReadFile(ctx, confPath)
+	if err != nil {
+		return err
+	}
+	for _, phase := range []string{PhasePreStart, PhaseCreated} {
+		if _, ok := rawConfParam(string(b), "exec."+phase); !ok {
+			return forbidden("jail.conf of %s has no exec.%s hook: the helper checks the start of a jail there", name, phase)
+		}
+	}
+	var fstab []byte
+	if fp, ok := confParam(string(b), "mount.fstab"); ok {
+		if fstab, err = g.l.ReadFile(ctx, fp); err != nil {
+			return err
+		}
+	}
+	return g.l.checkDevfsForStart(ctx, jn, string(b), string(fstab))
 }
 
 // vnetIfacesOwned checks the interfaces jail(8) will move into the jail (vnet.interface): each one that exists now

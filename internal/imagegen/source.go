@@ -953,6 +953,9 @@ func (a *alpineRun) jailUpSteps() []plan.Step {
 		Undo: func(ctx context.Context) error { return a.dropRules(ctx) },
 		Do: func(ctx context.Context) error {
 			a.rules = true
+			// a build that stopped may have left the ruleset loaded: rules added to it again would be there twice, and
+			// the helper mounts devfs with it only when it holds the build rules exactly
+			_, _ = m.Exec.Run(ctx, []string{"devfs", "rule", "-s", strconv.Itoa(n), "delset"})
 			for _, r := range rules {
 				if o, err := m.Exec.Run(ctx, r); err != nil {
 					return fmt.Errorf("%s: %w: %s", quote(r), err, tail(o))

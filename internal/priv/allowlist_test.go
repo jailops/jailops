@@ -94,7 +94,7 @@ func TestCommandSymlinkEscape(t *testing.T) {
 func TestRunnerGuard(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
-	root := filepath.Join(e.cfg.MountBase, "jails", "web", "root")
+	root := filepath.Join(e.cfg.MountBase, "images", "web", "staging-g1")
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		t.Fatal(err)
 	}

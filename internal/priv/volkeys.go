@@ -258,6 +258,9 @@ func (l *Local) CreateEncrypted(ctx context.Context, o zfs.CreateOpts, passphras
 	if err := checkNewPassphrase(passphrase); err != nil {
 		return err
 	}
+	if _, err := (zfsGuard{l}).checkNewDataset(ctx, o.Name, o.Props, false); err != nil {
+		return err
+	}
 	props := map[string]string{}
 	for k, v := range o.Props {
 		props[k] = v
@@ -275,6 +278,7 @@ func (l *Local) CreateEncrypted(ctx context.Context, o zfs.CreateOpts, passphras
 		args = append(args, "-o", k+"="+props[k])
 	}
 	args = append(args, o.Name)
+	before := mountSnapshot()
 	if _, err := l.zfsKey(ctx, args, passphrase); err != nil {
 		return keyError("create", err)
 	}
@@ -282,7 +286,7 @@ func (l *Local) CreateEncrypted(ctx context.Context, o zfs.CreateOpts, passphras
 	if o.Props[propComplete] == "off" {
 		l.grants.beginRestore(o.Name)
 	}
-	return nil
+	return (zfsGuard{l}).mountsLanded(ctx, o.Name, before)
 }
 
 // Wrong passphrases are limited in the helper itself, not only in the daemon, which a compromised daemon would skip:

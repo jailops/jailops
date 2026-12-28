@@ -4,9 +4,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
+	"jailops.net/jailops/internal/render"
 	"jailops.net/jailops/sdk/api"
 )
 
@@ -72,6 +74,10 @@ func TestAlpineBuildsFromTheMirrorAndRunsApkInAJail(t *testing.T) {
 	}
 	// Mounts go up in the verified order and come down in reverse.
 	order := func(s string) int { return strings.Index(all, s) }
+	// the build ruleset is emptied before it is loaded: one a build that stopped left would get its rules twice
+	if b := fmt.Sprint(render.BuildDevfsRuleset); order("devfs rule -s "+b+" delset") < 0 || order("devfs rule -s "+b+" delset") > order("devfs rule -s "+b+" add") {
+		t.Errorf("the build ruleset is not emptied before it is loaded:\n%s", all)
+	}
 	if !(order("-t devfs") < order("-t fdescfs") && order("-t fdescfs") < order("-t nullfs") && order("-t nullfs") < order("-t tmpfs") &&
 		order("-t tmpfs") < order("-t linprocfs") && order("-t linprocfs") < order("-t linsysfs") && order("-t linsysfs") < order("jail -c")) {
 		t.Errorf("mount order:\n%s", all)

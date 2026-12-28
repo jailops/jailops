@@ -168,6 +168,7 @@ func JailConf(in JailConfInput) (string, error) {
 	}
 	b.line("\texec.clean;")
 	b.line("\texec.prestart = \"%s prestart ${name}\";", HelperCommand)
+	b.line("\texec.created = \"%s created ${name}\";", HelperCommand)
 	b.line("\texec.poststart = \"%s poststart ${name}\";", HelperCommand)
 	b.line("\texec.prestop = \"%s prestop ${name}\";", HelperCommand)
 	b.line("\texec.poststop = \"%s poststop ${name}\";", HelperCommand)

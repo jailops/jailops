@@ -94,6 +94,12 @@ func newEnv(t *testing.T) *env {
 		"spec": api.NetworkSpec{Uplink: "em0", IPv6: &api.IPv6Net{NDPProxy: true, Subnet: "2001:db8:1:2:100::/80"}}})
 	mustWrite(t, filepath.Join(e.cfg.StateDir, "objects", "Network", "bbbb-1111-2222.json"), string(proxyNet))
 	e.runner = run.NewFake()
+	// the host's mount table holds nothing of the test's (a test that needs rows swaps in its own)
+	withMountStubs(t, func() ([]mountEntry, error) { return nil, nil })
+	// the stock ruleset of jails as the devfs service loads it (devfsrules_jail): a jail on it is checked for it
+	for _, bin := range []string{"devfs", "/sbin/devfs"} {
+		e.runner.On(bin, []string{"rule", "-s", "4", "show"}, "100 include 1\n200 include 2\n300 include 3\n400 path fuse unhide\n500 path zfs unhide\n")
+	}
 	l, err := NewLocal(e.cfg, Deps{ZFS: e.zfs, Jails: e.jails, PF: e.pf, Net: e.net, Runner: e.runner, Jexec: e.jexec,
 		NDP: newFakeNDP(dir)}, WithoutChown())
 	if err != nil {
@@ -123,6 +129,7 @@ alpha_web {
 	mount.devfs;
 	exec.clean;
 	exec.prestart = "/usr/local/libexec/jailops-priv hook prestart ${name}";
+	exec.created = "/usr/local/libexec/jailops-priv hook created ${name}";
 	exec.poststart = "/usr/local/libexec/jailops-priv hook poststart ${name}";
 	exec.prestop = "/usr/local/libexec/jailops-priv hook prestop ${name}";
 	exec.poststop = "/usr/local/libexec/jailops-priv hook poststop ${name}";
@@ -167,10 +174,29 @@ type jailosExecOpts = jailos.ExecOpts
 
 func removeAll(p string) error { return os.RemoveAll(p) }
 
-// conf makes jail key a managed jail (its conf file exists).
+// conf makes jail key a managed jail (its conf file exists, and its record: jailRecord).
 func (e *env) conf(t *testing.T, key string) {
 	t.Helper()
 	mustWrite(t, filepath.Join(e.cfg.ConfDir, key+".conf"), e.goodConfNamed(key))
+	e.jailRecord(t, key)
+}
+
+// jailRecord gives jail key (<project>_<jail>) its container dataset and a spec.json without devices, as the daemon makes
+// them; a dataset that is there already is kept.
+func (e *env) jailRecord(t *testing.T, key string) {
+	t.Helper()
+	proj, name, _ := strings.Cut(key, "_")
+	ds := "tank/jailops/projects/" + proj + "/jails/" + name
+	mp := filepath.Join(e.cfg.MountBase, "projects", proj, "jails", name)
+	if ok, _ := e.zfs.Exists(context.Background(), ds); !ok {
+		if err := e.zfs.Create(context.Background(), zfs.CreateOpts{Name: ds, Parents: true, Props: map[string]string{"jailops:managed": "on", "mountpoint": mp}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rec, _ := json.Marshal(map[string]any{"version": 1, "metadata": api.ObjectMeta{Name: name, Project: proj, UUID: "0000-" + key}, "spec": api.JailSpec{Image: "freebsd-15-0", OS: api.OSFreeBSD}})
+	if _, err := os.Stat(filepath.Join(mp, "spec.json")); err != nil {
+		mustWrite(t, filepath.Join(mp, "spec.json"), string(rec))
+	}
 }
 
 // pfOn makes pf run with the anchor line in its ruleset, which a jail with a network link needs to start (hookPreStart).

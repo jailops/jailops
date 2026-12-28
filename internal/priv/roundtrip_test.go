@@ -487,6 +487,7 @@ func TestJailsExecRoundTrip(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
 	mustWrite(t, filepath.Join(f.cfg.ConfDir, "alpha_web.conf"), f.goodConf())
+	f.jailRecord(t, "alpha_web")
 	j := f.client.Jails()
 	if err := j.Create(ctx, filepath.Join(f.cfg.ConfDir, "alpha_web.conf"), "alpha_web"); err != nil {
 		t.Fatal(err)

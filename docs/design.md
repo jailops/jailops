@@ -656,7 +656,7 @@ they are kept apart by mechanisms that exist in the system:
 |---|---|
 | Network | A network belongs to one project. Every jail has a link of its own to the host, so jails never exchange frames and every flow goes through the host (section 5). Each jail's anchor binds its addresses (anti-spoofing) and the host routes an address to the one link of its jail, so a jail cannot take another's address. A project's mandatory policies are rendered before the jail's own. Cross-project traffic is denied unless a policy allows it. |
 | Storage | Each project has its own dataset under the storage root with a quota; each jail a quota and optionally a reservation. ZFS delegation (`zfs_delegation`) is never granted to project users unless a global admin allows it per jail, and the operator allows it in priv.conf (`admin-zfs-delegation`); the jail then manages its own dataset `<container>/delegated` (section 4.6). |
-| Compute | Per-jail limits: `resources.memory`, `resources.pids` and `resources.cpu` are rctl rules the helper adds when the jail has started (`swapuse`, `maxproc`, `pcpu`; they need `kern.racct.enable=1`, and a jail reports the condition `Limits` when they cannot be enforced), `resources.disk` is the quota of the jail's container dataset, `resources.cpuset` pins the jail to CPUs of the host (`cpuset -l LIST -j JID` after the start, no racct needed), and `resources.states` limits the pf states of the jail's rules; project quotas are checked before creation. See [operations.md](operations.md#resource-limits-of-a-jail). What a jail uses is measured when asked (`GET /api/v1/jails/<n>/usage`, `jailops jail info`): processes, CPU time and memory from racct through `rctl -u jail:<key>` (a read-only form on the helper's command allow-list, for managed jails only; "racct is off" when `kern.racct.enable` is not 1), and the space of its datasets from ZFS `used`/`referenced`. Nothing of it is stored, and the jail list does not carry it. |
+| Compute | Per-jail limits: `resources.memory`, `resources.pids` and `resources.cpu` are rctl rules the helper adds before the jail is made, keyed by its name, so the jail's `/etc/rc` already runs under them (`swapuse`, `maxproc`, `pcpu`; they need `kern.racct.enable=1`, and a jail reports the condition `Limits` when they cannot be enforced), `resources.disk` is the quota of the jail's container dataset, `resources.cpuset` pins the jail to CPUs of the host (`cpuset -l LIST -j JID` after the start, no racct needed), and `resources.states` limits the pf states of the jail's rules; project quotas are checked before creation. See [operations.md](operations.md#resource-limits-of-a-jail). What a jail uses is measured when asked (`GET /api/v1/jails/<n>/usage`, `jailops jail info`): processes, CPU time and memory from racct through `rctl -u jail:<key>` (a read-only form on the helper's command allow-list, for managed jails only; "racct is off" when `kern.racct.enable` is not 1), and the space of its datasets from ZFS `used`/`referenced`. Nothing of it is stored, and the jail list does not carry it. |
 | Identity | Section 8.2. |
 
 A separate dataset is **not** a full security boundary. Jails share the host kernel, the sysctl state, device
@@ -1553,11 +1553,14 @@ update` and `apt-get install` work, and the jail has v4 and v6 connectivity. Wha
 - debootstrap leaves `proc` mounted inside the build root when it ends badly; the build now unmounts what it mounted.
 - Every Linux jail, and every FreeBSD jail given devices, mounts its `/dev` with a private devfs ruleset. Its number says
   which devices it holds (5000, plus one bit for each device, plus 64 for a Linux jail), so two different sets never share
-  a number. The helper loads the rules into the kernel in the jail's prestart hook (`devfs rule -s N add ...`, each rule
-  checked against the helper's own grammar) and the jail does not start if that fails: the kernel makes a ruleset number
-  nobody loaded an empty ruleset, and an empty ruleset hides nothing, so such a jail would see the whole `/dev` of the
-  host, raw disks included. The ruleset stays loaded when a jail stops, because jails with the same devices share it and
-  the kernel refuses to delete a ruleset a devfs mount uses.
+  a number. The helper loads the rules into the kernel when it is asked to create the jail, before `jail(8)` mounts `/dev`
+  (`devfs rule -s N add ...`, each rule checked against the helper's own grammar; a rule applies to a node when the node
+  is made, so a ruleset filled after the mount is too late), and the jail does not start if that fails: the kernel makes
+  a ruleset number nobody loaded an empty ruleset, and an empty ruleset hides nothing, so such a jail would see the whole
+  `/dev` of the host, raw disks included. The number in the jail's `jail.conf` and `fstab` must be the one of its own
+  devices (or the stock 4, or the operator's). The ruleset stays loaded when a jail stops, and one that holds the jail's
+  rules already is kept as it is: jails with the same devices share it, and FreeBSD empties a ruleset a devfs mount uses
+  when it is deleted.
 - Creating a full-copy jail went through `zfs send | zfs receive` with the stream relayed through the daemon and the
   helper's socket, which ran at about 0.4 MB/s while both processes burned CPU (the unit tests show 100 MB/s, so the
   cause was not found). The copy now happens inside the helper over a kernel pipe (`zfs.replicate`): 140 MB in 2 s. The

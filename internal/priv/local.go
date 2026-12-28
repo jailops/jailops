@@ -6,6 +6,7 @@ import (
 	"maps"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -172,6 +173,7 @@ type Local struct {
 	conf *zfsGuard
 
 	rootsMu sync.Mutex // serialises register, unregister and reload
+	devfsMu sync.Mutex // serialises the loads of devfs rulesets: jails with the same devices share one (loadDevfs)
 
 	grants *grants // what the helper alone decided: datasets being restored, snapshots a backup made
 
@@ -374,11 +376,21 @@ func (g zfsGuard) Set(ctx context.Context, name string, props map[string]string)
 	if err := g.managed(ctx, name); err != nil {
 		return err
 	}
+	mp, setMP := props["mountpoint"]
+	if setMP {
+		if err := g.checkDescendants(ctx, name, mp); err != nil {
+			return err
+		}
+	}
+	before := mountSnapshot()
 	if err := g.l.d.ZFS.Set(ctx, name, props); err != nil {
 		return err
 	}
 	if props[propComplete] == "on" {
 		g.l.grants.endRestore(name)
+	}
+	if setMP || props["canmount"] != "" {
+		return g.mountsLanded(ctx, name, before)
 	}
 	return nil
 }
@@ -404,7 +416,26 @@ func (g zfsGuard) Inherit(ctx context.Context, name string, props ...string) err
 	if err := g.managed(ctx, name); err != nil {
 		return err
 	}
-	return g.l.d.ZFS.Inherit(ctx, name, props...)
+	if slices.Contains(props, "mountpoint") {
+		mp, err := g.inheritedMountpoint(ctx, name)
+		if err != nil {
+			return err
+		}
+		if err := g.checkMountpoint(mp); err != nil {
+			return err
+		}
+		if err := g.checkDescendants(ctx, name, mp); err != nil {
+			return err
+		}
+	}
+	before := mountSnapshot()
+	if err := g.l.d.ZFS.Inherit(ctx, name, props...); err != nil {
+		return err
+	}
+	if slices.Contains(props, "mountpoint") || slices.Contains(props, "canmount") {
+		return g.mountsLanded(ctx, name, before)
+	}
+	return nil
 }
 
 func (g zfsGuard) Create(ctx context.Context, o zfs.CreateOpts) error {
@@ -420,6 +451,11 @@ func (g zfsGuard) Create(ctx context.Context, o zfs.CreateOpts) error {
 			return err
 		}
 	}
+	top, err := g.checkNewDataset(ctx, o.Name, o.Props, o.Parents)
+	if err != nil {
+		return err
+	}
+	before := mountSnapshot()
 	if err := g.l.d.ZFS.Create(ctx, o); err != nil {
 		return err
 	}
@@ -428,7 +464,7 @@ func (g zfsGuard) Create(ctx context.Context, o zfs.CreateOpts) error {
 	if o.Props[propComplete] == "off" {
 		g.l.grants.beginRestore(o.Name)
 	}
-	return nil
+	return g.mountsLanded(ctx, top, before)
 }
 
 func (g zfsGuard) Clone(ctx context.Context, snapshot, target string, props map[string]string, parents bool) error {
@@ -442,7 +478,15 @@ func (g zfsGuard) Clone(ctx context.Context, snapshot, target string, props map[
 	if err := c.zfsProps(ctx, props); err != nil {
 		return err
 	}
-	return g.l.d.ZFS.Clone(ctx, snapshot, target, props, parents)
+	top, err := g.checkNewDataset(ctx, target, props, parents)
+	if err != nil {
+		return err
+	}
+	before := mountSnapshot()
+	if err := g.l.d.ZFS.Clone(ctx, snapshot, target, props, parents); err != nil {
+		return err
+	}
+	return g.mountsLanded(ctx, top, before)
 }
 
 func (g zfsGuard) Snapshot(ctx context.Context, o zfs.SnapshotOpts) error {
@@ -511,10 +555,36 @@ func (g zfsGuard) Rename(ctx context.Context, from, to string, o zfs.RenameOpts)
 	if err := g.managed(ctx, from); err != nil {
 		return err
 	}
+	top := to
+	if k1 == zfs.KindDataset {
+		// a mountpoint set on the dataset moves with it; one it inherits becomes its new parent's, and so do the
+		// mountpoints its children inherit; the parents -p makes inherit theirs
+		p, err := g.l.d.ZFS.Get(ctx, from, "mountpoint")
+		if err != nil {
+			return err
+		}
+		own := map[string]string{}
+		mp := p["mountpoint"].Value
+		if src := p["mountpoint"].Source; src == "local" || src == "received" {
+			own["mountpoint"] = mp
+		} else if mp, err = g.inheritedMountpoint(ctx, to); err != nil {
+			return err
+		}
+		if top, err = g.checkNewDataset(ctx, to, own, o.Parents); err != nil {
+			return err
+		}
+		if err := g.checkDescendants(ctx, from, mp); err != nil {
+			return err
+		}
+	}
+	before := mountSnapshot()
 	if err := g.l.d.ZFS.Rename(ctx, from, to, o); err != nil {
 		return err
 	}
 	g.l.grants.forget(from)
+	if k1 == zfs.KindDataset {
+		return g.mountsLanded(ctx, top, before)
+	}
 	return nil
 }
 
@@ -680,7 +750,50 @@ func (g zfsGuard) Receive(ctx context.Context, o zfs.ReceiveOpts, r io.Reader) e
 		}
 	}
 	o.Exclude = ex
-	return g.l.d.ZFS.Receive(ctx, o, r)
+	if _, err := g.checkNewDataset(ctx, o.Target, o.Props, false); err != nil {
+		return err
+	}
+	before := mountSnapshot()
+	if err := g.l.d.ZFS.Receive(ctx, o, r); err != nil {
+		return err
+	}
+	if err := g.mountsLanded(ctx, o.Target, before); err != nil {
+		return err
+	}
+	return g.receivedDescendants(ctx, o.Target)
+}
+
+// receivedDescendants holds the datasets a stream brought below target to the mountpoint rules: they inherit the
+// target's mountpoint (a stream never sets one), mounted or not (zfs receive -u). One that the rules refuse gets
+// mountpoint=none, so nothing mounts it at boot either, and the receive fails.
+func (g zfsGuard) receivedDescendants(ctx context.Context, target string) error {
+	if ok, err := g.l.d.ZFS.Exists(ctx, target); err != nil || !ok {
+		return err // a resumable receive that stopped leaves no dataset yet
+	}
+	p, err := g.l.d.ZFS.Get(ctx, target, "mountpoint")
+	if err != nil {
+		return err
+	}
+	eff, err := g.descendantMountpoints(ctx, target, p["mountpoint"].Value)
+	if err != nil {
+		return err
+	}
+	var bad []string
+	for n, v := range eff {
+		if g.checkMountpoint(v) != nil {
+			bad = append(bad, n)
+		}
+	}
+	if len(bad) == 0 {
+		return nil
+	}
+	slices.Sort(bad)
+	for _, n := range bad {
+		if err := g.l.d.ZFS.Set(ctx, n, map[string]string{"mountpoint": "none"}); err != nil {
+			return err
+		}
+	}
+	return forbidden("%s received a mountpoint inside a tree a jail writes: it was given mountpoint=none", strings.Join(bad, ", "))
 }
 
 // Replicate is zfs send | zfs receive with the same checks as each of them, over a kernel pipe: the data never
@@ -760,7 +873,18 @@ func (l *Local) mountOp(ctx context.Context, verb, dataset string) error {
 		// What an earlier stop left below the root of a jail that does not run (a devfs under root/dev, stacked by each
 		// failed stop) keeps the dataset busy for good: it comes off first.
 		l.cleanStaleMountsOfDataset(ctx, dataset)
+	} else {
+		p, err := l.d.ZFS.Get(ctx, dataset, "mountpoint")
+		if err != nil {
+			return err
+		}
+		if v := p["mountpoint"].Value; filepath.IsAbs(v) {
+			if err := l.cfg.checkMountpointPath(v); err != nil {
+				return err
+			}
+		}
 	}
+	before := mountSnapshot()
 	_, err := l.d.Runner.Run(ctx, run.Cmd{Name: "zfs", Args: []string{verb, dataset}, Timeout: 60 * time.Second})
 	if err != nil {
 		if ee, ok := run.IsExit(err); ok {
@@ -771,6 +895,202 @@ func (l *Local) mountOp(ctx context.Context, verb, dataset string) error {
 			return mapZFSMount(ee)
 		}
 		return err
+	}
+	if verb == "mount" {
+		return (zfsGuard{l}).mountsLanded(ctx, dataset, before)
+	}
+	return nil
+}
+
+// inheritedMountpoint is the mountpoint the dataset ds gets from its nearest ancestor that exists: what a creation, a
+// clone or a receive without a mountpoint of its own, the parents that -p makes, a rename and an inherit give it.
+// "none" when no ancestor has one.
+func (g zfsGuard) inheritedMountpoint(ctx context.Context, ds string) (string, error) {
+	for a := ds; strings.Contains(a, "/"); {
+		a = a[:strings.LastIndex(a, "/")]
+		if ok, err := g.l.d.ZFS.Exists(ctx, a); err != nil {
+			return "", err
+		} else if !ok {
+			continue
+		}
+		p, err := g.l.d.ZFS.Get(ctx, a, "mountpoint")
+		if err != nil {
+			return "", err
+		}
+		switch v := p["mountpoint"].Value; {
+		case filepath.IsAbs(v):
+			return filepath.Join(v, strings.TrimPrefix(ds, a+"/")), nil
+		case v == "none" || v == "legacy":
+			return v, nil
+		}
+	}
+	return "none", nil
+}
+
+// checkMountpoint applies checkMountpointPath to an effective mountpoint ("none" and "legacy" mount nothing).
+func (g zfsGuard) checkMountpoint(mp string) error {
+	if !filepath.IsAbs(mp) {
+		return nil
+	}
+	return g.l.cfg.checkMountpointPath(mp)
+}
+
+// checkNewDataset checks the mountpoints of a dataset that is about to be made (props are its own properties) and of
+// the parents -p makes for it, which inherit theirs and are mounted at once. It returns the highest dataset that will
+// be new: the mounts are checked from there (mountsLanded).
+func (g zfsGuard) checkNewDataset(ctx context.Context, ds string, props map[string]string, parents bool) (string, error) {
+	top := ds
+	if parents {
+		for a := ds; strings.Contains(a, "/"); {
+			a = a[:strings.LastIndex(a, "/")]
+			ok, err := g.l.d.ZFS.Exists(ctx, a)
+			if err != nil {
+				return "", err
+			}
+			if ok {
+				break
+			}
+			mp, err := g.inheritedMountpoint(ctx, a)
+			if err != nil {
+				return "", err
+			}
+			if err := g.checkMountpoint(mp); err != nil {
+				return "", err
+			}
+			top = a
+		}
+	}
+	if _, set := props["mountpoint"]; !set {
+		mp, err := g.inheritedMountpoint(ctx, ds)
+		if err != nil {
+			return "", err
+		}
+		if err := g.checkMountpoint(mp); err != nil {
+			return "", err
+		}
+	}
+	return top, nil
+}
+
+// descendantMountpoints are the mountpoints the datasets below ds have once ds has the mountpoint mp: a child keeps a
+// mountpoint of its own and inherits its parent's otherwise.
+func (g zfsGuard) descendantMountpoints(ctx context.Context, ds, mp string) (map[string]string, error) {
+	list, err := g.l.d.ZFS.List(ctx, zfs.ListOpts{Root: ds, Recursive: true, Types: []string{"filesystem"}})
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(list))
+	for _, d := range list {
+		if d.Name != ds {
+			names = append(names, d.Name)
+		}
+	}
+	slices.Sort(names) // a parent before its children
+	eff := map[string]string{ds: mp}
+	for _, n := range names {
+		p, err := g.l.d.ZFS.Get(ctx, n, "mountpoint")
+		if err != nil {
+			return nil, err
+		}
+		v := p["mountpoint"]
+		parent := eff[n[:strings.LastIndex(n, "/")]]
+		switch {
+		case v.Source == "local" || v.Source == "received":
+			eff[n] = v.Value
+		case filepath.IsAbs(parent):
+			eff[n] = filepath.Join(parent, n[strings.LastIndex(n, "/")+1:])
+		default:
+			eff[n] = parent
+		}
+	}
+	delete(eff, ds)
+	return eff, nil
+}
+
+// checkDescendants refuses a mountpoint mp for ds when a dataset below ds would inherit a mountpoint the rules refuse
+// (checkMountpointPath): a set, an inherit or a rename moves the mountpoints the children inherit, and ZFS keeps them on
+// disk for the next boot.
+func (g zfsGuard) checkDescendants(ctx context.Context, ds, mp string) error {
+	eff, err := g.descendantMountpoints(ctx, ds, mp)
+	if err != nil {
+		return err
+	}
+	for n, v := range eff {
+		if err := g.checkMountpoint(v); err != nil {
+			return forbidden("%s would inherit it: %v", n, err)
+		}
+	}
+	return nil
+}
+
+// mountSnapshot is the host's mount table before an operation that can mount, keyed by mount point and source.
+func mountSnapshot() map[string]bool {
+	ents, err := mountTableReader()
+	if err != nil {
+		return nil
+	}
+	m := map[string]bool{}
+	for _, e := range ents {
+		m[e.mp+"\x00"+e.dev] = true
+	}
+	return m
+}
+
+// mountsLanded is the second half of the mountpoint check: ZFS mounts by path, so a directory swapped for a link
+// between the check and the mount would carry the dataset elsewhere. The kernel records where each mount landed. Every
+// new mount of ds and the datasets below it (before is the table before the operation) must lie below a storage mount;
+// one that does not is undone by its file system ID, which resolves no path, before any program runs (it could cover
+// the directory the program lives in). Then each must be exactly at its mountpoint, reached through plain directories
+// (plainPath), and outside the trees a jail writes; a mount anywhere else is undone the same way, and the request fails.
+func (g zfsGuard) mountsLanded(ctx context.Context, ds string, before map[string]bool) error {
+	table, err := mountTableReader()
+	if err != nil || before == nil {
+		return forbidden("the host's mount table cannot be read, so where %s was mounted cannot be checked", ds)
+	}
+	var fresh []mountEntry
+	for _, e := range table {
+		if e.typ == "zfs" && dsInside(e.dev, ds) && !before[e.mp+"\x00"+e.dev] {
+			fresh = append(fresh, e)
+		}
+	}
+	var stray []string
+	var real []string
+	for _, m := range g.l.cfg.reg.mounts() {
+		if r, err := evalPrefix(m); err == nil {
+			real = append(real, r)
+		}
+	}
+	var inside []mountEntry
+	for _, e := range fresh {
+		ok := false
+		for _, r := range real {
+			ok = ok || within(r, e.mp) && e.mp != r
+		}
+		if ok {
+			inside = append(inside, e)
+			continue
+		}
+		_ = forceUnmountEntry(e)
+		stray = append(stray, e.dev+" on "+e.mp)
+	}
+	if len(stray) == 0 {
+		for _, e := range inside {
+			p, err := g.l.d.ZFS.Get(ctx, e.dev, "mountpoint")
+			if err != nil {
+				return err
+			}
+			v := p["mountpoint"].Value
+			if r := g.l.cfg.mountRel(v); r.root != "" {
+				if want, err := plainPath(r.root, v); err == nil && e.mp == want && g.l.cfg.checkMountpointPath(v) == nil {
+					continue
+				}
+			}
+			_ = forceUnmountEntry(e)
+			stray = append(stray, e.dev+" on "+e.mp)
+		}
+	}
+	if len(stray) > 0 {
+		return forbidden("%s landed elsewhere than its mountpoint (a link in the path): it was unmounted", strings.Join(stray, ", "))
 	}
 	return nil
 }
