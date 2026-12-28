@@ -139,7 +139,7 @@ func newFlags(o *options, errw io.Writer) *flag.FlagSet {
 	fs.StringVar(&o.group, "group", "jailops", "group that owns the socket (mode 0660)")
 	fs.StringVar(&o.mode, "mode", "0660", "socket mode")
 	fs.StringVar(&o.pidfile, "pidfile", "", "write the process id here")
-	fs.StringVar(&o.logTo, "log", "", "audit log destination: stderr or syslog (default stderr; syslog with -daemon)")
+	fs.StringVar(&o.logTo, "log", "", "audit log destination: stderr, syslog (authpriv) or the absolute path of a file (default stderr; syslog with -daemon)")
 	fs.BoolVar(&o.dev, "dev", false, "development: do not require root, allow the invoking user")
 	fs.BoolVar(&o.daemon, "daemon", false, "detach from the terminal (rc.d may use daemon(8) with the foreground default instead)")
 	fs.Var(&o.storage, "storage-root", "storage root dataset fixed in this file, for example tank/jailops (repeatable); more are registered at run time")
@@ -382,7 +382,14 @@ func printVersion(w io.Writer) {
 }
 
 func newAuditor(o *options, daemon bool, stderr io.Writer) *priv.Auditor {
-	if o.logTo == "syslog" || (o.logTo == "" && daemon) {
+	if filepath.IsAbs(o.logTo) {
+		if a, err := priv.NewFileAuditor(o.logTo); err == nil {
+			return a
+		} else {
+			fmt.Fprintf(stderr, "jailops-priv: the audit log %s cannot be written (%v), logging to syslog\n", o.logTo, err)
+		}
+	}
+	if o.logTo == "syslog" || filepath.IsAbs(o.logTo) || (o.logTo == "" && daemon) {
 		if a, err := priv.NewSyslogAuditor("jailops-priv"); err == nil {
 			return a
 		} else {

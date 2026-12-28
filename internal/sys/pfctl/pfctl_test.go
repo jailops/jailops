@@ -210,3 +210,26 @@ func TestFake(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// What pfctl prints about a ruleset quotes what it read (a name it looked up, the contents of a file): the error of a
+// validation or a load names the line and nothing of that text.
+func TestRulesetErrorsCarryNoPfctlText(t *testing.T) {
+	for stderr, want := range map[string]string{
+		"no IP address found for S3cr3tTok\nstdin:1: file \"/root/sec\" contains bad data": "refused at line 1",
+		"/dev/stdin:7: syntax error":       "syntax error at line 7",
+		"pfctl: S3cr3tTok: something else": "refused (exit status 1)",
+	} {
+		f := run.NewFake()
+		f.OnFail("pfctl", []string{"-n", run.RestArgs}, 1, stderr)
+		_, err := NewCommand(f).Validate(context.Background(), "jailops/web", "pass all\n")
+		if !api.IsCode(err, api.CodeInvalid) || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "S3cr3tTok") || strings.Contains(err.Error(), "/root/sec") {
+			t.Errorf("%q: %v", stderr, err)
+		}
+		f = run.NewFake()
+		f.On("pfctl", []string{"-n", run.RestArgs}, "pass all\n")
+		f.OnFail("pfctl", []string{"-a", "jailops/web", "-f", "-"}, 1, stderr)
+		if err := NewCommand(f).Load(context.Background(), "jailops/web", "pass all\n"); err == nil || strings.Contains(err.Error(), "S3cr3tTok") {
+			t.Errorf("load %q: %v", stderr, err)
+		}
+	}
+}

@@ -1643,9 +1643,8 @@ things only root has, and the daemon is not root and is not trusted, so the help
 that uplink, and checks it itself: between /48 and /120, global or unique-local, no address of the host inside it on any
 interface, no overlap with another network, the uplink a plain interface. Otherwise the operations answer `forbidden`
 with the reason, the proxy does not start, and the doctor and the network status show that message. A compromised
-daemon cannot sniff other interfaces or inject other frames. (Every request is
-audited: since the rc script now passes `-log syslog`, the helper's lines reach syslog, where before they went to
-/dev/null under `daemon -f`.)
+daemon cannot sniff other interfaces or inject other frames. (Every request that changes something, and every refusal,
+is in the helper's audit log, `/var/log/jailops-priv.log`, root's alone.)
 
 The multicast group joins (MLD) stay in the daemon: an ordinary `IPV6_JOIN_GROUP` works unprivileged (`ifmcstat` shows
 the solicited-node group of each address). The `/128` host routes through the network's gateway interface are installed

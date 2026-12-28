@@ -5,8 +5,8 @@
 # BEFORE: jailopsd
 # KEYWORD: shutdown
 #
-# "syslogd": the helper writes its audit lines (and, at the first start of an appliance, every command of
-# appliance-init) to syslog; before syslogd runs they would be lost. jailopsd REQUIRES this script and "shutdown"
+# "syslogd": at the first start of an appliance, every command of appliance-init goes to syslog, and so do the audit
+# lines when /var/log/jailops-priv.log cannot be written; before syslogd runs they would be lost. jailopsd REQUIRES this script and "shutdown"
 # stops the two in the reverse order: the daemon first, the helper last. The two are one service: `service jailopsd
 # start` starts this script first when it is not running and `service jailopsd stop` stops it after the daemon (see jailopsd).
 #
@@ -143,8 +143,10 @@ jailops_priv_appliance=$(jailops_appliance_args) || err 1 "invalid jailops_appli
 # -p: pid of the helper itself (status and reload use it); -P: pid of the daemon(8) supervisor (rc start, stop and
 # status use it); -R 5: when the helper exits without being stopped, start it again after 5 seconds (no faster: a
 # helper that cannot start would otherwise fill syslog).
-# -log syslog: the audit lines of the helper (one per request of the daemon) go to syslog; under daemon(8) -f stderr is /dev/null.
-command_args="-f -R 5 -p ${helper_pidfile} -P ${pidfile} ${helper} -log syslog -config ${jailops_priv_config} ${jailops_priv_appliance}"
+# -log: the audit lines of the helper go to its own file, root's and mode 0600 (newsyslog rotates it): they name API
+# users, jails and paths, and at one line per request they would flood the console and /var/log/messages, which every
+# local user reads. Under daemon(8) -f stderr is /dev/null.
+command_args="-f -R 5 -p ${helper_pidfile} -P ${pidfile} ${helper} -log /var/log/jailops-priv.log -config ${jailops_priv_config} ${jailops_priv_appliance}"
 # in appliance mode the first start writes priv.conf itself
 [ -n "${jailops_priv_appliance}" ] || required_files="${jailops_priv_config}"
 

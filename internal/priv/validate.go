@@ -284,10 +284,8 @@ func checkAnchor(a string) error {
 	return nil
 }
 
-var pfBanned = regexp.MustCompile(`(?i)^\s*(include|load\s+anchor|set\s|options\s)|\bfile\s+"`)
-
-// checkRuleset refuses rulesets that read other files or change global
-// options. The admin assertion with AdminPolicy.RawPF lifts the refusal.
+// checkRuleset refuses rulesets that make pfctl read a file (always) or change global options (unless the admin
+// assertion comes with AdminPolicy.RawPF): checkPFWords.
 func (c Config) checkRuleset(ctx context.Context, rs string) error {
 	if len(rs) > pfctl.MaxRulesetBytes {
 		return invalid("ruleset larger than %d bytes", pfctl.MaxRulesetBytes)
@@ -295,13 +293,5 @@ func (c Config) checkRuleset(ctx context.Context, rs string) error {
 	if strings.ContainsRune(rs, 0) {
 		return invalid("ruleset contains a NUL byte")
 	}
-	if isAdmin(ctx) && c.Admin.RawPF {
-		return nil
-	}
-	for _, l := range strings.Split(rs, "\n") {
-		if pfBanned.MatchString(l) {
-			return forbidden("ruleset line %q needs the admin assertion", strings.TrimSpace(l))
-		}
-	}
-	return nil
+	return checkPFWords(rs, isAdmin(ctx) && c.Admin.RawPF)
 }

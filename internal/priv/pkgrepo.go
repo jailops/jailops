@@ -33,19 +33,19 @@ func verifyPkg(ctx context.Context, l *Local, args []string) error {
 		// the root of a jail, which is upgraded while it runs: pkg's own trees are checked on every pkg -r, and a link
 		// there names the jail as suspected (the daemon reports it and leaves the jail). The paths of the base are
 		// checked once, before the upgrade (CheckRoot).
-		if err := verifyPkgTree(l, roots[0]); err != nil && api.IsCode(err, api.CodeForbidden) {
+		if err := verifyPkgTree(ctx, roots[0]); err != nil && api.IsCode(err, api.CodeForbidden) {
 			return forbidden("%s%s", SuspectedPrefix, findingOf(err, filepath.Clean(roots[0])))
 		} else if err != nil {
 			return err
 		}
 		return nil
 	}
-	if err := verifyPkgTree(l, roots[0]); err != nil {
+	if err := verifyPkgTree(ctx, roots[0]); err != nil {
 		return err
 	}
 	switch pkgSubcommand(args) {
 	case "install", "upgrade", "delete", "remove", "autoremove":
-		return verifyRootLinks(roots[0])
+		return verifyRootLinks(ctx, roots[0])
 	}
 	return nil
 }
@@ -89,12 +89,12 @@ var untouchedTrees = []string{"usr/local/", "home/", "usr/home/", "srv/"}
 // ROOT/etc/crontab -> a host file put the host file's content into the jail). The links the base ships
 // (shippedRootLinks) are kept; inside untouchedTrees only a link to a directory of the host is refused. A link that
 // stays in the root (etc/unbound -> ../var/unbound) is fine.
-func verifyRootLinks(root string) error {
+func verifyRootLinks(ctx context.Context, root string) error {
 	root = filepath.Clean(root)
 	n := 0
-	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+	err := walkTree(ctx, root, ".", func(e *treeEntry, err error) error {
 		if err != nil {
-			if os.IsNotExist(err) {
+			if errors.Is(err, fs.ErrNotExist) {
 				return nil
 			}
 			return err
@@ -102,21 +102,21 @@ func verifyRootLinks(root string) error {
 		if n++; n > maxRootEntries {
 			return forbidden("pkg -r %s: more than %d entries in the root", root, maxRootEntries)
 		}
-		if d.Type()&fs.ModeSymlink == 0 {
+		if e.mode&fs.ModeSymlink == 0 {
 			return nil
 		}
-		t, err := os.Readlink(p)
+		t, err := readlinkAt(e)
 		if err != nil {
 			return err
 		}
-		rel, _ := filepath.Rel(root, p)
+		rel := e.rel
 		host := t
 		if !filepath.IsAbs(t) {
 			inside := filepath.Join(filepath.Dir(rel), t)
 			if inside != ".." && !strings.HasPrefix(inside, "../") {
 				return nil
 			}
-			host = filepath.Join(filepath.Dir(p), t)
+			host = filepath.Join(root, filepath.Dir(rel), t)
 		}
 		if shippedRootLinks[rel] == t {
 			return nil
@@ -163,7 +163,7 @@ const maxPkgTreeEntries = 200_000
 // verifyPkgTree refuses a root where one of pkgTreeLinks is a symbolic link, or where any entry of the trees of
 // pkgTreeWalk is one. A path that does not exist is fine. The walk does not enter another file system (a volume). The
 // root of a running jail can change after the check (root in the jail): this is a detection, not a bound (security-model.md).
-func verifyPkgTree(l *Local, root string) error {
+func verifyPkgTree(ctx context.Context, root string) error {
 	root = filepath.Clean(root)
 	for _, rel := range pkgTreeLinks {
 		fi, err := os.Lstat(filepath.Join(root, rel))
@@ -177,24 +177,26 @@ func verifyPkgTree(l *Local, root string) error {
 	}
 	n := 0
 	for _, top := range pkgTreeWalk {
-		base := filepath.Join(root, top)
-		if _, err := os.Lstat(base); err != nil && os.IsNotExist(err) {
-			continue
-		}
-		dev := deviceOf(base)
-		err := filepath.WalkDir(base, func(p string, d fs.DirEntry, err error) error {
+		var dev uint64
+		err := walkTree(ctx, root, top, func(e *treeEntry, err error) error {
 			if err != nil {
+				if e.rel == top && errors.Is(err, fs.ErrNotExist) {
+					return fs.SkipAll // a tree that is not there
+				}
 				return err
 			}
-			if d.IsDir() && p != base && deviceOf(p) != dev {
-				return filepath.SkipDir // another file system mounted here (a volume): not the root's
+			if e.rel == top {
+				dev = e.dev
+			} else if e.mode.IsDir() && e.dev != dev {
+				return fs.SkipDir // another file system mounted here (a volume): not the root's
 			}
 			if n++; n > maxPkgTreeEntries {
 				return invalid("pkg -r %s: more than %d entries below %s", root, maxPkgTreeEntries, strings.Join(pkgTreeWalk, ", "))
 			}
-			if d.Type()&fs.ModeSymlink != 0 && !sameDirLink(p) {
-				rel, _ := filepath.Rel(root, p)
-				return forbidden("pkg -r %s: %s is a symbolic link", root, rel)
+			if e.mode&fs.ModeSymlink != 0 {
+				if t, err := readlinkAt(e); err != nil || !sameDirTarget(t) {
+					return forbidden("pkg -r %s: %s is a symbolic link", root, e.rel)
+				}
 			}
 			return nil
 		})
@@ -209,21 +211,11 @@ func verifyPkgTree(l *Local, root string) error {
 	return nil
 }
 
-// deviceOf is the device of the file system p is on, 0 when it cannot be read.
-func deviceOf(p string) uint64 {
-	var st syscall.Stat_t
-	if err := syscall.Lstat(p, &st); err != nil {
-		return 0
-	}
-	return uint64(st.Dev) //nolint:unconvert // the type of Dev differs between systems
-}
-
-// sameDirLink says whether the symbolic link p names a file of its own directory ("bash-5.3.20.pkg" ->
+// sameDirTarget says whether a symbolic link with target t names a file of its own directory ("bash-5.3.20.pkg" ->
 // "bash-5.3.20~1a2b3c.pkg", the links pkg itself makes in its cache, verified with pkg 2.9.2): such a link cannot lead
 // out of the tree, and the entry it names is walked and checked too.
-func sameDirLink(p string) bool {
-	t, err := os.Readlink(p)
-	return err == nil && t != "" && t != "." && t != ".." && !strings.ContainsRune(t, '/')
+func sameDirTarget(t string) bool {
+	return t != "" && t != "." && t != ".." && !strings.ContainsRune(t, '/')
 }
 
 // hardenPkgRoot is the argv of a `pkg -r ROOT` with what keeps the root's own files out of pkg's configuration: pkg

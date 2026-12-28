@@ -380,8 +380,14 @@ func (ss *session) start(parent context.Context, f *Frame, wg *sync.WaitGroup) b
 		ss.s.audit.Log(AuditEvent{Conn: ss.conn, UID: ss.cred.UID, PID: ss.cred.PID, Req: f.ID, Op: f.Op, Admin: admin, Target: target, Outcome: "start"})
 		cio := &callIO{In: &inReader{ctx: ctx, r: r, ss: ss}, Out: &outWriter{ctx: ctx, r: r, ss: ss},
 			ErrOut: &outWriter{ctx: ctx, r: r, ss: ss, ch: "e"}, Ctl: r.ctl,
-			Send: func(m *Frame) error { m.ID = r.id; return ss.fc.write(m) }}
-		res, err := ss.run(ctx, op, f, cio)
+			Send: func(m *Frame) error {
+				if err := ctx.Err(); err != nil {
+					return err // the request was answered: nothing more goes out under its id
+				}
+				m.ID = r.id
+				return ss.fc.write(m)
+			}}
+		res, late, err := ss.runBounded(ctx, op, f, cio)
 		out := &Frame{Kind: KindRes, ID: f.ID}
 		if res != nil && (err == nil || op.stream) {
 			if b, merr := marshalResult(res); merr == nil {
@@ -399,12 +405,57 @@ func (ss *session) start(parent context.Context, f *Frame, wg *sync.WaitGroup) b
 			}
 		}
 		s.audit.Log(ev)
+		if late != nil {
+			// the handler still runs: the request is answered and its slot is free; what it hands back is closed
+			// when it returns
+			ss.reply(out)
+			s.audit.Note("priv.request.abandoned", "conn", ss.conn, "req", f.ID, "op", f.Op)
+			go func() {
+				<-late
+				for _, fl := range cio.Files {
+					fl.Close()
+				}
+				s.audit.Note("priv.request.returned", "conn", ss.conn, "req", f.ID, "op", f.Op, "after", time.Since(started).Round(time.Millisecond).String())
+			}()
+			return
+		}
 		ss.reply(out, cio.Files...)
 		for _, fl := range cio.Files {
 			fl.Close()
 		}
 	}()
 	return true
+}
+
+// abandonAfter is how long a handler may run on after its request ended (its deadline, a cancel, the end of the
+// connection) before the request is answered without it.
+var abandonAfter = 10 * time.Second
+
+// runBounded runs the handler and returns with it, or, when the handler is still running abandonAfter after ctx
+// ended, without it: a channel that is closed when the handler returns, and ctx's error. Every handler ends with its
+// context (no step waits on what a jail or the daemon controls: walkTree, openPlain); this keeps a handler that
+// does not from holding a request slot of the connection, and the connection, until the helper restarts.
+func (ss *session) runBounded(ctx context.Context, op *opDef, f *Frame, cio *callIO) (any, <-chan struct{}, error) {
+	done := make(chan struct{})
+	var res any
+	var err error
+	go func() {
+		defer close(done)
+		res, err = ss.run(ctx, op, f, cio)
+	}()
+	select {
+	case <-done:
+		return res, nil, err
+	case <-ctx.Done():
+	}
+	t := time.NewTimer(abandonAfter)
+	defer t.Stop()
+	select {
+	case <-done:
+		return res, nil, err
+	case <-t.C:
+		return nil, done, ctx.Err()
+	}
 }
 
 func (ss *session) audit(f *Frame, admin, outcome, msg string, d time.Duration) {
@@ -467,6 +518,9 @@ func (ow *outWriter) Write(p []byte) (int, error) {
 		case <-ow.r.window:
 		case <-ow.ctx.Done():
 			return total, ow.ctx.Err()
+		}
+		if err := ow.ctx.Err(); err != nil {
+			return total, err
 		}
 		if err := ow.ss.fc.write(&Frame{Kind: KindData, ID: ow.r.id, Ch: ow.ch, Data: append([]byte(nil), p[:n]...)}); err != nil {
 			return total, err

@@ -185,7 +185,7 @@ func (c *creator) entry(dir *os.Root, name, as string, st fs.FileInfo, depth int
 			return err
 		}
 		defer sub.Close()
-		names, err := readNames(sub)
+		names, err := readNames(sub, c.o.Limits.entries()-c.n) // what is left of the budget of entries
 		if err != nil {
 			return err
 		}
@@ -239,15 +239,23 @@ func (c *creator) entry(dir *os.Root, name, as string, st fs.FileInfo, depth int
 	}
 }
 
-func readNames(d *os.Root) ([]string, error) {
+// readNames reads the names of the directory d, sorted, and at most max of them: a directory with more is
+// ErrTooLarge and is never read whole, so its size does not decide the memory of the reader.
+func readNames(d *os.Root, max int) ([]string, error) {
 	f, err := d.Open(".")
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	names, err := f.Readdirnames(-1)
-	if err != nil {
+	if max < 0 {
+		max = 0
+	}
+	names, err := f.Readdirnames(max + 1)
+	if err != nil && !errors.Is(err, io.EOF) {
 		return nil, err
+	}
+	if len(names) > max {
+		return nil, fmt.Errorf("%w: more than %d entries", ErrTooLarge, max)
 	}
 	sort.Strings(names)
 	return names, nil
@@ -576,7 +584,7 @@ func (x *extractor) sweep(p *os.Root, dir string) {
 		x.swept = map[string]bool{}
 	}
 	x.swept[dir] = true
-	names, err := readNames(p)
+	names, err := readNames(p, x.o.Limits.entries())
 	if err != nil {
 		return
 	}

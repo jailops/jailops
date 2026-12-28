@@ -151,7 +151,9 @@ no source address it may use and nothing is addressed to it. A jail with a link 
 A raw PF fragment in a policy is for the administrator of the host: it needs a global administrator, and the helper loads
 one that stands on an interface other than a jail's link only when the operator set `admin-raw-pf` in `priv.conf`. It is
 rendered after the closing of the host, so it cannot open the host either, and the anchor of one jail never stands on the
-link of another jail.
+link of another jail. pfctl runs as root and would read any file of the host that a ruleset names, so no ruleset reaches it
+with a table read from a file (`file`), another file (`include`), an anchor loaded from a file (`load anchor`) or `set
+fingerprints`, raw fragments included: a fragment carries its tables and rules in its own text, without macros.
 
 **Names.** With one line in `priv.conf` the jails of a project reach each other by name, `postgres.shop.internal`, answered
 by the unbound of the host and limited to the project of the jail that asks: [dns.md](dns.md).

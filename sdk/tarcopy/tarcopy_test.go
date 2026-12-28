@@ -503,3 +503,22 @@ func TestALeftoverOfAKilledWriterIsSweptAtTheNextWrite(t *testing.T) {
 		}
 	}
 }
+
+// A directory is read up to the budget of entries and no further: one with more names is refused, not read whole.
+func TestReadNamesStopsAtTheBudget(t *testing.T) {
+	dir := t.TempDir()
+	for i := 0; i < 50; i++ {
+		os.WriteFile(filepath.Join(dir, fmt.Sprintf("f%02d", i)), nil, 0o644)
+	}
+	r, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if names, err := readNames(r, 10); !errors.Is(err, ErrTooLarge) || names != nil {
+		t.Errorf("50 names with a budget of 10: %d names, %v", len(names), err)
+	}
+	if names, err := readNames(r, 50); err != nil || len(names) != 50 || names[0] != "f00" || names[49] != "f49" {
+		t.Errorf("50 names with a budget of 50: %d names, %v", len(names), err)
+	}
+}

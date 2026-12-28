@@ -98,7 +98,7 @@ fail() {
 	echo "--- last messages" >&2
 	tail -n 40 /var/log/messages >&2 || true
 	echo "--- what the daemon and the helper logged about packages, shells and setups" >&2
-	grep -E 'pkg|shell|setup|bash' /var/log/messages 2>/dev/null | tail -n 200 >&2 || true
+	grep -E 'pkg|shell|setup|bash' /var/log/messages /var/log/jailops-priv.log 2>/dev/null | tail -n 200 >&2 || true
 	exit 1
 }
 check() { # check DESCRIPTION COMMAND...: the command must succeed
@@ -1644,7 +1644,7 @@ enabled | active)
 	expect_refused "the old passphrase opens it no more" $J volume unlock secrets --project demo --passphrase-file "$work/vault.pass"
 	check "the new one does" $J volume unlock secrets --project demo --passphrase-file "$work/new.pass"
 	expect "doctor checks the pool feature" 'volumes.encryption +PASS' $J doctor
-	if grep -rq 'ci-passphrase-0123\|ci-new-passphrase-4567' /var/log/messages /var/db/jailops 2>/dev/null; then fail "a passphrase reached a log or the daemon's files"; fi
+	if grep -rq 'ci-passphrase-0123\|ci-new-passphrase-4567' /var/log/messages /var/log/jailops-priv.log /var/db/jailops 2>/dev/null; then fail "a passphrase reached a log or the daemon's files"; fi
 	expect "a delete shows the sizes and the snapshots read from ZFS" 'vault \([a-z]+\): root [0-9.]+ [KMGT]?i?B, data [0-9.]+ [KMGT]?i?B, [0-9]+ snapshots?; its volumes stay: secrets' $J --dry-run delete vault --project demo
 	expect "-y does not answer the data-loss question" 'confirmation required' sh -c "$J delete -y vault --project demo </dev/null 2>&1; true"
 	check "delete the jail" $J delete --confirm-data-loss vault --project demo

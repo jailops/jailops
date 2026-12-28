@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"syscall"
@@ -79,6 +80,33 @@ func (l *Local) jailRootOf(jail, root string) (*os.Root, error) {
 		return nil, missing("root", "jail root %s is empty", root)
 	}
 	return r, nil
+}
+
+// filesFS are the file systems the files of a jail are on: its datasets (zfs), its volumes and host directories
+// (nullfs) and memory file systems (tmpfs). Below a jail's root there are others: views the kernel makes for whoever
+// reads them (linprocfs, linsysfs, procfs, fdescfs), which for the helper, root of the host, list every process of the
+// host with its program and directories and the helper's own descriptors, not the jail's, and devices (devfs). The
+// files API does not reach them; the jail sees its own view from inside (exec).
+var filesFS = map[string]bool{"zfs": true, "nullfs": true, "tmpfs": true}
+
+// checkFilesFS refuses the path rel of the jail root root when it lies on a mount below the root of a file system
+// that is not one of filesFS, or, with tree (a recursive copy), when such a mount lies below it.
+func checkFilesFS(root, rel string, tree bool) error {
+	table, err := mountTableReader()
+	if err != nil {
+		return api.Errorf(api.CodeInternal, "the mount table cannot be read: %v", err)
+	}
+	root = filepath.Clean(root)
+	p := filepath.Join(root, rel)
+	for _, m := range table {
+		if filesFS[m.typ] || m.mp == root || !within(root, m.mp) {
+			continue
+		}
+		if within(m.mp, p) || tree && within(p, m.mp) {
+			return forbidden("/%s is a %s mount, which the files of a jail do not include: look at it from inside the jail (jailops exec)", strings.TrimPrefix(m.mp, root+"/"), m.typ)
+		}
+	}
+	return nil
 }
 
 // relSegments splits a path below a jail root; "" is the root itself.
@@ -213,6 +241,9 @@ func (l *Local) JailStat(ctx context.Context, q service.JailStatReq) (api.JailFi
 		out.Type = api.FileTypeDir
 		return out, nil
 	}
+	if err := checkFilesFS(q.Root, q.Path, false); err != nil {
+		return out, err
+	}
 	p, err := parentOf(jr, segs[:len(segs)-1], false)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -265,6 +296,9 @@ func (l *Local) JailList(ctx context.Context, q service.JailStatReq) (api.JailFi
 		return api.JailFileList{}, err
 	}
 	defer jr.Close()
+	if err := checkFilesFS(q.Root, q.Path, false); err != nil {
+		return api.JailFileList{}, err
+	}
 	dir, err := parentOf(jr, segs, false)
 	if err != nil {
 		return api.JailFileList{}, copyErr(err)
@@ -333,6 +367,9 @@ func (l *Local) JailGet(ctx context.Context, q service.JailGetReq, out io.Writer
 		return tarcopy.Stats{}, err
 	}
 	defer jr.Close()
+	if err := checkFilesFS(q.Root, q.Path, q.Recursive); err != nil {
+		return tarcopy.Stats{}, err
+	}
 	p, err := parentOf(jr, segs[:len(segs)-1], false)
 	if err != nil {
 		return tarcopy.Stats{}, copyErr(err)
@@ -367,6 +404,9 @@ func (l *Local) JailPut(ctx context.Context, q service.JailPutReq, in io.Reader)
 		return tarcopy.Stats{}, err
 	}
 	defer jr.Close()
+	if err := checkFilesFS(q.Root, q.Path, false); err != nil {
+		return tarcopy.Stats{}, err
+	}
 	dir, err := parentOf(jr, segs, q.Mkdir)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {

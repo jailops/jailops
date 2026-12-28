@@ -52,23 +52,32 @@ func NetworkSpec(s api.NetworkSpec) error {
 	return nil
 }
 
-func ipv4(s api.NetworkSpec) error {
-	n := s.IPv4
-	p, err := netip.ParsePrefix(n.Subnet)
+// Subnet4 checks the IPv4 subnet of a network of jails (the helper applies it to the networks it reads, too).
+func Subnet4(subnet string) (netip.Prefix, error) {
+	p, err := netip.ParsePrefix(subnet)
 	if err != nil || !p.Addr().Is4() || p.Addr().Zone() != "" {
-		return Invalid("ipv4.subnet", "ipv4.subnet %q is not an IPv4 CIDR", n.Subnet)
+		return p, Invalid("ipv4.subnet", "ipv4.subnet %q is not an IPv4 CIDR", subnet)
 	}
 	if p != p.Masked() {
-		return Invalid("ipv4.subnet", "ipv4.subnet %q has host bits set (want %s)", n.Subnet, p.Masked())
+		return p, Invalid("ipv4.subnet", "ipv4.subnet %q has host bits set (want %s)", subnet, p.Masked())
 	}
 	if p.Bits() < 8 || p.Bits() > 30 {
-		return Invalid("ipv4.subnet", "ipv4.subnet prefix length must be between 8 and 30")
+		return p, Invalid("ipv4.subnet", "ipv4.subnet prefix length must be between 8 and 30")
 	}
 	// A network of jails is a unicast network of ordinary addresses: not "this network" (0/8), loopback, link-local,
 	// multicast or the reserved class E (224/3): the reject route of the subnet would blackhole traffic that means
 	// something else, and the jails would be given addresses that are not theirs to use.
 	if a := p.Addr(); a.IsMulticast() || a.IsLoopback() || a.IsLinkLocalUnicast() || a.As4()[0] == 0 || a.As4()[0] >= 224 {
-		return Invalid("ipv4.subnet", "ipv4.subnet %q is not a network for jails: use a private range (10/8, 172.16/12, 192.168/16, 100.64/10) or a range that is routed to this host", n.Subnet)
+		return p, Invalid("ipv4.subnet", "ipv4.subnet %q is not a network for jails: use a private range (10/8, 172.16/12, 192.168/16, 100.64/10) or a range that is routed to this host", subnet)
+	}
+	return p, nil
+}
+
+func ipv4(s api.NetworkSpec) error {
+	n := s.IPv4
+	p, err := Subnet4(n.Subnet)
+	if err != nil {
+		return err
 	}
 	gw, err := addr("ipv4.gateway", n.Gateway)
 	if err != nil || !gw.Is4() {
@@ -126,26 +135,36 @@ var (
 	uniqueLocal6   = netip.MustParsePrefix("fc00::/7")
 )
 
-func ipv6(s api.NetworkSpec) error {
-	n := s.IPv6
-	p, err := netip.ParsePrefix(n.Subnet)
+// Subnet6 checks the IPv6 prefix of a network of jails, with the NDP proxy or without (the helper applies it to the
+// networks it reads, too).
+func Subnet6(subnet string, ndpProxy bool) (netip.Prefix, error) {
+	p, err := netip.ParsePrefix(subnet)
 	if err != nil || !p.Addr().Is6() || p.Addr().Is4In6() || p.Addr().Zone() != "" {
-		return Invalid("ipv6.subnet", "ipv6.subnet %q is not an IPv6 CIDR", n.Subnet)
+		return p, Invalid("ipv6.subnet", "ipv6.subnet %q is not an IPv6 CIDR", subnet)
 	}
 	if p != p.Masked() {
-		return Invalid("ipv6.subnet", "ipv6.subnet %q has host bits set (want %s)", n.Subnet, p.Masked())
+		return p, Invalid("ipv6.subnet", "ipv6.subnet %q has host bits set (want %s)", subnet, p.Masked())
 	}
 	// What the NDP proxy cannot serve is refused here, not when the first jail starts: the helper accepts prefixes of
 	// /48 to /120.
 	lo, hi := ipam.RoutedSubnetMin6, ipam.SubnetMax6
-	if n.NDPProxy {
+	if ndpProxy {
 		lo, hi = ipam.ProxySubnetMin6, ipam.ProxyApproveMax6
 	}
 	if p.Bits() < lo || p.Bits() > hi {
-		return Invalid("ipv6.subnet", "ipv6.subnet prefix length must be between %d and %d", lo, hi)
+		return p, Invalid("ipv6.subnet", "ipv6.subnet prefix length must be between %d and %d", lo, hi)
 	}
 	if !globalUnicast6.Contains(p.Addr()) && !uniqueLocal6.Contains(p.Addr()) {
-		return Invalid("ipv6.subnet", "ipv6.subnet %q must be a global (2000::/3) or unique-local (fc00::/7) network", n.Subnet)
+		return p, Invalid("ipv6.subnet", "ipv6.subnet %q must be a global (2000::/3) or unique-local (fc00::/7) network", subnet)
+	}
+	return p, nil
+}
+
+func ipv6(s api.NetworkSpec) error {
+	n := s.IPv6
+	p, err := Subnet6(n.Subnet, n.NDPProxy)
+	if err != nil {
+		return err
 	}
 	if n.Assignment != "" && n.Assignment != api.AssignSequential && n.Assignment != api.AssignRandom {
 		return Invalid("ipv6.assignment", "ipv6.assignment %q must be %s or %s", n.Assignment, api.AssignSequential, api.AssignRandom)

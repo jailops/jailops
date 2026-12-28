@@ -3,11 +3,15 @@ package priv
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"log/syslog"
+	"os"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 )
 
@@ -30,14 +34,70 @@ func NewAuditor(w io.Writer) *Auditor {
 	}))}
 }
 
-// NewSyslogAuditor logs JSON lines to syslog (facility auth, tag tag).
-// UNVERIFIED on FreeBSD: the syslog socket path and the tag in the line.
+// NewSyslogAuditor logs JSON lines to syslog with the facility authpriv and the level info: FreeBSD's syslog.conf
+// writes them to /var/log/auth.log (mode 0600), not to the console and not to /var/log/messages, which every local
+// user may read. The lines name API users, jails, datasets and paths.
 func NewSyslogAuditor(tag string) (*Auditor, error) {
-	w, err := syslog.New(syslog.LOG_NOTICE|syslog.LOG_AUTH, tag)
+	w, err := syslog.New(syslog.LOG_INFO|syslog.LOG_AUTHPRIV, tag)
 	if err != nil {
 		return nil, err
 	}
 	return NewAuditor(w), nil
+}
+
+// DefaultAuditFile is the helper's own audit log (rc.d: -log): root's, mode 0600, outside the datasets of JailOps, so
+// that the daemon can neither read nor remove it. newsyslog rotates it (packaging/newsyslog.conf).
+const DefaultAuditFile = "/var/log/jailops-priv.log"
+
+// NewFileAuditor logs JSON lines to the file path, appended to and kept at mode 0600. A file newsyslog moved away is
+// noticed at the next line, which goes to a new file at path.
+func NewFileAuditor(path string) (*Auditor, error) {
+	w := &auditFile{path: path}
+	if err := w.open(); err != nil {
+		return nil, err
+	}
+	return NewAuditor(w), nil
+}
+
+type auditFile struct {
+	mu   sync.Mutex
+	path string
+	f    *os.File
+	fi   os.FileInfo
+}
+
+func (a *auditFile) open() error {
+	f, err := os.OpenFile(a.path, os.O_WRONLY|os.O_APPEND|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return err
+	}
+	fi, err := f.Stat()
+	if err == nil && !fi.Mode().IsRegular() {
+		err = fmt.Errorf("%s is not a regular file", a.path)
+	}
+	if err == nil {
+		err = f.Chmod(0o600)
+	}
+	if err != nil {
+		f.Close()
+		return err
+	}
+	if a.f != nil {
+		a.f.Close()
+	}
+	a.f, a.fi = f, fi
+	return nil
+}
+
+func (a *auditFile) Write(p []byte) (int, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if fi, err := os.Lstat(a.path); err != nil || !os.SameFile(fi, a.fi) {
+		if err := a.open(); err != nil {
+			return 0, err
+		}
+	}
+	return a.f.Write(p)
 }
 
 // discardAuditor drops everything (tests).
@@ -57,9 +117,31 @@ type AuditEvent struct {
 	Dur     time.Duration
 }
 
-// Log writes the event.
+// readOps are the operations that only look at the host, and readPrograms the commands of run.exec whose rules accept
+// only forms that read (CommandRules). The reconcile loop runs them all the time, and a line for each would bury what
+// changed: their successes are not logged; a refusal or a failure is.
+var (
+	readOps = map[string]bool{
+		OpZFSList: true, OpZFSGet: true, OpZFSExists: true, OpZFSHolds: true, OpZFSWritten: true, OpZFSGUID: true,
+		OpZFSClones: true, OpZFSOrigin: true, OpZFSListPools: true, OpZFSActiveFeatures: true,
+		OpJailList: true, OpJailGet: true, OpPFValidate: true, OpPFRead: true, OpPFTableShow: true,
+		OpNetList: true, OpNetIPv6Forwarding: true, OpFSRead: true, OpFSListLogs: true, OpMountsStale: true, OpStorageList: true,
+		OpHostIdentityRead: true, OpHostSnapshotList: true, OpHostFirewallRead: true, OpHostPendingRead: true, OpSysctl: true,
+	}
+	readPrograms = map[string]bool{"pfctl": true, "kldstat": true, "uname": true, "freebsd-version": true, "netstat": true, "rctl": true}
+)
+
+// quiet says whether an event is the start or the success of a request that only reads.
+func quiet(ev AuditEvent) bool {
+	if ev.Outcome != "start" && ev.Outcome != "ok" {
+		return false
+	}
+	return readOps[ev.Op] || ev.Op == OpRun && readPrograms[ev.Target["name"]]
+}
+
+// Log writes the event; the start and the success of a request that only reads are left out (quiet).
 func (a *Auditor) Log(ev AuditEvent) {
-	if a == nil {
+	if a == nil || quiet(ev) {
 		return
 	}
 	attrs := []any{

@@ -319,7 +319,7 @@ func TestPFRules(t *testing.T) {
 	cfg := e.cfg
 	cfg.Admin.RawPF = true
 	l2, _ := NewLocal(cfg, Deps{PF: e.pf}, WithoutChown())
-	raw := "table <t> file \"/usr/local/etc/jailops/t\"\n"
+	raw := "set skip on lo0\n"
 	if err := l2.PF().Load(ctx, "jailops/web", raw); err == nil {
 		t.Error("raw ruleset without admin")
 	}

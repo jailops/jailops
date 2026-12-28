@@ -41,7 +41,8 @@ a fixed list of typed operations: ZFS datasets and snapshots below the storage
 roots and the keys of encrypted jail volumes (the passphrase on standard input),
 jails, the epair interfaces of jails, pf anchors, a few sysctls, downloads of
 images and the files the daemon may read.
-Everything else is refused, and every request is written to the audit log.
+Everything else is refused, and every request that changes something, is
+refused or fails is written to the audit log.
 The daemon connects over a unix socket owned by root and the group
 .Sy jailops ,
 mode 0660; only the configured users and groups may connect.
@@ -270,10 +271,25 @@ gateway, a resolver, loopback, link-local or multicast (repeatable).
 Without it, or
 .Fl admin-routes ,
 such routes are refused.
-.It Fl log Ar stderr | syslog
-The audit log destination.
+.It Fl log Ar stderr | syslog | path
+The audit log destination: standard error, syslog with the facility
+.Sy authpriv
+and the level
+.Sy info
+(which the stock
+.Xr syslog.conf 5
+writes to
+.Pa /var/log/auth.log ) ,
+or the file at the absolute
+.Ar path ,
+kept at mode 0600 and opened again when
+.Xr newsyslog 8
+moved it away.
 Default stderr, or syslog with
 .Fl daemon .
+The lines name API users, jails, datasets and paths: a request that changes
+something has one when it starts and one when it ends, every refusal and
+failure has one, and a request that only reads leaves none when it succeeds.
 .It Fl pidfile Ar path
 Write the process id here.
 .It Fl daemon
@@ -290,13 +306,15 @@ The rc.d script
 runs the helper under
 .Xr daemon 8
 with
-.Fl log Ar syslog ;
+.Fl log Pa /var/log/jailops-priv.log
+(root only, rotated by
+.Xr newsyslog 8 ) ;
 it requires
 .Sy zfs ,
 .Sy jailops_revert
 and
 .Sy syslogd
-(the audit lines go to syslog) and runs before
+(the commands of the first start of an appliance go to syslog) and runs before
 .Sy jailopsd ,
 which stops before it at shutdown.
 .Xr daemon 8
@@ -417,6 +435,8 @@ The pid of the helper under rc.d.
 The pid of its
 .Xr daemon 8
 supervisor, which the rc.d script starts and stops.
+.It Pa /var/log/jailops-priv.log
+The audit log under rc.d (mode 0600).
 .It Pa /usr/local/etc/jailops/jails
 The rendered jail.conf files.
 .It Pa /usr/local/libexec/jailops-priv

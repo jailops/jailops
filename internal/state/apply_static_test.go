@@ -289,7 +289,6 @@ var objectsReaders = map[string]string{
 	"internal/priv/netops.go storedNetworks":             "the helper lists the stored networks",
 	"internal/priv/pfifaces.go networkUplinks":           "the uplinks of the stored networks, for the pf interface check",
 	"internal/priv/dnsunbound.go addStoredNetworks":      "the names for the resolver: the networks and the projects that own them",
-	"internal/priv/netops.go checkRejectRoute":           "a reject route is accepted only inside a stored network",
 	"internal/priv/dnsunbound.go DropStaleResolverAddrs": "reads the stored networks to learn which resolver addresses are still wanted",
 	"internal/daemon/staterestore.go objectsInUse":       "counts the stored objects to refuse a restore over a host in use",
 }

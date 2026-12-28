@@ -573,7 +573,7 @@ func TestPkgTreeBounds(t *testing.T) {
 		os.WriteFile(filepath.Join(repos, "jailops.conf"), []byte("jailops: {\n  url: \"pkg+https://pkg.FreeBSD.org/${ABI}/base_release_1\",\n  mirror_type: \"srv\",\n  signature_type: \"fingerprints\",\n  fingerprints: \"/usr/share/keys/pkgbase-${VERSION_MAJOR}\",\n  enabled: yes\n}\n"), 0o600)
 		return
 	}
-	check := func(root string) error { return verifyPkgTree(nil, root) }
+	check := func(root string) error { return verifyPkgTree(context.Background(), root) }
 	for _, rel := range pkgTreeLinks {
 		root, _, _ := mk("l" + strings.NewReplacer("/", "_", ".", "_").Replace(rel))
 		target := t.TempDir()
@@ -657,7 +657,7 @@ func TestPkgRootLinksOut(t *testing.T) {
 	// the jail's own links where no base package installs, to files and to nothing
 	os.Symlink("/srv/app/current", filepath.Join(root, "usr/local/www/app"))
 	os.Symlink(hostFile, filepath.Join(root, "home/ann/notes"))
-	if err := verifyRootLinks(root); err != nil {
+	if err := verifyRootLinks(context.Background(), root); err != nil {
 		t.Fatalf("a root as FreeBSD ships it: %v", err)
 	}
 	for _, tc := range []struct{ link, target string }{
@@ -681,7 +681,7 @@ func TestPkgRootLinksOut(t *testing.T) {
 		if err := os.Symlink(tc.target, p); err != nil {
 			t.Fatal(err)
 		}
-		if err := verifyRootLinks(root); err == nil || !strings.Contains(err.Error(), tc.link+" is a symbolic link out of the root") {
+		if err := verifyRootLinks(context.Background(), root); err == nil || !strings.Contains(err.Error(), tc.link+" is a symbolic link out of the root") {
 			t.Errorf("%s -> %s: %v", tc.link, tc.target, err)
 		}
 		os.Remove(p)

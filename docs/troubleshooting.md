@@ -251,8 +251,9 @@ Linux here.
 
 ## Logs
 
-`jailopsd` and `jailops-priv` log to syslog (`/var/log/messages`) under rc; the helper writes an audit line per request
-(`priv.request`, with the operation, the outcome and the user id; the daemon's pid is not recorded). `jailops audit` shows the
+`jailopsd` logs to syslog (`/var/log/messages`) under rc. The helper writes its audit lines to `/var/log/jailops-priv.log`
+(root only): one per request that changes something and per refusal or failure (`priv.request`, with the operation, the
+outcome and the user id; the daemon's pid is not recorded); the reads the daemon repeats leave no line when they succeed. `jailops audit` shows the
 daemon's own audit log, and `jailops op list` / `jailops events` show operations and events. Set `log.level: debug` in
 `jailopsd.yaml` for more.
 

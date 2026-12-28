@@ -46,7 +46,7 @@ func (l *Local) AuditRoot(ctx context.Context, q RootAuditReq) (jailaudit.Facts,
 	for _, f := range q.Files {
 		paths = append(paths, f.Path)
 	}
-	found, err := rootFindings(l, root, paths)
+	found, err := rootFindings(ctx, l, root, paths)
 	if err != nil {
 		return jailaudit.Facts{}, err
 	}
@@ -85,7 +85,7 @@ func (l *Local) AuditRoot(ctx context.Context, q RootAuditReq) (jailaudit.Facts,
 			out.OwnersRead = true
 		}
 	}
-	if err := walkRoot(ctx, jr, base, owners, &out); err != nil {
+	if err := walkRoot(ctx, root, base, owners, &out); err != nil {
 		return jailaudit.Facts{}, err
 	}
 	budget := int64(jailaudit.MaxHashTotal)
@@ -215,7 +215,7 @@ func readDirNames(jr *os.Root, rel string) ([]string, error) {
 	if fi, err := jr.Lstat(rel); err != nil || !fi.IsDir() {
 		return nil, err
 	}
-	d, err := jr.Open(rel)
+	d, err := jr.OpenFile(rel, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) // a FIFO swapped in fails, never waits
 	if err != nil {
 		return nil, err
 	}
@@ -305,18 +305,14 @@ func readIDs(jr *os.Root, rel string) (map[uint32]bool, bool) {
 // jailOwners are the uids of the jail's accounts and the gids of its groups.
 type jailOwners struct{ uids, gids map[uint32]bool }
 
-// unowned says what of fi's owner and group the jail does not have ("" when it has both).
-func (o *jailOwners) unowned(fi fs.FileInfo) string {
-	st, ok := fi.Sys().(*syscall.Stat_t)
-	if !ok {
-		return ""
-	}
+// unowned says what of an entry's owner and group the jail does not have ("" when it has both).
+func (o *jailOwners) unowned(uid, gid uint32) string {
 	var miss []string
-	if !o.uids[st.Uid] {
-		miss = append(miss, "uid "+strconv.FormatUint(uint64(st.Uid), 10))
+	if !o.uids[uid] {
+		miss = append(miss, "uid "+strconv.FormatUint(uint64(uid), 10))
 	}
-	if !o.gids[st.Gid] {
-		miss = append(miss, "gid "+strconv.FormatUint(uint64(st.Gid), 10))
+	if !o.gids[gid] {
+		miss = append(miss, "gid "+strconv.FormatUint(uint64(gid), 10))
 	}
 	return strings.Join(miss, ", ")
 }
@@ -329,13 +325,11 @@ const maxTmpDirs = 64
 // walk: the regular files with the set-user-ID or set-group-ID bit that are not among base, the directories anyone may
 // write to without the sticky bit, the regular files anyone may write to outside a directory with the sticky bit that
 // anyone may write to (/tmp, /var/tmp), and with owners the files and directories whose owner or group the jail does
-// not have. A mount point below the root (a volume, devfs) is not looked at, nor anything under it.
-func walkRoot(ctx context.Context, jr *os.Root, base map[string]bool, owners *jailOwners, out *jailaudit.Facts) error {
-	top, err := jr.Lstat(".")
-	if err != nil {
-		return mapFSErr(err)
-	}
-	dev, _ := devOf(top)
+// not have. A mount point below the root (a volume, devfs) is not looked at, nor anything under it. The walk never
+// waits on the jail and holds a bounded number of names (walkTree); past MaxWalk entries or maxWalkDepth levels it
+// stops and says so (SetIDCut).
+func walkRoot(ctx context.Context, root string, base map[string]bool, owners *jailOwners, out *jailaudit.Facts) error {
+	var dev uint64
 	var tmpDirs []string
 	underTmp := func(p string) bool {
 		for _, d := range tmpDirs {
@@ -353,35 +347,24 @@ func walkRoot(ctx context.Context, jr *os.Root, base map[string]bool, owners *ja
 		}
 	}
 	n := 0
-	err = fs.WalkDir(jr.FS(), ".", func(p string, d fs.DirEntry, err error) error {
+	err := walkTree(ctx, root, ".", func(e *treeEntry, err error) error {
 		if err != nil {
-			return nil // a directory that cannot be read is skipped
+			if e.rel == "." {
+				return mapFSErr(err)
+			}
+			return nil // what cannot be looked at or read is skipped
 		}
 		if n++; n > jailaudit.MaxWalk {
 			out.SetIDCut = true
 			return fs.SkipAll
 		}
-		if n%4096 == 0 && ctx.Err() != nil {
-			return ctx.Err()
-		}
-		regular := d.Type().IsRegular()
-		if !d.IsDir() && !regular && owners == nil {
-			return nil
-		}
-		fi, err := d.Info()
-		if err != nil {
-			if d.IsDir() {
-				return fs.SkipDir
-			}
-			return nil
-		}
-		abs := path.Clean("/" + p)
-		mode := fi.Mode()
-		if d.IsDir() {
-			if p != "." {
-				if dd, _ := devOf(fi); dd != dev {
-					return fs.SkipDir // another file system mounted here: a volume, devfs
-				}
+		mode := e.mode
+		abs := path.Clean("/" + e.rel)
+		if mode.IsDir() {
+			if e.rel == "." {
+				dev = e.dev
+			} else if e.dev != dev {
+				return fs.SkipDir // another file system mounted here: a volume, devfs
 			}
 			if mode.Perm()&0o002 != 0 {
 				if mode&fs.ModeSticky == 0 {
@@ -392,11 +375,11 @@ func walkRoot(ctx context.Context, jr *os.Root, base map[string]bool, owners *ja
 			}
 		}
 		if owners != nil {
-			if miss := owners.unowned(fi); miss != "" {
+			if miss := owners.unowned(e.uid, e.gid); miss != "" {
 				add(&out.Unowned, &out.UnownedMore, jailaudit.MaxListed, abs+" ("+miss+")")
 			}
 		}
-		if !regular {
+		if !mode.IsRegular() {
 			return nil
 		}
 		if mode.Perm()&0o002 != 0 && !underTmp(abs) {
@@ -407,6 +390,13 @@ func walkRoot(ctx context.Context, jr *os.Root, base map[string]bool, owners *ja
 		}
 		return nil
 	})
+	for _, l := range [][]string{out.SetID, out.WorldDirs, out.WorldFiles, out.Unowned} {
+		sort.Strings(l) // the walk goes in the order of the directories, the answer does not
+	}
+	if errors.Is(err, errWalkDeep) {
+		out.SetIDCut = true
+		return nil
+	}
 	return err
 }
 

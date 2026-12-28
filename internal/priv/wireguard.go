@@ -3,6 +3,7 @@ package priv
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"io/fs"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 
+	"golang.org/x/crypto/curve25519"
 	"jailops.net/jailops/internal/render"
 	"jailops.net/jailops/internal/sys/ifconfig"
 	"jailops.net/jailops/internal/sys/wgtool"
@@ -23,8 +25,8 @@ import (
 // WireGuard. The helper creates and configures the WireGuard interfaces of the daemon's WireGuard objects and keeps
 // their secrets. Each object has a directory <wireguard-dir>/<name> (root, mode 0700) holding
 //
-//	private.key       the interface's private key (0600), made with `wg genkey` or taken from a join token
-//	public.key        its public key
+//	private.key       the interface's private key (0600), made with `wg genkey` or taken from a join token; its
+//	                  public key is computed from it wherever it is needed (wgPublicKey), never kept apart
 //	iface             the name of the interface the helper created for the object: the proof that it is JailOps's
 //	psk/<id>.psk      the preshared key of one peer (0600); id is derived from the peer's public key
 //
@@ -51,7 +53,6 @@ const (
 
 const (
 	wgPrivFile  = "private.key"
-	wgPubFile   = "public.key"
 	wgIfaceFile = "iface"
 	wgPSKDir    = "psk"
 	wgConfFile  = ".syncconf"
@@ -261,6 +262,22 @@ func wgWrite(r *os.Root, name string, data []byte) error {
 	return nil
 }
 
+// wgPublicKey is the public key of a private key (X25519 with the base point, what `wg pubkey` computes). The helper
+// keeps only the private key and computes the public one wherever it needs it, so the two never disagree: a public
+// key in a file of its own was one more write, and a crash or a full disk between the two writes of a rotation left
+// it naming the key before, which peers were then given.
+func wgPublicKey(priv string) (string, error) {
+	k, err := base64.StdEncoding.DecodeString(priv)
+	if err != nil || len(k) != curve25519.ScalarSize {
+		return "", api.Errorf(api.CodeInternal, "the private key is not a WireGuard key")
+	}
+	pub, err := curve25519.X25519(k, curve25519.Basepoint)
+	if err != nil {
+		return "", api.Errorf(api.CodeInternal, "the public key: %v", err)
+	}
+	return base64.StdEncoding.EncodeToString(pub), nil
+}
+
 // wgRead reads a small file of the object; a missing file is "".
 func wgRead(r *os.Root, name string) (string, error) {
 	b, err := r.ReadFile(name)
@@ -309,28 +326,16 @@ func (l *Local) WGKeys(ctx context.Context, q wireguard.KeysReq) (wireguard.Keys
 	if err != nil {
 		return wireguard.KeysRes{}, err
 	}
-	if priv != "" && !q.Rotate {
-		if pub, err := wgRead(r, wgPubFile); err == nil && wireguard.ValidKey(pub) {
-			return wireguard.KeysRes{PublicKey: pub}, nil
-		}
-		pub, err := t.PubKey(ctx, priv)
-		if err != nil {
+	if priv == "" || q.Rotate {
+		if priv, err = t.GenKey(ctx); err != nil {
 			return wireguard.KeysRes{}, err
 		}
-		return wireguard.KeysRes{PublicKey: pub}, wgWrite(r, wgPubFile, []byte(pub+"\n"))
+		if err := wgWrite(r, wgPrivFile, []byte(priv+"\n")); err != nil {
+			return wireguard.KeysRes{}, err
+		}
 	}
-	priv, err = t.GenKey(ctx)
-	if err != nil {
-		return wireguard.KeysRes{}, err
-	}
-	pub, err := t.PubKey(ctx, priv)
-	if err != nil {
-		return wireguard.KeysRes{}, err
-	}
-	if err := wgWrite(r, wgPrivFile, []byte(priv+"\n")); err != nil {
-		return wireguard.KeysRes{}, err
-	}
-	return wireguard.KeysRes{PublicKey: pub}, wgWrite(r, wgPubFile, []byte(pub+"\n"))
+	pub, err := wgPublicKey(priv)
+	return wireguard.KeysRes{PublicKey: pub}, err
 }
 
 // WGPeerKeys implements wireguard.Host.
@@ -403,14 +408,11 @@ func (l *Local) WGImport(ctx context.Context, q wireguard.ImportReq) (wireguard.
 		}
 		return wireguard.KeysRes{}, err
 	}
-	pub, err := l.wgTool().PubKey(ctx, q.PrivateKey)
+	pub, err := wgPublicKey(q.PrivateKey)
 	if err != nil {
 		return wireguard.KeysRes{}, err
 	}
 	if err := wgWrite(r, wgPrivFile, []byte(q.PrivateKey+"\n")); err != nil {
-		return wireguard.KeysRes{}, err
-	}
-	if err := wgWrite(r, wgPubFile, []byte(pub+"\n")); err != nil {
 		return wireguard.KeysRes{}, err
 	}
 	if q.PresharedKey != "" {
@@ -446,7 +448,7 @@ func (l *Local) WGApply(ctx context.Context, q wireguard.ApplyReq) (wireguard.Ap
 	if !wireguard.ValidKey(priv) {
 		return wireguard.ApplyRes{}, api.Errorf(api.CodeNotFound, "wireguard %q has no key on this host", q.Name)
 	}
-	pub, err := wgRead(r, wgPubFile)
+	pub, err := wgPublicKey(priv)
 	if err != nil {
 		return wireguard.ApplyRes{}, err
 	}
@@ -615,32 +617,9 @@ func (l *Local) checkWGRoutes(ctx context.Context, t wgtool.Tool, q wireguard.Ap
 	if isAdmin(ctx) && l.cfg.Admin.Routes {
 		return nil
 	}
-	type held struct {
-		addr netip.Addr
-		what string
-	}
-	var host []held
-	for _, i := range ifs {
-		if i.Name == q.Iface {
-			continue
-		}
-		for _, p := range slices.Concat(i.Inet, i.Inet6) {
-			if !slices.Contains(q.Addresses, p) {
-				host = append(host, held{p.Addr().WithZone(""), "an address of " + i.Name})
-			}
-		}
-	}
-	for _, g := range t.DefaultGateways(ctx) {
-		host = append(host, held{g, "the default gateway"})
-	}
-	if b, err := os.ReadFile(l.etcPath("resolv.conf")); err == nil {
-		ns, _, _ := parseResolv(string(b))
-		for _, n := range ns {
-			if a, err := netip.ParseAddr(n); err == nil {
-				host = append(host, held{a.WithZone(""), "a resolver"})
-			}
-		}
-	}
+	host := l.hostHeld(ctx, ifs, func(i ifconfig.Iface, p netip.Prefix) bool {
+		return i.Name != q.Iface && !slices.Contains(q.Addresses, p)
+	})
 	for _, r := range q.Routes {
 		if slices.ContainsFunc(l.cfg.WireGuardRoutes, func(p netip.Prefix) bool { return inside(r, p) }) {
 			continue
