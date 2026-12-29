@@ -22,7 +22,7 @@ stop_cmd=":"
 
 jailops_revert_start()
 {
-	/usr/local/libexec/jailops-priv -log syslog -config ${jailops_priv_config} revert-pending
+	/usr/local/libexec/jailops-priv -log /var/log/jailops-priv.log -config ${jailops_priv_config} revert-pending
 }
 
 load_rc_config $name

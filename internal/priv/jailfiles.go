@@ -1,14 +1,18 @@
 package priv
 
 import (
+	"archive/tar"
 	"bufio"
 	"context"
 	"errors"
 	"io"
 	"io/fs"
 	"os"
+	"path"
+	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 
 	"jailops.net/jailops/internal/service"
@@ -79,6 +83,97 @@ func (l *Local) jailRootOf(jail, root string) (*os.Root, error) {
 		return nil, missing("root", "jail root %s is empty", root)
 	}
 	return r, nil
+}
+
+// filesFS are the file systems the files of a jail are on: its datasets (zfs), its volumes and host directories
+// (nullfs) and memory file systems (tmpfs). Below a jail's root there are others: views the kernel makes for whoever
+// reads them (linprocfs, linsysfs, procfs, fdescfs), which for the helper, root of the host, list every process of the
+// host with its program and directories and the helper's own descriptors, not the jail's, and devices (devfs). The
+// files API does not reach them; the jail sees its own view from inside (exec).
+var filesFS = map[string]bool{"zfs": true, "nullfs": true, "tmpfs": true}
+
+// checkFilesFS refuses the path rel of the jail root root when it lies on a mount below the root of a file system
+// that is not one of filesFS, or, with tree (a recursive copy), when such a mount lies below it.
+func checkFilesFS(root, rel string, tree bool) error {
+	table, err := mountTableReader()
+	if err != nil {
+		return api.Errorf(api.CodeInternal, "the mount table cannot be read: %v", err)
+	}
+	root = filepath.Clean(root)
+	p := filepath.Join(root, rel)
+	for _, m := range table {
+		if filesFS[m.typ] || m.mp == root || !within(root, m.mp) {
+			continue
+		}
+		if within(m.mp, p) || tree && within(p, m.mp) {
+			return forbidden("/%s is a %s mount, which the files of a jail do not include: look at it from inside the jail (jailops exec)", strings.TrimPrefix(m.mp, root+"/"), m.typ)
+		}
+	}
+	return nil
+}
+
+// foreignBelow are the mounts below the directory rel of the jail root root whose file system is not one of filesFS, as
+// paths relative to that directory: what a copy into the directory must not write through.
+func foreignBelow(root, rel string) ([]string, error) {
+	table, err := mountTableReader()
+	if err != nil {
+		return nil, api.Errorf(api.CodeInternal, "the mount table cannot be read: %v", err)
+	}
+	root = filepath.Clean(root)
+	dir := filepath.Join(root, rel)
+	var out []string
+	for _, m := range table {
+		if filesFS[m.typ] || m.mp == dir || !within(dir, m.mp) {
+			continue
+		}
+		out = append(out, strings.TrimPrefix(m.mp, dir+"/"))
+	}
+	return out, nil
+}
+
+// refuseThrough passes the tar stream in on, entry by entry, and ends it with a refusal at the first entry whose name lies
+// on or below one of the paths of foreign (foreignBelow): a copy into a jail's root, or into its compat tree, writes
+// through no path of the archive into linprocfs, devfs and the like. stop ends the copy early (the reader of the result
+// stopped reading); refused is the refusal once the copy ended, nil when there was none.
+func refuseThrough(in io.Reader, foreign []string) (out io.Reader, stop func(), refused func() error) {
+	pr, pw := io.Pipe()
+	var mu sync.Mutex
+	var refusal error
+	go func() {
+		tr, tw := tar.NewReader(in), tar.NewWriter(pw)
+		for {
+			h, err := tr.Next()
+			if errors.Is(err, io.EOF) {
+				pw.CloseWithError(tw.Close())
+				return
+			}
+			if err != nil {
+				pw.CloseWithError(err)
+				return
+			}
+			name := path.Clean(strings.TrimPrefix(h.Name, "./"))
+			for _, f := range foreign {
+				if name == f || strings.HasPrefix(name, f+"/") {
+					mu.Lock()
+					refusal = forbidden("/%s is a mount of a file system the files of a jail do not include: nothing is copied into it", f)
+					mu.Unlock()
+					pw.CloseWithError(refusal)
+					return
+				}
+			}
+			if err := tw.WriteHeader(h); err != nil {
+				pw.CloseWithError(err)
+				return
+			}
+			if _, err := io.Copy(tw, tr); err != nil {
+				pw.CloseWithError(err)
+				return
+			}
+		}
+	}()
+	stop = func() { pr.CloseWithError(io.ErrClosedPipe) }
+	// the refusal is set before the pipe ends, so the copy that ended on it sees it
+	return pr, stop, func() error { mu.Lock(); defer mu.Unlock(); return refusal }
 }
 
 // relSegments splits a path below a jail root; "" is the root itself.
@@ -213,6 +308,9 @@ func (l *Local) JailStat(ctx context.Context, q service.JailStatReq) (api.JailFi
 		out.Type = api.FileTypeDir
 		return out, nil
 	}
+	if err := checkFilesFS(q.Root, q.Path, false); err != nil {
+		return out, err
+	}
 	p, err := parentOf(jr, segs[:len(segs)-1], false)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -265,6 +363,9 @@ func (l *Local) JailList(ctx context.Context, q service.JailStatReq) (api.JailFi
 		return api.JailFileList{}, err
 	}
 	defer jr.Close()
+	if err := checkFilesFS(q.Root, q.Path, false); err != nil {
+		return api.JailFileList{}, err
+	}
 	dir, err := parentOf(jr, segs, false)
 	if err != nil {
 		return api.JailFileList{}, copyErr(err)
@@ -333,6 +434,9 @@ func (l *Local) JailGet(ctx context.Context, q service.JailGetReq, out io.Writer
 		return tarcopy.Stats{}, err
 	}
 	defer jr.Close()
+	if err := checkFilesFS(q.Root, q.Path, q.Recursive); err != nil {
+		return tarcopy.Stats{}, err
+	}
 	p, err := parentOf(jr, segs[:len(segs)-1], false)
 	if err != nil {
 		return tarcopy.Stats{}, copyErr(err)
@@ -367,6 +471,9 @@ func (l *Local) JailPut(ctx context.Context, q service.JailPutReq, in io.Reader)
 		return tarcopy.Stats{}, err
 	}
 	defer jr.Close()
+	if err := checkFilesFS(q.Root, q.Path, false); err != nil {
+		return tarcopy.Stats{}, err
+	}
 	dir, err := parentOf(jr, segs, q.Mkdir)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -378,10 +485,23 @@ func (l *Local) JailPut(ctx context.Context, q service.JailPutReq, in io.Reader)
 	if dir != jr {
 		defer dir.Close()
 	}
+	foreign, err := foreignBelow(q.Root, q.Path)
+	if err != nil {
+		return tarcopy.Stats{}, err
+	}
+	refused := func() error { return nil }
+	if len(foreign) > 0 {
+		var stop func()
+		in, stop, refused = refuseThrough(in, foreign)
+		defer stop()
+	}
 	st, err := tarcopy.Extract(dir, in, tarcopy.ExtractOpts{
 		Preserve: q.Preserve,
 		Limits:   tarcopy.Limits{MaxBytes: l.copyLimit(q.MaxBytes), MaxEntries: maxCopyEntries},
 	})
+	if r := refused(); err != nil && r != nil {
+		return st, r
+	}
 	return st, copyErr(err)
 }
 

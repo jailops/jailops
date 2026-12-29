@@ -75,7 +75,11 @@ func (h *wgHost) keys() []string {
 	return slices.Clone(h.secrets)
 }
 
+// pubOf is what `wg pubkey` answers for priv; a text that is not a key stands for some other key.
 func pubOf(priv string) string {
+	if pub, err := wgPublicKey(priv); err == nil {
+		return pub
+	}
 	s := sha256.Sum256([]byte("pub:" + priv))
 	return base64.StdEncoding.EncodeToString(s[:])
 }

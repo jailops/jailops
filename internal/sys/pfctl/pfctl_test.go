@@ -210,3 +210,41 @@ func TestFake(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// What pfctl prints about a ruleset quotes what it read (a name it looked up, the contents of a file): the error of a
+// validation or a load names the line and nothing of that text.
+func TestRulesetErrorsCarryNoPfctlText(t *testing.T) {
+	for stderr, want := range map[string]string{
+		"no IP address found for S3cr3tTok\nstdin:1: file \"/root/sec\" contains bad data": "refused at line 1",
+		"/dev/stdin:7: syntax error":                    "syntax error at line 7",
+		"stdin:3: S3cr3tTok: something else\nS3cr3tTok": "refused at line 3",
+	} {
+		f := run.NewFake()
+		f.OnFail("pfctl", []string{"-n", run.RestArgs}, 1, stderr)
+		_, err := NewCommand(f).Validate(context.Background(), "jailops/web", "pass all\n")
+		if !api.IsCode(err, api.CodeInvalid) || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "S3cr3tTok") || strings.Contains(err.Error(), "/root/sec") {
+			t.Errorf("%q: %v", stderr, err)
+		}
+		f = run.NewFake()
+		f.On("pfctl", []string{"-n", run.RestArgs}, "pass all\n")
+		f.OnFail("pfctl", []string{"-a", "jailops/web", "-f", "-"}, 1, stderr)
+		if err := NewCommand(f).Load(context.Background(), "jailops/web", "pass all\n"); err == nil || strings.Contains(err.Error(), "S3cr3tTok") {
+			t.Errorf("load %q: %v", stderr, err)
+		}
+	}
+}
+
+// A failure of pfctl itself, not of the ruleset, keeps its code and its text: it names no line of the ruleset.
+func TestRulesetErrorsOfPfctlItselfKeepTheirCode(t *testing.T) {
+	f := run.NewFake()
+	f.OnFail("pfctl", []string{"-n", run.RestArgs}, 1, "pfctl: /dev/pf: No such file or directory")
+	_, err := NewCommand(f).Validate(context.Background(), "jailops/web", "pass all\n")
+	if !api.IsCode(err, api.CodeNotFound) || !strings.Contains(err.Error(), "/dev/pf") {
+		t.Errorf("no /dev/pf: %v", err)
+	}
+	f = run.NewFake()
+	f.OnFail("pfctl", []string{"-n", run.RestArgs}, 1, "pfctl: Permission denied")
+	if _, err := NewCommand(f).Validate(context.Background(), "jailops/web", "pass all\n"); !api.IsCode(err, api.CodeInternal) {
+		t.Errorf("permission: %v", err)
+	}
+}

@@ -123,7 +123,7 @@ func TestRCDOrdering(t *testing.T) {
 	}
 	// the script runs the helper's own subcommand, whenever the helper is enabled
 	b, _ := os.ReadFile(filepath.Join(dir, "jailops_revert"))
-	for _, want := range []string{`rcvar="jailops_priv_enable"`, "jailops-priv -log syslog -config ${jailops_priv_config} revert-pending", "run_rc_command"} {
+	for _, want := range []string{`rcvar="jailops_priv_enable"`, "jailops-priv -log /var/log/jailops-priv.log -config ${jailops_priv_config} revert-pending", "run_rc_command"} {
 		if !strings.Contains(string(b), want) {
 			t.Errorf("jailops_revert lacks %q", want)
 		}

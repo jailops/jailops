@@ -50,7 +50,7 @@ bad()  {
 			$J jail show "$fn" --project "$fp" -o yaml </dev/null 2>&1 | sed -n '/^status:/,$p'
 			$J firewall test --from internet --to "jail:$fn" --port 8080 --project "$fp" </dev/null 2>&1
 			# the loads of its anchor, the requests about it that failed, and what the daemon warned about
-			grep -F "jailops/$fp/$fn\"" /var/log/messages 2>/dev/null | grep -E '"op":"pf.load"|"level":"(WARN|ERROR)"' | tail -n 20
+			grep -F "jailops/$fp/$fn\"" /var/log/jailops-priv.log 2>/dev/null | grep -E '"op":"pf.load"|"level":"(WARN|ERROR)"' | tail -n 20
 			grep -E 'jailopsd\[[0-9]+\]: .*(reconcile|busy|level=(WARN|ERROR))' /var/log/messages 2>/dev/null | tail -n 20
 		done
 		[ -z "${FOCUS:-}" ] || { echo "---- operations that have not finished"; $J op list --active </dev/null 2>&1; }

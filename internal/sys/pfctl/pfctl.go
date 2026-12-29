@@ -205,6 +205,29 @@ func mapErr(what string, err error) error {
 	return api.Errorf(api.CodeInternal, "pfctl %s: %v", what, err)
 }
 
+// stdinLine is where pfctl's message about a ruleset read from stdin names the line ("stdin:3: syntax error").
+var stdinLine = regexp.MustCompile(`(?m)^(?:/dev/)?stdin:([0-9]+): *(.*)$`)
+
+// mapRulesetErr is mapErr for a pfctl that parsed a ruleset. When pfctl refused the ruleset (its messages name a line
+// of stdin) the answer never carries pfctl's own text, only the line and whether it is a syntax error: what pfctl prints
+// about a ruleset quotes what it read, a name it looked up or the contents of a file, and the ruleset comes from the
+// daemon (the helper refuses what makes pfctl read a file, checkPFWords in internal/priv; this is the second guard).
+// A failure of pfctl itself (no /dev/pf, no permission) is mapped as by mapErr, with its codes.
+func mapRulesetErr(what string, err error) error {
+	ee, ok := run.IsExit(err)
+	if !ok {
+		return mapErr(what, err)
+	}
+	m := stdinLine.FindStringSubmatch(ee.Stderr)
+	switch {
+	case m == nil:
+		return mapErr(what, err)
+	case strings.TrimSpace(m[2]) == "syntax error":
+		return api.Errorf(api.CodeInvalid, "pfctl %s: syntax error at line %s of the ruleset", what, m[1])
+	}
+	return api.Errorf(api.CodeInvalid, "pfctl %s: the ruleset was refused at line %s", what, m[1])
+}
+
 // Command implements Client with pfctl.
 type Command struct{ R run.Runner }
 
@@ -239,7 +262,7 @@ func (c *Command) Validate(ctx context.Context, anchor, ruleset string) (string,
 	}
 	res, err := c.pf(ctx, ruleset, "-n", "-v", "-a", anchor, "-f", "-")
 	if err != nil {
-		return "", mapErr("validate", err)
+		return "", mapRulesetErr("validate", err)
 	}
 	return string(res.Stdout), nil
 }
@@ -256,7 +279,7 @@ func (c *Command) Load(ctx context.Context, anchor, ruleset string) error {
 		return err
 	}
 	if _, err := c.pf(ctx, ruleset, "-a", anchor, "-f", "-"); err != nil {
-		return mapErr("load", err)
+		return mapRulesetErr("load", err)
 	}
 	got, err := c.Read(ctx, anchor)
 	if err != nil {

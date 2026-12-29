@@ -4,20 +4,23 @@ package priv
 
 import (
 	"context"
+	"os"
 	"os/exec"
 	"slices"
 	"strings"
 	"time"
 )
 
-// systemMountTable on a non-FreeBSD host (development and unit tests only; the helper runs on FreeBSD) falls back to
-// mount(8). It is not a security boundary here, so the exec is acceptable.
+// systemMountTable on a non-FreeBSD host (development and unit tests only; the helper runs on FreeBSD) reads Linux's
+// /proc/self/mounts, or falls back to mount(8). It is not a security boundary here, so the exec is acceptable.
 func systemMountTable() ([]mountEntry, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	b, err := exec.CommandContext(ctx, "mount", "-p").Output()
+	b, err := os.ReadFile("/proc/self/mounts")
 	if err != nil {
-		return nil, err
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if b, err = exec.CommandContext(ctx, "mount", "-p").Output(); err != nil {
+			return nil, err
+		}
 	}
 	var out []mountEntry
 	for _, line := range strings.Split(string(b), "\n") {

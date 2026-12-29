@@ -377,7 +377,7 @@ func (g netGuard) AddrAdd(ctx context.Context, iface string, p netip.Prefix) err
 	if err := g.addr(ctx, iface, p); err != nil {
 		return err
 	}
-	if err := g.l.checkStoredNetworkAddr(p.Addr(), "an address on an interface of JailOps"); err != nil {
+	if err := g.l.checkStoredNetworkAddr(ctx, p.Addr(), "an address on an interface of JailOps"); err != nil {
 		return err
 	}
 	return g.l.d.Net.AddrAdd(ctx, iface, p)
@@ -412,7 +412,7 @@ func (g netGuard) RouteAdd(ctx context.Context, r ifconfig.Route) error {
 		if err != nil {
 			return invalid("invalid route %q", r.Dest)
 		}
-		if err := g.l.checkStoredNetworkAddr(a, "a route through an interface of JailOps"); err != nil {
+		if err := g.l.checkStoredNetworkAddr(ctx, a, "a route through an interface of JailOps"); err != nil {
 			return err
 		}
 	}

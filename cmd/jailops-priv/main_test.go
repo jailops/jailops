@@ -360,3 +360,15 @@ func TestRegisterOverTheSocketAndSIGHUP(t *testing.T) {
 		t.Fatal("no clean shutdown")
 	}
 }
+
+// -log with a path writes the helper's audit lines to that file, mode 0600.
+func TestAuditorToAFile(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "audit.log")
+	a := newAuditor(&options{logTo: p}, true, &bytes.Buffer{})
+	a.Note("priv.test")
+	b, err := os.ReadFile(p)
+	fi, serr := os.Stat(p)
+	if err != nil || serr != nil || !strings.Contains(string(b), "priv.test") || fi.Mode().Perm() != 0o600 {
+		t.Errorf("%q %v %v", b, err, serr)
+	}
+}

@@ -95,14 +95,16 @@ func TestNDPPrefixChecks(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// a stored network whose prefix is not one for jails (validate.Subnet6) names no network at all
+	const none = "no network with the NDP proxy uses"
 	cases := []struct {
 		name string
 		mod  func(e *env)
 		text string
 	}{
-		{"a prefix wider than /48", func(e *env) { alone(e); store(e, "wide", proxy("em0", "2001:db8::/32")) }, "must be between"},
-		{"a single address", func(e *env) { alone(e); store(e, "one", proxy("em0", "2001:db8:9::1/128")) }, "must be between"},
-		{"a link-local prefix", func(e *env) { alone(e); store(e, "ll", proxy("em0", "fe80::/64")) }, "not a global"},
+		{"a prefix wider than /48", func(e *env) { alone(e); store(e, "wide", proxy("em0", "2001:db8::/32")) }, none},
+		{"a single address", func(e *env) { alone(e); store(e, "one", proxy("em0", "2001:db8:9::1/128")) }, none},
+		{"a link-local prefix", func(e *env) { alone(e); store(e, "ll", proxy("em0", "fe80::/64")) }, none},
 		{"an address of the host inside the prefix", func(e *env) {
 			e.net.AddIface(ifconfig.Iface{Name: "em1", Flags: []string{"UP"}, Inet6: []netip.Prefix{netip.MustParsePrefix("2001:db8:1:2:100::5/64")}})
 		}, "own address"},

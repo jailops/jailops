@@ -34,7 +34,7 @@ const maxRootCheckPaths = 200_000
 // tzsetup makes it, /var/www -> /usr/local/www, the links in a volume. Nothing is walked but pkg's trees, and those
 // stop at a mount point. A pkg configuration of the root that turns plugins on is a finding too, though pkg never reads
 // it (-C). The answer is nil, or forbidden with SuspectedPrefix and every finding.
-func (l *Local) CheckRoot(_ context.Context, q RootCheckReq) error {
+func (l *Local) CheckRoot(ctx context.Context, q RootCheckReq) error {
 	root := filepath.Clean(q.Root)
 	if !l.jailRoot(root) {
 		return forbidden("%s is not the root of a jail", q.Root)
@@ -42,7 +42,7 @@ func (l *Local) CheckRoot(_ context.Context, q RootCheckReq) error {
 	if len(q.Paths) > maxRootCheckPaths {
 		return invalid("more than %d paths to check", maxRootCheckPaths)
 	}
-	found, err := rootFindings(l, root, q.Paths)
+	found, err := rootFindings(ctx, l, root, q.Paths)
 	if err != nil || len(found) == 0 {
 		return err
 	}
@@ -50,9 +50,9 @@ func (l *Local) CheckRoot(_ context.Context, q RootCheckReq) error {
 }
 
 // rootFindings is the detection of CheckRoot, one finding per entry; the audit of a jail (AuditRoot) reports the same.
-func rootFindings(l *Local, root string, paths []string) ([]string, error) {
+func rootFindings(ctx context.Context, l *Local, root string, paths []string) ([]string, error) {
 	var found []string
-	if err := verifyPkgTree(l, root); err != nil {
+	if err := verifyPkgTree(ctx, root); err != nil {
 		if !api.IsCode(err, api.CodeForbidden) {
 			return nil, err
 		}
@@ -153,10 +153,7 @@ var rePkgPlugins = regexp.MustCompile(`(?im)^\s*(pkg_enable_plugins\s*[:=]\s*"?(
 // leads out of it) turns plugins on or names plugins: a setting, not a comment (the file pkg installs has them all
 // commented out).
 func pkgConfLoadsPlugins(jr *os.Root, rel string) bool {
-	if fi, err := jr.Lstat(rel); err != nil || !fi.Mode().IsRegular() {
-		return false // a missing file, or a link or device: nothing is read
-	}
-	f, err := jr.Open(rel)
+	f, _, err := openPlain(jr, rel) // a missing file, a link, a FIFO or a device: nothing is read, nothing waits
 	if err != nil {
 		return false
 	}

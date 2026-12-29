@@ -26,13 +26,18 @@ where the daemon cannot leave a symlink for root to write through.
 allow-list, change, destroy, rename or take over a network interface JailOps did not create (see
 [Interfaces](#interfaces)), sniff or inject on an interface the operator did not approve, mount a directory the operator did not name,
 make the helper answer neighbor discovery for an address outside the bounds the helper checks itself (a global or unique-local prefix of /48 to /120 on a plain uplink, with no address of the host in it, overlapping no other network), make the helper trust a package repository,
-key or keyring of its own choosing ([Whom the helper trusts](#whom-the-helper-trusts-when-it-runs-package-tools)), or turn
+key or keyring of its own choosing ([Whom the helper trusts](#whom-the-helper-trusts-when-it-runs-package-tools)), have
+pfctl, which runs as root, read a file (no ruleset the helper hands to pfctl holds `file`, `include`, `load` or `set
+fingerprints`, however pfctl's lexer would put the word together, whatever the assertion, and what pfctl says about a ruleset
+reaches the daemon only as a line number), or turn
 a ZFS user property into authority (the helper keeps what it granted in its own memory, never in something the daemon can write).
 
 **What it can do, and you should assume it can:** act as any API user for anything inside those bounds. That includes
 storing a network with the NDP proxy: the helper takes the prefix from the stored networks, which the daemon writes, so a compromised
 daemon can make the host answer neighbor discovery for any prefix that passes the checks above on the uplink (a segment shared
-with other hosts). The operator approves such a prefix by creating the network, not by a line in `priv.conf`. The helper takes
+with other hosts). The operator approves such a prefix by creating the network, not by a line in `priv.conf`. In the same
+way it can store a network and have the host route an address of it into a jail, but never an address the host's own
+traffic depends on (its own, its neighbours' on its segments, its gateways', its resolvers'). The helper takes
 the "this request is for an admin" assertion from the request itself, because only the daemon knows who authenticated.
 So **the allow-lists in `priv.conf`, not the assertion, are the boundary.** Separating that further would need a second
 credential the daemon cannot hold, such as an administrator confirming at a terminal, which is not how the API works.
@@ -95,6 +100,20 @@ would). So no symlink a jail makes turns an operator's file operation (a copy, a
 or a write of another jail's files, and the path arguments of allow-listed commands below a jail's tree must resolve
 inside it as well.
 
+**Walking a jail's tree.** A jail changes its tree while the helper reads it, and the helper reads it as root, so no step
+of a walk waits on what the jail put there or grows with what the jail made large. Every directory of a jail's tree (the
+walk of `jail audit`, the checks before an upgrade and before `pkg -r`, a copy) is opened relative to the directory above
+it, never through a symbolic link and never waiting: a FIFO swapped in for a directory fails the open. A directory is read
+256 entries at a time, so one with millions of names costs the helper no more memory than a small one, and a walk ends at
+its bounds (entries; a directory nested too deep is left out, and the audit says so) and with its request. A request
+whose handler still runs ten seconds after its deadline is answered anyway and gives its slot back; while 16 such
+handlers run, the helper answers every new request with busy, so they cannot pile up. The files of a jail (`jailops cp`, the file routes) are those on its own file
+systems (its datasets, its volumes, memory file systems): `linprocfs`, `linsysfs`, `procfs`, `fdescfs` and `devfs` show
+what their reader may see, and the helper reads as root of the host, so below a Linux jail's `/proc` it would list the
+host's processes and the helper's own descriptors, not the jail's. The helper refuses paths on them: a copy out of the
+jail, a copy into it (through any path of the archive, not only the target) and the daemon's own reads of the jail's
+files. The jail sees its own view from inside (`jailops exec`).
+
 **The root of a jail, its mounts and its links.** The `path` of a jail's `jail.conf` is exactly
 `<storage mount>/projects/<project>/jails/<name>/root` of that jail and reaches it without a symbolic link, checked when the
 file is written and again at every start: `jail(8)` follows a link in `path`, and a jail whose root is a link to `/` would
@@ -115,8 +134,14 @@ without ever waiting on it (a FIFO a jail planted is refused), and a look at a h
 gives up after ten seconds and holds one of four slots, never the whole budget of requests.
 
 **Addresses, routes and forwards.** The helper puts an address on a jail's link, or a route through it, only inside the
-subnet of a network JailOps has stored (the gateway's `fe80::1` aside); the route of the IPv6 proxy only for an address
-inside the prefix of a network with the NDP proxy, never the prefix's anycast address, the host's IPv6 default router or an
+subnet of a network JailOps has stored (the gateway's `fe80::1` aside), and never one the host's own traffic depends on.
+The stored networks are files the daemon writes, so the helper reads that bound from the host itself: no address or host
+route is an address the host holds outside JailOps's interfaces, no route or reject route covers a default gateway or a
+resolver or touches loopback, link-local or multicast, nothing lies on a segment the host is on (a backup node or a NAS
+next to it; the prefix of a network with the NDP proxy lies on its uplink by design), and a subnet that is not a network
+for jails by the API's own rules names no network. Which other addresses belong to jails stays the daemon's word, as for the NDP prefix. The helper makes the
+route of the IPv6 proxy only for an address inside the prefix of a network with the NDP proxy, never the prefix's anycast
+address, the host's IPv6 default router or an
 address in the uplink's neighbor cache. A port forward leads to an address of a stored network and takes over a
 privileged port, or one a host process listens on, only when the request carries the admin assertion.
 
@@ -127,6 +152,13 @@ outside it, never every process (1 or less) and never its own group.
 
 **The log.** An exec session is recorded with its program and the number of its arguments, not the arguments; a command
 line can carry a secret. An archive is copied into the helper's own directory, listed there and extracted from there.
+
+**The audit log of the helper.** It names API users, jails, datasets and paths, so it is root's alone: the helper, its
+jail hooks and its revert at boot write it to `/var/log/jailops-priv.log` (mode 0600, rotated by newsyslog), not to the
+console and `/var/log/messages`, which every local user may read. The file lies outside the datasets of JailOps, so the daemon can
+neither read nor remove it. Every request that changes something has a line when it starts and one when it ends, and so
+does every refusal and failure, and every read of a file in a jail's root or a volume; the reads the reconcile loop
+repeats all the time (ZFS properties, pf anchors, read-only commands, its own files) leave no line when they succeed.
 
 ## What you decide, in `priv.conf`
 

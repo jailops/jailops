@@ -54,8 +54,9 @@ did not name, no raw `pf.conf` text, no private WireGuard key and no deadline of
 ([security-model.md](security-model.md#two-programs-one-boundary)). **What does not:** the attacker can do anything an API
 administrator can do within those bounds, and holds everything the daemon holds.
 
-1. Stop it and keep the evidence: `service jailopsd stop`, then copy `/var/db/jailops` and `/var/log/messages` (the
-   helper's audit lines, `priv.request`, record every operation the daemon asked for). Running jails keep running.
+1. Stop it and keep the evidence: `service jailopsd stop`, then copy `/var/db/jailops` and `/var/log/jailops-priv.log*`
+   (the helper's audit lines, `priv.request`, record every operation the daemon asked for that changed something or was
+   refused). Running jails keep running.
 2. Rotate what the daemon held. All of it is in `data_dir` (default `/var/db/jailops`) or was seen while it ran:
 
 | Secret | Where | What to do |

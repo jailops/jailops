@@ -198,7 +198,7 @@ func (l *Local) uplinkShape(ctx context.Context, at, t string) error {
 		if l.isNetworkHostAddr(a.Unmap()) {
 			return forbidden("%s: the destination %s is the address a network gives the host", at, a)
 		}
-		if err := l.checkStoredNetworkAddr(a.Unmap(), "the destination of a rule on the uplink"); err != nil {
+		if err := l.checkStoredNetworkAddr(ctx, a.Unmap(), "the destination of a rule on the uplink"); err != nil {
 			return forbidden("%s: %v", at, err)
 		}
 	}
@@ -255,7 +255,7 @@ func (l *Local) checkForward(ctx context.Context, at, t string) error {
 			return forbidden("%s: the target %s is an address of the host", at, target)
 		}
 	}
-	if err := l.checkStoredNetworkAddr(target, "the target of a forward"); err != nil {
+	if err := l.checkStoredNetworkAddr(ctx, target, "the target of a forward"); err != nil {
 		return forbidden("%s: %v", at, err)
 	}
 	port, _ := strconv.Atoi(m[2])

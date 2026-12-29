@@ -413,3 +413,89 @@ func TestJailListOverTheSocket(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 }
+
+// Below the root of a Linux jail lie linprocfs, linsysfs, devfs and fdescfs: read by the helper, root of the host, they
+// show the host's processes and the helper's descriptors. The files API reaches the jail's datasets, volumes and
+// memory file systems only.
+func TestJailFilesStayOffTheKernelsViews(t *testing.T) {
+	e := newEnv(t)
+	jail, root := jfTree(t, e)
+	ctx := context.Background()
+	for _, d := range []string{"proc/1", "compat/linux/proc/1", "dev/fd", "srv/vol/sub"} {
+		os.MkdirAll(filepath.Join(root, d), 0o755)
+	}
+	mustWrite(t, filepath.Join(root, "proc", "1", "cmdline"), "host-program\n")
+	mustWrite(t, filepath.Join(root, "srv", "vol", "sub", "data"), "the volume\n")
+	orig := mountTableReader
+	mountTableReader = func() ([]mountEntry, error) {
+		return []mountEntry{
+			{dev: "tank/jails/web", mp: root, typ: "zfs"},
+			{dev: "linprocfs", mp: filepath.Join(root, "proc"), typ: "linprocfs"},
+			{dev: "linprocfs", mp: filepath.Join(root, "compat/linux/proc"), typ: "linprocfs"},
+			{dev: "fdescfs", mp: filepath.Join(root, "dev/fd"), typ: "fdescfs"},
+			{dev: "/data/vol", mp: filepath.Join(root, "srv/vol"), typ: "nullfs"},
+		}, nil
+	}
+	defer func() { mountTableReader = orig }()
+	l := e.local
+	for _, p := range []string{"proc", "proc/1", "proc/1/cmdline", "compat/linux/proc/1", "dev/fd"} {
+		if _, err := l.JailStat(ctx, service.JailStatReq{Jail: jail, Root: root, Path: p}); !api.IsCode(err, api.CodeForbidden) {
+			t.Errorf("stat %s: %v", p, err)
+		}
+		if _, err := l.JailList(ctx, service.JailStatReq{Jail: jail, Root: root, Path: p}); !api.IsCode(err, api.CodeForbidden) {
+			t.Errorf("list %s: %v", p, err)
+		}
+		var b bytes.Buffer
+		if _, err := l.JailGet(ctx, service.JailGetReq{Jail: jail, Root: root, Path: p, Recursive: true}, &b); !api.IsCode(err, api.CodeForbidden) || b.Len() != 0 {
+			t.Errorf("get %s: %v", p, err)
+		}
+	}
+	// a tree that holds such a mount is not copied whole
+	var b bytes.Buffer
+	if _, err := l.JailGet(ctx, service.JailGetReq{Jail: jail, Root: root, Path: "compat", Recursive: true}, &b); !api.IsCode(err, api.CodeForbidden) {
+		t.Errorf("get -r compat: %v", err)
+	}
+	if _, err := l.JailPut(ctx, service.JailPutReq{Jail: jail, Root: root, Path: "proc/1"}, tarOf(t, "x", "y", 0o644)); !api.IsCode(err, api.CodeForbidden) {
+		t.Errorf("put into proc: %v", err)
+	}
+	// a copy into the root or into compat writes nothing through a path of the archive that crosses such a mount
+	for _, name := range []string{"proc/1/x", "compat/linux/proc/1/x", "dev/fd/x", "./proc/1/y"} {
+		for _, at := range []string{"", "compat"} {
+			if at == "compat" && !strings.HasPrefix(name, "compat/") {
+				continue
+			}
+			n := name
+			if at != "" {
+				n = strings.TrimPrefix(name, at+"/")
+			}
+			if _, err := l.JailPut(ctx, service.JailPutReq{Jail: jail, Root: root, Path: at}, tarOf(t, n, "y", 0o644)); !api.IsCode(err, api.CodeForbidden) || !strings.HasPrefix(name, "./") && !strings.Contains(err.Error(), "is a mount of") {
+				t.Errorf("put %s at /%s: %v", n, at, err)
+			}
+		}
+	}
+	for _, p := range []string{"proc/1/x", "proc/1/y", "compat/linux/proc/1/x", "dev/fd/x"} {
+		if _, err := os.Lstat(filepath.Join(root, p)); err == nil {
+			t.Errorf("%s was written", p)
+		}
+	}
+	if _, err := l.JailPut(ctx, service.JailPutReq{Jail: jail, Root: root, Path: ""}, tarOf(t, "etc/fresh", "y", 0o644)); err != nil {
+		t.Errorf("put into /etc through the root: %v", err)
+	}
+	// fs.read_file of the daemon reaches the same files: not those
+	if _, err := l.ReadFile(ctx, filepath.Join(root, "proc", "1", "cmdline")); !api.IsCode(err, api.CodeForbidden) {
+		t.Errorf("read_file below /proc: %v", err)
+	}
+	if b, err := l.ReadFile(ctx, filepath.Join(root, "etc", "motd")); err != nil || string(b) != "welcome\n" {
+		t.Errorf("read_file of /etc/motd: %q %v", b, err)
+	}
+	// the jail's own file systems: its root, a volume
+	if l, err := l.JailList(ctx, service.JailStatReq{Jail: jail, Root: root, Path: ""}); err != nil || len(l.Entries) == 0 {
+		t.Errorf("list of the root: %v", err)
+	}
+	if _, err := l.JailGet(ctx, service.JailGetReq{Jail: jail, Root: root, Path: "srv", Recursive: true}, &b); err != nil {
+		t.Errorf("get -r srv (a volume below): %v", err)
+	}
+	if st, err := l.JailStat(ctx, service.JailStatReq{Jail: jail, Root: root, Path: "srv/vol/sub/data"}); err != nil || st.Type != api.FileTypeFile {
+		t.Errorf("stat in a volume: %v %v", st, err)
+	}
+}

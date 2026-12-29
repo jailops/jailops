@@ -382,12 +382,17 @@ func (c *copier) forceRemove(rel string) {
 			return
 		}
 		_ = c.dst.Chmod(p, 0o700)
-		if d, err := c.dst.Open(p); err == nil {
-			names, _ := d.Readdirnames(-1)
-			d.Close()
-			for _, n := range names {
-				walk(path.Join(p, n), depth+1)
+		if d, err := c.dst.OpenFile(p, dirOpenFlags, 0); err == nil {
+			for {
+				names, rerr := d.Readdirnames(walkChunk)
+				for _, n := range names {
+					walk(path.Join(p, n), depth+1)
+				}
+				if rerr != nil {
+					break
+				}
 			}
+			d.Close()
 		}
 	}
 	walk(rel, 0)
@@ -446,7 +451,7 @@ func (c *copier) dir(srcRel, dstRel string, depth int, fi os.FileInfo, st fileSt
 	if st.id() == c.dstID {
 		return invalid("%s is the destination directory: the destination lies inside the source", srcRel)
 	}
-	sf, err := c.src.OpenFile(srcRel, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	sf, err := c.src.OpenFile(srcRel, dirOpenFlags, 0)
 	if err != nil {
 		return mapFSErr(err)
 	}
@@ -476,7 +481,7 @@ func (c *copier) dir(srcRel, dstRel string, depth int, fi os.FileInfo, st fileSt
 			return mapFSErr(rerr)
 		}
 	}
-	df, err := c.dst.OpenFile(dstRel, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	df, err := c.dst.OpenFile(dstRel, dirOpenFlags, 0)
 	if err != nil {
 		return mapFSErr(err)
 	}
@@ -551,7 +556,7 @@ func (c *copier) symlink(srcRel, dstRel string, fi os.FileInfo, st fileStat) err
 	}
 	// The times of a symlink are set through its parent directory with
 	// AT_SYMLINK_NOFOLLOW, never through the link.
-	parent, err := c.dst.OpenFile(path.Dir(dstRel), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	parent, err := c.dst.OpenFile(path.Dir(dstRel), dirOpenFlags, 0)
 	if err != nil {
 		return mapFSErr(err)
 	}

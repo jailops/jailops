@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"net/netip"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"jailops.net/jailops/internal/sys/ifconfig"
 	"jailops.net/jailops/internal/sys/run"
+	"jailops.net/jailops/internal/validate"
 	"jailops.net/jailops/sdk/api"
 )
 
@@ -95,45 +97,37 @@ func (l *Local) ndpRoute(addr netip.Addr, iface string) (ifconfig.Route, error) 
 }
 
 // checkRejectRoute accepts a reject route only for the subnet of a network JailOps has stored (its IPv4 subnet, or the
-// IPv6 prefix of a network): the helper never makes a route that answers with an error for any other
-// prefix, which would cut the host off from it.
+// IPv6 prefix of a network), and never for one that holds an address the host's own traffic depends on (hostHeld): the
+// helper never makes a route that answers with an error for any other prefix, which would cut the host off from it.
 func (l *Local) checkRejectRoute(ctx context.Context, r ifconfig.Route) error {
 	p, err := netip.ParsePrefix(r.Dest)
 	if err != nil || r.Gateway != "" || r.Interface != "" {
 		return invalid("invalid reject route %q", r.Dest)
 	}
-	dir := filepath.Join(l.cfg.StateDir, "objects", string(api.KindNetwork))
-	names, err := l.listState(dir)
+	nets, err := l.storedNetworks()
 	if err != nil {
-		return fmt.Errorf("network objects: %w", err)
+		return err
 	}
-	for _, n := range names {
-		if !strings.HasSuffix(n, ".json") {
-			continue
-		}
-		b, err := l.readState(filepath.Join(dir, n))
-		if err != nil {
-			continue
-		}
-		var d networkDoc
-		if json.Unmarshal(b, &d) != nil {
-			continue
-		}
-		if v4 := d.Spec.IPv4; v4 != nil {
-			if q, err := netip.ParsePrefix(v4.Subnet); err == nil && q.Masked() == p.Masked() {
-				return nil
+	found := false
+	for _, n := range nets {
+		for _, q := range networkPrefixes(n.Spec) {
+			if q == p.Masked() {
+				found = true
+				if err := l.checkHostHeld(ctx, q, l.segmentUplink(ctx, n.Spec, q), "a reject route"); err != nil {
+					return err
+				}
 			}
 		}
-		if v6 := d.Spec.IPv6; v6 != nil {
-			if q, err := netip.ParsePrefix(v6.Subnet); err == nil && q.Masked() == p.Masked() {
-				return nil
-			}
-		}
+	}
+	if found {
+		return nil
 	}
 	return forbidden("%s is not the subnet of a network of JailOps", p)
 }
 
-// storedNetworks are the networks JailOps has stored.
+// storedNetworks are the networks JailOps has stored. Their files are the daemon's, so a subnet counts only when it is a
+// network for jails by the API's own rules (validate.Subnet4, validate.Subnet6): a file that names 0.0.0.0/0 or
+// 127.0.0.0/8 names no network. What else a stored network approves is bounded by checkHostHeld.
 func (l *Local) storedNetworks() ([]networkDoc, error) {
 	dir := filepath.Join(l.cfg.StateDir, "objects", string(api.KindNetwork))
 	names, err := l.listState(dir)
@@ -150,19 +144,30 @@ func (l *Local) storedNetworks() ([]networkDoc, error) {
 			continue
 		}
 		var d networkDoc
-		if json.Unmarshal(b, &d) == nil {
-			out = append(out, d)
+		if json.Unmarshal(b, &d) != nil {
+			continue
 		}
+		if v4 := d.Spec.IPv4; v4 != nil {
+			if _, err := validate.Subnet4(v4.Subnet); err != nil {
+				continue
+			}
+		}
+		if v6 := d.Spec.IPv6; v6 != nil {
+			if _, err := validate.Subnet6(v6.Subnet, v6.NDPProxy); err != nil {
+				continue
+			}
+		}
+		out = append(out, d)
 	}
 	return out, nil
 }
 
 // checkStoredNetworkAddr accepts an address (or the destination of a host route) on an interface of JailOps only when it
-// lies in the subnet of a network JailOps has stored: its IPv4 subnet or its IPv6 prefix. The link-local addresses of
-// an epair's host end (fe80::1, the gateway of every jail) are always fine. Without it the daemon could have the host
-// put any address on a jail's link or send the host's traffic for any address into a jail (8.8.8.8/32, a resolver, a
-// mirror). what names the thing in the refusal.
-func (l *Local) checkStoredNetworkAddr(a netip.Addr, what string) error {
+// lies in the subnet of a network JailOps has stored: its IPv4 subnet or its IPv6 prefix, and is no address the host's
+// own traffic depends on (checkHostHeld). The link-local addresses of an epair's host end (fe80::1, the gateway of every
+// jail) are always fine. Without it the daemon could have the host put any address on a jail's link or send the host's
+// traffic for any address into a jail (8.8.8.8/32, a resolver, a mirror). what names the thing in the refusal.
+func (l *Local) checkStoredNetworkAddr(ctx context.Context, a netip.Addr, what string) error {
 	if a.Is6() && a.IsLinkLocalUnicast() {
 		return nil
 	}
@@ -170,14 +175,36 @@ func (l *Local) checkStoredNetworkAddr(a netip.Addr, what string) error {
 	if err != nil {
 		return err
 	}
-	for _, n := range nets {
+	found := false
+	for _, n := range nets { // every network the address lies in: overlapping networks do not depend on their order
 		for _, p := range networkPrefixes(n.Spec) {
 			if p.Contains(a) {
-				return nil
+				found = true
+				if err := l.checkHostHeld(ctx, netip.PrefixFrom(a, a.BitLen()), l.segmentUplink(ctx, n.Spec, p), what); err != nil {
+					return err
+				}
 			}
 		}
 	}
-	return forbidden("%s: %s is not inside the subnet of a network of JailOps", what, a)
+	if !found {
+		return forbidden("%s: %s is not inside the subnet of a network of JailOps", what, a)
+	}
+	return nil
+}
+
+// segmentUplink is the one interface whose segment the prefix p of a network may lie on: the uplink of a network with the
+// NDP proxy, whose prefix is on that segment by design, and only when the helper itself finds the prefix fit for the
+// proxy there (ndpPrefixes: no address of the host inside it, a plain uplink, no overlap with another network). The
+// flag in the daemon's file alone opens nothing. "" for every other network.
+func (l *Local) segmentUplink(ctx context.Context, s api.NetworkSpec, p netip.Prefix) string {
+	if s.IPv6 == nil || !s.IPv6.NDPProxy || !p.Addr().Is6() || l.d.Net == nil {
+		return ""
+	}
+	u, err := l.ndpPrefixes(ctx, s.Uplink)
+	if err != nil || !slices.Contains(u.Prefixes, p) {
+		return ""
+	}
+	return s.Uplink
 }
 
 // checkNDPAddress accepts the /128 route of the NDP proxy only for the address of a jail: inside the prefix of a stored

@@ -139,7 +139,7 @@ func newFlags(o *options, errw io.Writer) *flag.FlagSet {
 	fs.StringVar(&o.group, "group", "jailops", "group that owns the socket (mode 0660)")
 	fs.StringVar(&o.mode, "mode", "0660", "socket mode")
 	fs.StringVar(&o.pidfile, "pidfile", "", "write the process id here")
-	fs.StringVar(&o.logTo, "log", "", "audit log destination: stderr or syslog (default stderr; syslog with -daemon)")
+	fs.StringVar(&o.logTo, "log", "", "audit log destination: stderr, syslog (authpriv) or the absolute path of a file (default stderr; "+priv.DefaultAuditFile+" with -daemon and for hook and revert-pending)")
 	fs.BoolVar(&o.dev, "dev", false, "development: do not require root, allow the invoking user")
 	fs.BoolVar(&o.daemon, "daemon", false, "detach from the terminal (rc.d may use daemon(8) with the foreground default instead)")
 	fs.Var(&o.storage, "storage-root", "storage root dataset fixed in this file, for example tank/jailops (repeatable); more are registered at run time")
@@ -381,8 +381,22 @@ func printVersion(w io.Writer) {
 	fmt.Fprintf(w, "jailops-priv %s (protocol %d)\n", version, priv.ProtocolVersion)
 }
 
+// newAuditor is the audit log: -log, or for the helper and its hooks and revert-pending (daemon) without -log the
+// helper's own file (priv.DefaultAuditFile), so every line of the helper lands in one place; syslog when that file
+// cannot be written, stderr otherwise.
 func newAuditor(o *options, daemon bool, stderr io.Writer) *priv.Auditor {
-	if o.logTo == "syslog" || (o.logTo == "" && daemon) {
+	file := o.logTo
+	if file == "" && daemon {
+		file = priv.DefaultAuditFile
+	}
+	if filepath.IsAbs(file) {
+		if a, err := priv.NewFileAuditor(file); err == nil {
+			return a
+		} else {
+			fmt.Fprintf(stderr, "jailops-priv: the audit log %s cannot be written (%v), logging to syslog\n", file, err)
+		}
+	}
+	if o.logTo == "syslog" || filepath.IsAbs(file) {
 		if a, err := priv.NewSyslogAuditor("jailops-priv"); err == nil {
 			return a
 		} else {

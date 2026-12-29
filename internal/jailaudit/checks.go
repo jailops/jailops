@@ -254,10 +254,7 @@ func checkSetID(in Input) api.JailAuditCheck {
 			odd = append(odd, p)
 		}
 	}
-	cut := ""
-	if f.SetIDCut {
-		cut = fmt.Sprintf(" (the walk stopped after %d entries)", MaxWalk)
-	}
+	cut := walkCut(f)
 	if len(odd) == 0 && f.SetIDMore == 0 {
 		return pass(id, GroupSecurity, "every set-uid and set-gid file belongs to an installed package"+cut)
 	}
@@ -506,10 +503,10 @@ func shellVars(texts ...string) map[string]string {
 	return out
 }
 
-// walkCut says the walk of the root stopped at its bound.
+// walkCut says the walk of the root left part of it out at one of its bounds.
 func walkCut(f Facts) string {
 	if f.SetIDCut {
-		return fmt.Sprintf(" (the walk stopped after %d entries)", MaxWalk)
+		return fmt.Sprintf(" (the walk left part of the root out: it stops after %d entries and does not enter directories nested deeper than %d)", MaxWalk, MaxWalkDepth)
 	}
 	return ""
 }
