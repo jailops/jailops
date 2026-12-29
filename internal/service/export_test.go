@@ -144,3 +144,18 @@ func DoctorPrompt(s *Service, ctx context.Context) []api.DoctorCheck {
 	s.doctorPrompt(ctx, c)
 	return c.list
 }
+
+// SetDBIntegrityCheck replaces the database integrity check of doctor and returns what restores it.
+func SetDBIntegrityCheck(f func(ctx context.Context) ([]string, error)) (restore func()) {
+	old := dbIntegrityCheck
+	dbIntegrityCheck = func(ctx context.Context, _ *Service) ([]string, error) { return f(ctx) }
+	return func() { dbIntegrityCheck = old }
+}
+
+// WriteJailRecord stores the record of a jail as it is, without admission: what an earlier release stored.
+func WriteJailRecord(s *Service, j api.Jail) error { return s.writeJailRecord(context.Background(), j) }
+
+// ForgetSealedBound makes the next start bind the stored sealed values, as the first start of this release does.
+func ForgetSealedBound(s *Service) error {
+	return s.d.DB.Meta.Delete(context.Background(), sealedBoundKey)
+}

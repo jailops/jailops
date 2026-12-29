@@ -39,6 +39,7 @@ type topJailRaw struct {
 	rss                 *int64
 	procs               *int
 	approximate         bool
+	unread              bool // cpu and memory could not be read
 	haveNet             bool
 	netIn, netOut       uint64 // counters, all the jail's interfaces added up
 	cpuLimit            int
@@ -52,7 +53,9 @@ type topSample struct {
 	host  top.Host
 	haveH bool
 	jails map[string]*topJailRaw // by jail key
-	notes []string
+	// notes are for every caller and hostNotes for a global one. Neither carries the text of an error, which can name
+	// another project's jail or a host path: that goes to the daemon log, and a note says what could not be read.
+	notes, hostNotes []string
 	// running is the number of running jails, in every project.
 	running int
 	pool    *topPool
@@ -192,9 +195,6 @@ func (s *Service) takeTopSample(ctx context.Context) *topSample {
 
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, topParallel)
-	var mu sync.Mutex
-	failures := 0
-	firstFail := ""
 	for _, en := range list {
 		wg.Add(1)
 		sem <- struct{}{}
@@ -223,12 +223,8 @@ func (s *Service) takeTopSample(ctx context.Context) *topSample {
 				}
 			}
 			if err != nil {
-				mu.Lock()
-				failures++
-				if firstFail == "" {
-					firstFail = err.Error()
-				}
-				mu.Unlock()
+				raw.unread = true
+				s.log.Debug("top: the usage of a jail could not be read", "jail", en.key, "err", err)
 			}
 		}()
 	}
@@ -240,9 +236,6 @@ func (s *Service) takeTopSample(ctx context.Context) *topSample {
 	case !racct && len(list) > 0:
 		smp.notes = append(smp.notes, "racct is off: cpu and memory are approximate (from the process list); kern.racct.enable=1 in /boot/loader.conf and a reboot give exact numbers")
 	}
-	if failures > 0 {
-		smp.notes = append(smp.notes, fmt.Sprintf("cpu and memory of %d jail(s) could not be read: %s", failures, firstFail))
-	}
 
 	// network: one netstat for every interface
 	if s.d.HostExec != nil && len(list) > 0 {
@@ -250,7 +243,8 @@ func (s *Service) takeTopSample(ctx context.Context) *topSample {
 		out, err := s.d.HostExec(nctx, "netstat", "-ibnW", "-f", "link")
 		cancel()
 		if err != nil {
-			smp.notes = append(smp.notes, "network counters could not be read: "+err.Error())
+			s.log.Debug("top: netstat failed", "err", err)
+			smp.notes = append(smp.notes, "network counters could not be read (netstat failed; the daemon log has the error)")
 		} else {
 			ifs := top.ParseNetstat(string(out))
 			for _, en := range list {
@@ -311,7 +305,8 @@ func (s *Service) takeTopSample(ctx context.Context) *topSample {
 		if h, perr := top.ParseSysctl(string(out), smp.at); perr == nil {
 			smp.host, smp.haveH = h, true
 		} else if err != nil {
-			smp.notes = append(smp.notes, "the host numbers could not be read: "+err.Error())
+			s.log.Debug("top: sysctl failed", "err", err)
+			smp.hostNotes = append(smp.hostNotes, "the host numbers could not be read (sysctl failed; the daemon log has the error)")
 		}
 	}
 	return smp
@@ -333,6 +328,7 @@ func (s *Service) topFrame(cur, prev *topSample, host bool, visible func(project
 	}
 	slices.Sort(keys)
 	approx := false
+	var unread []string
 	for _, k := range keys {
 		r := cur.jails[k]
 		if !visible(r.project, r.labels) {
@@ -357,9 +353,18 @@ func (s *Service) topFrame(cur, prev *topSample, host bool, visible func(project
 			}
 		}
 		approx = approx || r.approximate
+		if r.unread {
+			unread = append(unread, r.project+"/"+r.name)
+		}
 		f.Jails = append(f.Jails, j)
 	}
 	f.Notes = append(f.Notes, cur.notes...)
+	if len(unread) > 0 {
+		f.Notes = append(f.Notes, fmt.Sprintf("cpu and memory could not be read for %d jail(s): %s", len(unread), strings.Join(unread, ", ")))
+	}
+	if host {
+		f.Notes = append(f.Notes, cur.hostNotes...)
+	}
 	if !approx {
 		f.Notes = slices.DeleteFunc(f.Notes, func(n string) bool { return strings.HasPrefix(n, "racct is off") })
 	}

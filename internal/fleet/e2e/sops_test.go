@@ -65,7 +65,7 @@ func writeSopsSecrets(t *testing.T, e *fleettest.Env, plain string) {
 func sopsFleet(t *testing.T) *fleettest.Env {
 	t.Helper()
 	e := fleettest.New(t, "testfleet")
-	e.AddHost("web1", apiToken, fake.WithExtensions(append(slices.Clone(api.Extensions), secrets.ExtSealedSecrets)...))
+	e.AddHost("web1", apiToken)
 	e.StandardObjects()
 	useSops(t, e)
 	writeSopsSecrets(t, e, "app:\n  db_password: "+dbSecret+"\n")
@@ -106,7 +106,11 @@ func opensTo(t *testing.T, e *fleettest.Env, sealed string) string {
 		t.Fatal(err)
 	}
 	b, _ := io.ReadAll(pr)
-	return string(b)
+	project, val, ok := api.ParseSealedPlaintext(b)
+	if !ok || project != fleettest.Project {
+		t.Fatalf("the sealed value is not for project %s: %q", fleettest.Project, b)
+	}
+	return val
 }
 
 func TestSopsSecretReachesTheHostSealedAndStaysInSync(t *testing.T) {

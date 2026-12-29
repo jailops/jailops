@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 
@@ -15,11 +16,12 @@ import (
 	"jailops.net/jailops/sdk/api"
 )
 
+// sealTo seals a value for the jails of the seeded project.
 func sealTo(t *testing.T, recipient, secret string) string {
-	return sealToAs(t, recipient, secret, false)
+	return sealToAs(t, recipient, string(api.SealedPlaintext(dtest.SeedProject, secret)), false)
 }
 
-// sealToAs seals like the fleet tool does (armored) or as a plain binary age file.
+// sealToAs seals a plaintext as it is, like the fleet tool does (armored) or as a plain binary age file.
 func sealToAs(t *testing.T, recipient, secret string, armored bool) string {
 	t.Helper()
 	r, err := age.ParseX25519Recipient(recipient)
@@ -58,12 +60,12 @@ func TestSealedEnvIsOpenedOnlyForExec(t *testing.T) {
 	}
 	has := false
 	for _, x := range info.APIExtensions {
-		has = has || x == "sealed_secrets"
+		has = has || x == "sealed_secrets_project"
 	}
-	if !has {
-		t.Fatal("sealed_secrets is not advertised")
+	if !has || slices.Contains(info.APIExtensions, "sealed_secrets") {
+		t.Fatalf("extensions %v", info.APIExtensions)
 	}
-	sealed := sealToAs(t, info.SecretsRecipient, "hunter2", true) // the fleet tool's format
+	sealed := sealToAs(t, info.SecretsRecipient, string(api.SealedPlaintext(dtest.SeedProject, "hunter2")), true) // the fleet tool's format
 	sp := webSpec()
 	sp.Network = []api.NetworkAttach{{Network: "lan"}}
 	sp.Env = map[string]string{"DB_PASSWORD": sealed, "MODE": "prod"}
@@ -111,7 +113,7 @@ func TestSealedEnvForAnotherHostIsRefused(t *testing.T) {
 		t.Fatalf("a value sealed to another host was accepted: %v", err)
 	}
 	// a plain binary age file is accepted as well
-	sp.Env = map[string]string{"X": sealToAs(t, mustInfo(t, e).SecretsRecipient, "ok", false)}
+	sp.Env = map[string]string{"X": sealTo(t, mustInfo(t, e).SecretsRecipient, "ok")}
 	op, err := e.Admin.Jails().Create(c, sdk.NewJail("plain", sp))
 	if err != nil {
 		t.Fatalf("a binary sealed value was refused: %v", err)
@@ -132,4 +134,47 @@ func mustInfo(t *testing.T, e *dtest.Env) api.ServerInfo {
 		t.Fatal(err)
 	}
 	return i
+}
+
+// A sealed value opens only in a jail of the project it names: a project admin who copies a ciphertext into a jail of
+// their own project, one that names another project or none, is refused when the spec is written. A value for a host
+// profile names "host" and opens in a jail of any project.
+func TestSealedValueOpensOnlyInItsProject(t *testing.T) {
+	e, _, beta := twoProjects(t)
+	c := ctxT(t)
+	rcpt := mustInfo(t, e).SecretsRecipient
+	for name, v := range map[string]string{
+		"another project": sealToAs(t, rcpt, string(api.SealedPlaintext(dtest.SeedProject, "alpha-only")), true),
+		"no project":      sealToAs(t, rcpt, "alpha-only", true),
+	} {
+		sp := webSpecIn("beta")
+		sp.Env = map[string]string{"X": v}
+		_, err := beta.Jails().Create(c, sdk.NewJail("mine", sp))
+		if !api.IsCode(err, api.CodeInvalid) {
+			t.Fatalf("%s: a value sealed for another project was accepted: %v", name, err)
+		}
+		if strings.Contains(err.Error(), dtest.SeedProject) {
+			t.Fatalf("%s: the refusal names the other project: %v", name, err)
+		}
+	}
+
+	// its own project's value, and a host profile's value, open for a process in the jail
+	if _, err := e.Admin.Project(api.HostProfileProject).Profiles().Create(c, api.Profile{Metadata: api.ObjectMeta{Name: "shared"},
+		Spec: api.ProfileSpec{Config: map[string]string{"env.SHARED": sealToAs(t, rcpt, string(api.SealedPlaintext(api.HostProfileProject, "for-all")), false)}}}); err != nil {
+		t.Fatal(err)
+	}
+	sp := webSpecIn("beta")
+	sp.Profiles = []string{"shared"}
+	sp.Env = map[string]string{"X": sealToAs(t, rcpt, string(api.SealedPlaintext("beta", "beta-value")), true)}
+	startJailIn(t, beta, sdk.NewJail("mine", sp))
+	s, err := beta.Jails().Exec(c, "mine", []string{"true"}, sdk.ExecOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	drain(s)
+	calls := e.FakeExec.Calls()
+	env := calls[len(calls)-1].Opts.Env
+	if !slices.Contains(env, "X=beta-value") || !slices.Contains(env, "SHARED=for-all") {
+		t.Fatalf("env %q", env)
+	}
 }

@@ -267,7 +267,7 @@ func applyItem(ctx context.Context, s *plan.Session, it plan.Item, me string) er
 		return err
 	}
 	if it.Action == plan.ActionCreate || it.Action == plan.ActionUpdate {
-		if it.Spec, err = plan.SealSops(s, it.Spec); err != nil {
+		if it.Spec, err = plan.SealSecrets(ctx, s, c, it.Project, it.Spec); err != nil {
 			return err
 		}
 	}

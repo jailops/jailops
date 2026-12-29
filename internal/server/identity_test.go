@@ -118,3 +118,44 @@ func TestRetriedCreateReturnsTheSameOperation(t *testing.T) {
 		t.Fatalf("a key reused for another body must conflict: %v", err)
 	}
 }
+
+// An Idempotency-Key belongs to the project of the request: the same key and body in a second project start a create
+// there instead of answering with the first project's operation.
+func TestIdempotencyKeyIsPerProject(t *testing.T) {
+	e := seeded(t)
+	c := sdk.WithIdempotencyKey(ctxT(t), "create-web-0001")
+	lanBeta := e.MakeNetwork("beta")
+	if _, err := e.Admin.Projects().Create(c, api.Project{Metadata: api.ObjectMeta{Name: "beta"}, Spec: api.ProjectSpec{
+		Networks: []api.ProjectNetwork{{Network: lanBeta}}, Storage: []api.ProjectStorage{{Storage: "default"}}}}); err != nil {
+		t.Fatal(err)
+	}
+	// the same body in both projects: the network comes from a profile of the same name in each
+	for p, n := range map[string]string{"alpha": "lan", "beta": lanBeta} {
+		if _, err := e.Admin.Project(p).Profiles().Create(c, api.Profile{Metadata: api.ObjectMeta{Name: "net"},
+			Spec: api.ProfileSpec{Config: map[string]string{"network.eth0": n}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	j := dtest.WebJail("web")
+	j.Spec.Network, j.Spec.Profiles = nil, []string{"net"}
+	first, err := e.Admin.Project("alpha").Jails().Create(c, j)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := first.Wait(c); err != nil {
+		t.Fatal(err)
+	}
+	second, err := e.Admin.Project("beta").Jails().Create(c, j)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.ID() == second.ID() {
+		t.Fatalf("the create in beta answered with the operation of alpha")
+	}
+	if _, err := second.Wait(c); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := e.Admin.Project("beta").Jails().Get(c, "web"); err != nil || got.Metadata.Project != "beta" {
+		t.Fatalf("beta/web: %+v %v", got.Metadata, err)
+	}
+}

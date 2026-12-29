@@ -2,8 +2,6 @@ package plan
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"sort"
 	"strings"
@@ -105,12 +103,7 @@ func (r StoreResolver) Stamp(ref string) (string, error) {
 	if config.IsSopsRef(ref) {
 		return r.Store.SopsStable(ref)
 	}
-	sealed, err := r.Store.Sealed(ref)
-	if err != nil {
-		return "", err
-	}
-	sum := sha256.Sum256([]byte(sealed))
-	return hex.EncodeToString(sum[:8]), nil
+	return r.Store.Stable(ref)
 }
 
 // planRecipes decides the recipes of the jails of one host, jails after the jails they need, recipes in list order.

@@ -7,9 +7,11 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"jailops.net/jailops/internal/daemon"
 	"jailops.net/jailops/internal/daemon/dtest"
@@ -344,4 +346,40 @@ func TestJailFileListNeedsAMountedRoot(t *testing.T) {
 	mustJail(t, e, "web") // its root holds nothing: not mounted
 	_, err := e.Client(api.PermOperator).Jails().FileList(c, "web", "/etc")
 	wantCode(t, err, api.CodeBusy)
+}
+
+// A plain upload that fails before the helper reads it (here: no such jail) leaves nothing behind: the goroutine that
+// writes the upload into the stream ends with the request.
+func TestFailedPlainUploadLeavesNoGoroutine(t *testing.T) {
+	e := dtest.New(t, dtest.Options{})
+	e.Seed()
+	tok := e.Token(api.PermOperator)
+	put := func() {
+		req, _ := http.NewRequest("PUT", e.HTTP.URL+"/api/v1/jails/ghost/files/etc/x?project=alpha", strings.NewReader("hello"))
+		req.Header.Set("Authorization", "Bearer "+tok)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("status %d", resp.StatusCode)
+		}
+	}
+	put()
+	before := runtime.NumGoroutine()
+	for range 500 {
+		put()
+	}
+	after := runtime.NumGoroutine()
+	for deadline := time.Now().Add(5 * time.Second); after > before+10 && time.Now().Before(deadline); {
+		time.Sleep(20 * time.Millisecond)
+		after = runtime.NumGoroutine()
+	}
+	if after > before+10 {
+		buf := make([]byte, 1<<20)
+		n := runtime.Stack(buf, true)
+		t.Fatalf("goroutines before %d, after 500 failed uploads %d; %d in rawPut", before, after, strings.Count(string(buf[:n]), "rawPut"))
+	}
 }

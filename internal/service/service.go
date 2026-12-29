@@ -325,6 +325,7 @@ type Service struct {
 	jails       map[string]*jailEntry
 	status      map[string]jailRuntime
 	topSt       topState
+	integ       integrityState
 	recovered   []RecoveryOutcome
 	netStat     map[string]api.NetworkStatus
 	// wgErr is the latest failure to apply a tunnel; wgPub the public key the helper reported.
@@ -496,6 +497,7 @@ func (s *Service) Start(ctx context.Context) error {
 		return fmt.Errorf("service: migrating stored port forwards: %w", err)
 	}
 	s.dropImageAliases(ctx)
+	s.bindStoredSealed(ctx)
 	s.warmCerts()
 	s.startLogForward()
 	if s.d.Files != nil {
@@ -609,6 +611,9 @@ func (s *Service) Extensions() []string {
 				continue
 			}
 		case "sealed_secrets":
+			// sealed values that name no project: replaced by sealed_secrets_project, never offered
+			continue
+		case "sealed_secrets_project":
 			if s.d.SecretsIdentity == nil {
 				continue
 			}

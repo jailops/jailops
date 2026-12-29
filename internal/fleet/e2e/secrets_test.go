@@ -26,11 +26,14 @@ const (
 	tokenName = "web1-token"
 )
 
+// hostKey is the secrets key of the host web1 of secretsFleet: not one of the repository's recipients.
+var hostKey, _ = age.GenerateX25519Identity()
+
 func secretsFleet(t *testing.T, withSealedExt bool) *fleettest.Env {
 	t.Helper()
 	e := fleettest.New(t, "testfleet")
-	var opts []fake.Option
-	if !withSealedExt { // a host that does not advertise sealed_secrets (an older version)
+	opts := []fake.Option{fake.WithSecretsRecipient(hostKey.Recipient().String())}
+	if !withSealedExt { // a host that does not advertise sealed_secrets_project (an older version)
 		opts = append(opts, fake.WithExtensions(slices.DeleteFunc(slices.Clone(api.Extensions), func(x string) bool { return x == secrets.ExtSealedSecrets })...))
 	}
 	e.AddHost("web1", apiToken, opts...)
@@ -71,7 +74,7 @@ func TestSecretsNeverLeakIntoLogsOutputOrRequests(t *testing.T) {
 	r := mustOK(t, run(t, e, "doctor", "--host", "web1"))
 	contains(t, r.out, "ok    host web1")
 
-	// The jail env holds the sealed ciphertext, and it opens to the secret.
+	// The jail env holds a value sealed to the host's key only, and it opens to the secret for the jail's project.
 	j := getJail(t, e.Hosts["web1"], "app")
 	sealed := j.Spec.Env["DB_PASSWORD"]
 	if !strings.HasPrefix(sealed, secrets.SealedPrefix) {
@@ -90,12 +93,15 @@ func TestSecretsNeverLeakIntoLogsOutputOrRequests(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pr, err := age.Decrypt(armor.NewReader(bytes.NewReader(raw)), ids...)
+	if _, err := age.Decrypt(armor.NewReader(bytes.NewReader(raw)), ids...); err == nil {
+		t.Fatal("the value sent to the host opens with the repository's key")
+	}
+	pr, err := age.Decrypt(armor.NewReader(bytes.NewReader(raw)), hostKey)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := io.ReadAll(pr); string(got) != dbSecret {
-		t.Fatalf("sealed value does not open to the secret: %q", got)
+	if got, _ := io.ReadAll(pr); string(got) != string(api.SealedPlaintext(fleettest.Project, dbSecret)) {
+		t.Fatalf("sealed value does not open to the secret for the project: %q", got)
 	}
 
 	// Zero diff after the apply: the sealed value is compared through the hash.
@@ -205,26 +211,4 @@ func TestSecretsCommands(t *testing.T) {
 	r = mustOK(t, run(t, e, "secrets", "keygen"))
 	contains(t, r.out, "AGE-SECRET-KEY-")
 	contains(t, r.err, "public key: age1")
-}
-
-func TestSecretsAddHostsListsTheHostsKeys(t *testing.T) {
-	id, err := age.GenerateX25519Identity()
-	if err != nil {
-		t.Fatal(err)
-	}
-	e := fleettest.New(t, "testfleet")
-	e.AddHost("web1", apiToken, fake.WithSecretsRecipient(id.Recipient().String()))
-	e.AddHost("web2", apiToken)
-	e.StandardObjects()
-	e.WriteSecret("db-pass", dbSecret)
-	r := mustOK(t, run(t, e, "secrets", "add-hosts"))
-	contains(t, r.out, "web1")
-	contains(t, r.out, "added")
-	contains(t, r.out, "publishes no secrets key")
-	b, err := os.ReadFile(filepath.Join(e.Dir, "secrets", "recipients.txt"))
-	if err != nil || !strings.Contains(string(b), id.Recipient().String()) || !strings.Contains(string(b), "# host web1") {
-		t.Fatalf("recipients.txt: %q %v", b, err)
-	}
-	r = mustOK(t, run(t, e, "secrets", "add-hosts"))
-	contains(t, r.out, "already listed")
 }

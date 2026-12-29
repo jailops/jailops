@@ -404,7 +404,10 @@ Only what the product exposes today. Use a dedicated read-only token for the che
     jailops token create monitor --role readonly --global --expires 2160h
 
 A non-administrator sees each doctor check's status but not the text of a failing one (it can hold paths of the host);
-read the details as an administrator when an alert fires.
+read the details as an administrator when an alert fires. The database check (`db.integrity`) reads the whole database,
+seconds on a long audit log, so doctor runs it at most once in ten minutes and on a connection of its own: polling doctor
+never holds up the requests of other clients, and calls that arrive together share one run (`unknown` while it runs
+longer than the call may wait).
 
 | What | How | Alert when |
 |---|---|---|

@@ -93,6 +93,8 @@ func (e *Env) AddHostWithoutBackupKey(name string) *Host {
 
 func (e *Env) addHost(name, token string, backupKey bool, opts ...fake.Option) *Host {
 	e.T.Helper()
+	// a host publishes the key its sealed values are encrypted to: the repository's own, so a test can open what was sent
+	opts = append([]fake.Option{fake.WithSecretsRecipient(e.Recipient)}, opts...)
 	if token != "" {
 		opts = append(opts, fake.WithToken(token))
 	}

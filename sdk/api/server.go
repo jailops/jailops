@@ -20,7 +20,8 @@ type ServerInfo struct {
 	// Auth describes the caller as the server sees it.
 	Auth        string      `json:"auth"` // "trusted", "untrusted"
 	Environment Environment `json:"environment"`
-	// SecretsRecipient is the age public key sealed environment values are encrypted to ("sealed_secrets").
+	// SecretsRecipient is the age public key sealed environment values are encrypted to ("sealed_secrets_project",
+	// SealedPlaintext).
 	SecretsRecipient string `json:"secrets_recipient,omitempty"`
 }
 
@@ -198,10 +199,11 @@ type LifecycleEvent struct {
 
 // OptionalExtensions are the names a server leaves out on purpose when it does not have the feature behind them (no
 // backup backend, no sealed-secrets identity, the host modules or the certificate manager off): a client's doctor does
-// not call them missing. Service.Extensions withholds exactly these.
+// not call them missing. Service.Extensions withholds exactly these. sealed_secrets (sealed values that name no project)
+// is never offered: sealed_secrets_project replaced it.
 var OptionalExtensions = []string{
 	"restore_preflight", "backup_key", "backup_run", "backup_verify", "backup_state",
-	"sealed_secrets", "host_identity", "host_firewall", "host_pending", "host_certificate",
+	"sealed_secrets", "sealed_secrets_project", "host_identity", "host_firewall", "host_pending", "host_certificate",
 }
 
 // Extensions is the capability list of this API revision. New names are
@@ -272,4 +274,5 @@ var Extensions = []string{
 	"jail_base",
 	"recipe_validate",
 	"backup_state",
+	"sealed_secrets_project",
 }

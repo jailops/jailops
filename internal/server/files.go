@@ -197,10 +197,14 @@ func (s *Server) handleFilePut(c *rc) error {
 		// the helper counts the data itself
 		in = http.MaxBytesReader(c.w, c.r.Body, max+max/8+1<<20)
 	case "":
-		var err error
-		if in, dir, err = s.rawPut(c, p, q.Get(api.FileQueryMode), max); err != nil {
+		pr, d, err := s.rawPut(c, p, q.Get(api.FileQueryMode), max)
+		if err != nil {
 			return err
 		}
+		// the writer of the stream waits for a reader: closing it on every return ends the writer when the put fails
+		// before the helper reads (no such jail, a refused path)
+		defer pr.Close()
+		in, dir = pr, d
 	default:
 		return api.Errorf(api.CodeInvalid, "archive must be %q", api.FileArchiveTar)
 	}
@@ -215,7 +219,7 @@ func (s *Server) handleFilePut(c *rc) error {
 }
 
 // rawPut turns the body of a plain PUT into a one-entry tar stream for the directory of the path.
-func (s *Server) rawPut(c *rc, p, mode string, max int64) (io.Reader, string, error) {
+func (s *Server) rawPut(c *rc, p, mode string, max int64) (*io.PipeReader, string, error) {
 	if p == "" {
 		return nil, "", api.Errorf(api.CodeInvalid, "name the file to write").WithHint("write below a directory with ?archive=tar")
 	}

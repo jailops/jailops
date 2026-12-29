@@ -96,7 +96,6 @@ printf '%s' "$TOKEN" | jailops-sync secrets set api-token`,
 				return nil
 			},
 		},
-		a.cmdSecretsAddHosts(),
 		a.cmdSecretsPut(),
 		&cobra.Command{
 			Use:   "keygen",
@@ -142,74 +141,6 @@ func (a *app) readSecretValue(cmd *cobra.Command) ([]byte, error) {
 		return nil, fmt.Errorf("empty value")
 	}
 	return b, nil
-}
-
-// cmdSecretsAddHosts asks each host for the age public key it publishes (server info, extension sealed_secrets) and
-// lists it in secrets/recipients.txt, so that secrets sealed for jail environments can be opened by that host.
-func (a *app) cmdSecretsAddHosts() *cobra.Command {
-	var hosts []string
-	cmd := &cobra.Command{
-		Use:   "add-hosts",
-		Short: "List the secrets keys of the hosts in secrets/recipients.txt",
-		Long: `Each JailOps host holds an age key for the secrets of its jails and publishes the
-public half in its server info. add-hosts reads it from the hosts (all, or
---host) and appends the ones that are missing to secrets/recipients.txt, with a
-comment naming the host. New secrets are then encrypted to the hosts as well;
-re-run 'secrets set' for an existing secret to include a new host.`,
-		Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			f, err := a.load()
-			if err != nil {
-				return err
-			}
-			hs, err := hostsOf(f, hosts)
-			if err != nil {
-				return err
-			}
-			p, err := a.path()
-			if err != nil {
-				return err
-			}
-			file := filepath.Join(p, "secrets", secrets.RecipientsFile)
-			cur, _ := os.ReadFile(file)
-			s := a.session(f)
-			defer s.Close()
-			var add strings.Builder
-			for _, h := range hs {
-				cl, err := s.Client(cmd.Context(), h)
-				if err != nil {
-					return fmt.Errorf("host %s: %w", h, err)
-				}
-				info, err := cl.Info(cmd.Context())
-				if err != nil {
-					return fmt.Errorf("host %s: %w", h, err)
-				}
-				if info.SecretsRecipient == "" {
-					fmt.Fprintf(cmd.OutOrStdout(), "%-20s publishes no secrets key\n", h)
-					continue
-				}
-				if strings.Contains(string(cur), info.SecretsRecipient) {
-					fmt.Fprintf(cmd.OutOrStdout(), "%-20s already listed\n", h)
-					continue
-				}
-				fmt.Fprintf(&add, "# host %s\n%s\n", h, info.SecretsRecipient)
-				fmt.Fprintf(cmd.OutOrStdout(), "%-20s added\n", h)
-			}
-			if add.Len() == 0 {
-				return nil
-			}
-			if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
-				return err
-			}
-			out := string(cur)
-			if out != "" && !strings.HasSuffix(out, "\n") {
-				out += "\n"
-			}
-			return os.WriteFile(file, []byte(out+add.String()), 0o644)
-		},
-	}
-	cmd.Flags().StringSliceVar(&hosts, "host", nil, "limit to these hosts (names or @groups)")
-	return cmd
 }
 
 // cmdSecretsPut sets one value of shared/secrets.sops.yaml without needing the sops program: the file is decrypted

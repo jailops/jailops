@@ -188,7 +188,7 @@ func (s *Service) StartExec(ctx context.Context, name string, req api.ExecReques
 			s.execMu.Unlock()
 		})
 	}
-	jenv, err := s.jailEnv(eff.Env)
+	jenv, err := s.jailEnv(p.Meta.Name, eff.Env)
 	if err != nil {
 		release()
 		return nil, err

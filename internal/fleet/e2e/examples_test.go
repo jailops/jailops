@@ -123,7 +123,11 @@ func pointAtFakes(t *testing.T, src string) string {
 			t.Fatal(err)
 		}
 		name := filepath.Base(filepath.Dir(hf))
-		srv := fake.New(fake.WithHostName(name))
+		key, err := age.GenerateX25519Identity()
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := fake.New(fake.WithHostName(name), fake.WithSecretsRecipient(key.Recipient().String()))
 		srv.SeedBackupKey() // the examples hold backup policies, which a host without the key refuses
 		ts := httptest.NewServer(srv)
 		t.Cleanup(func() { ts.Close(); srv.Close() })

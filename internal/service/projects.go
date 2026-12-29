@@ -873,7 +873,7 @@ func (s *Service) admit(ctx context.Context, p project, key string, spec *api.Ja
 	}
 	api.NormalizeDevices(spec)
 	eff, sources := api.ExpandedConfig(*spec, profs)
-	if err := s.checkSealedEnv(eff.Env); err != nil {
+	if err := s.checkSealedEnv(p.Meta.Name, eff.Env); err != nil {
 		return nil, err
 	}
 	if spec.Delegate && eff.Resources.Disk == "" {

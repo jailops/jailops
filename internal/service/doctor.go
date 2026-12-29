@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"jailops.net/jailops/internal/ipam"
@@ -107,7 +108,9 @@ func (s *Service) doctorState(ctx context.Context, c *checkSet) {
 	} else {
 		c.add("state.files", api.DoctorOK, "state files are intact", "")
 	}
-	if probs, err := s.d.DB.IntegrityCheck(ctx); err != nil {
+	if probs, ok, err := s.dbIntegrity(ctx); !ok {
+		c.add("db.integrity", api.DoctorUnknown, "the integrity check of the database is still running", "ask again in a minute")
+	} else if err != nil {
 		c.add("db.integrity", api.DoctorFail, err.Error(), "")
 	} else if len(probs) > 0 {
 		c.add("db.integrity", api.DoctorFail, strings.Join(probs, "; "), "restore the database from the latest VACUUM INTO copy")
@@ -151,6 +154,66 @@ func (s *Service) doctorState(ctx context.Context, c *checkSet) {
 		} else {
 			c.add("operations.journal", api.DoctorOK, "no interrupted operations", "")
 		}
+	}
+}
+
+// The integrity check of the database reads all of it, seconds on a large audit log, and doctor is polled by monitors
+// with any role: a result answers doctor for integrityTTL, one check runs at a time (on a connection of its own, so the
+// read pool stays free for the token lookups), and callers that arrive meanwhile wait for it as long as their request
+// may.
+const (
+	integrityTTL     = 10 * time.Minute
+	integrityTimeout = 10 * time.Minute
+)
+
+// dbIntegrityCheck is the check itself (a variable for the tests).
+var dbIntegrityCheck = func(ctx context.Context, s *Service) ([]string, error) { return s.d.DB.IntegrityCheck(ctx) }
+
+type integrityState struct {
+	mu       sync.Mutex
+	at       time.Time
+	probs    []string
+	err      error
+	inflight chan struct{}
+}
+
+// dbIntegrity returns the newest result of the integrity check, running one when there is none younger than
+// integrityTTL. ok is false when ctx ended before a result was there.
+func (s *Service) dbIntegrity(ctx context.Context) (probs []string, ok bool, err error) {
+	st := &s.integ
+	st.mu.Lock()
+	if !st.at.IsZero() && s.now().Sub(st.at) < integrityTTL {
+		defer st.mu.Unlock()
+		return st.probs, true, st.err
+	}
+	if st.inflight == nil {
+		if !s.track() { // the daemon stops: no new check on a database that is being closed
+			st.mu.Unlock()
+			return nil, false, nil
+		}
+		done := make(chan struct{})
+		st.inflight = done
+		// the check runs for every caller: it does not stop when the caller that started it goes away
+		go func() {
+			defer s.wg.Done()
+			cctx, cancel := context.WithTimeout(s.baseCtx, integrityTimeout)
+			p, e := dbIntegrityCheck(cctx, s)
+			cancel()
+			st.mu.Lock()
+			st.probs, st.err, st.at, st.inflight = p, e, s.now(), nil
+			st.mu.Unlock()
+			close(done)
+		}()
+	}
+	wait := st.inflight
+	st.mu.Unlock()
+	select {
+	case <-wait:
+		st.mu.Lock()
+		defer st.mu.Unlock()
+		return st.probs, true, st.err
+	case <-ctx.Done():
+		return nil, false, nil
 	}
 }
 
