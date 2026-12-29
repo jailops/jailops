@@ -51,6 +51,7 @@ func TestAuditLeavesOutSuccessfulReads(t *testing.T) {
 		{Op: OpZFSGet, Outcome: "start"}, {Op: OpZFSGet, Outcome: "ok"},
 		{Op: OpPFRead, Outcome: "ok"}, {Op: OpRun, Target: map[string]string{"name": "pfctl"}, Outcome: "ok"},
 		{Op: OpRun, Target: map[string]string{"name": "kldstat"}, Outcome: "start"},
+		{Op: OpFSRead, Target: map[string]string{"path": "/jails/projects/p/jails/web/spec.json"}, Outcome: "ok"},
 	} {
 		a.Log(ev)
 	}
@@ -62,10 +63,13 @@ func TestAuditLeavesOutSuccessfulReads(t *testing.T) {
 		{Op: OpZFSDestroy, Outcome: "start"}, {Op: OpZFSDestroy, Outcome: "ok"},
 		{Op: OpRun, Target: map[string]string{"name": "pkg"}, Outcome: "ok"},
 		{Op: OpRun, Target: map[string]string{"name": "pfctl"}, Outcome: "exit"},
+		// a read of a tenant's file is a read of its data
+		{Op: OpFSRead, Target: map[string]string{"path": "/jails/projects/p/jails/web/root/etc/master.passwd"}, Outcome: "ok"},
+		{Op: OpFSRead, Target: map[string]string{"path": "/jails/projects/p/volumes/data/x"}, Outcome: "ok"},
 	} {
 		a.Log(ev)
 	}
-	if n := strings.Count(b.String(), "\n"); n != 5 {
-		t.Errorf("%d lines for 5 events that change something or failed:\n%s", n, b.String())
+	if n := strings.Count(b.String(), "\n"); n != 7 {
+		t.Errorf("%d lines for 7 events that change something, failed or read a tenant's file:\n%s", n, b.String())
 	}
 }

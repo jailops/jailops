@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -141,21 +142,62 @@ func TestDirOpenFlagsNeverWaitOnAFIFO(t *testing.T) {
 	}
 }
 
+// A tree deeper than maxWalkDepth ends the walk of the checks that must see everything (fn passes the error on), and the
+// audit walks on past it: one deep directory does not hide the rest of the root.
 func TestWalkTreeDepthIsBounded(t *testing.T) {
 	root := t.TempDir()
-	p := root
-	for i := 0; i < maxWalkDepth+2; i++ {
-		p = filepath.Join(p, "d")
-		if err := os.Mkdir(p, 0o755); err != nil {
-			t.Skipf("cannot nest %d directories here: %v", maxWalkDepth+2, err)
+	// eight deep directories: whatever order the directory lists its names in, the walk meets one before the file below
+	// at least seven times in eight
+	for k := 0; k < 8; k++ {
+		p := filepath.Join(root, fmt.Sprintf("d%d", k))
+		for i := 0; i < maxWalkDepth+1; i++ {
+			if err := os.MkdirAll(p, 0o755); err != nil {
+				t.Skipf("cannot nest %d directories here: %v", maxWalkDepth+1, err)
+			}
+			p = filepath.Join(p, "d")
 		}
 	}
-	err := walkTree(context.Background(), root, ".", func(*treeEntry, error) error { return nil })
+	// beside the deep directories: a set-user-ID file the audit must still list
+	os.Mkdir(filepath.Join(root, "z"), 0o755)
+	os.WriteFile(filepath.Join(root, "z", "suid"), []byte("x"), 0o755)
+	if err := os.Chmod(filepath.Join(root, "z", "suid"), 0o755|os.ModeSetuid); err != nil {
+		t.Fatal(err)
+	}
+	err := walkTree(context.Background(), root, ".", func(_ *treeEntry, err error) error { return err })
 	if !errors.Is(err, errWalkDeep) {
 		t.Errorf("a tree deeper than %d: %v", maxWalkDepth, err)
 	}
 	var f jailaudit.Facts
 	if err := walkRoot(context.Background(), root, nil, nil, &f); err != nil || !f.SetIDCut {
 		t.Errorf("the audit's walk of it: %v, cut %v", err, f.SetIDCut)
+	}
+	if !slices.Contains(f.SetID, "/z/suid") {
+		t.Errorf("the set-user-ID file beside the deep directory is not listed: %v", f.SetID)
+	}
+	if err := verifyRootLinks(context.Background(), root); err == nil {
+		t.Error("the check of the links of a root passed a tree it could not walk whole")
+	}
+}
+
+// The repository directory a pkg command names is read without waiting: a FIFO in its place fails the read at once.
+func TestRepoDirNeverWaitsOnAFIFO(t *testing.T) {
+	e := newEnv(t)
+	dir := filepath.Join(e.cfg.MountBase, "repos")
+	if err := syscall.Mkfifo(dir, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := e.local.readRepoDir(dir)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("a FIFO was read as the repository directory")
+		}
+	case <-time.After(5 * time.Second):
+		release(e.cfg.MountBase)
+		t.Fatal("the read of the repository directory waits on a FIFO")
 	}
 }

@@ -362,7 +362,7 @@ func (l *Local) readRepoDir(dir string) ([]repoFile, error) {
 		return nil, mapFSErr(err)
 	}
 	defer root.Close()
-	d, err := root.Open(r.rel)
+	d, err := root.OpenFile(r.rel, dirOpenFlags, 0) // a FIFO in its place fails the open, never waits
 	if err != nil {
 		return nil, mapFSErr(err)
 	}

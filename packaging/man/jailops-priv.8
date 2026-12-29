@@ -285,8 +285,15 @@ or the file at the absolute
 kept at mode 0600 and opened again when
 .Xr newsyslog 8
 moved it away.
-Default stderr, or syslog with
-.Fl daemon .
+Default stderr; with
+.Fl daemon ,
+and for
+.Cm hook
+and
+.Cm revert-pending ,
+the file
+.Pa /var/log/jailops-priv.log
+(syslog when it cannot be written).
 The lines name API users, jails, datasets and paths: a request that changes
 something has one when it starts and one when it ends, every refusal and
 failure has one, and a request that only reads leaves none when it succeeds.

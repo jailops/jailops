@@ -72,6 +72,13 @@ func TestPFWordsAsPfctlReadsThem(t *testing.T) {
 	if err := checkPFWords("pass in on jo0a\nse\\\nt skip on lo0\n", false); !api.IsCode(err, api.CodeForbidden) {
 		t.Errorf("set split by a continuation: %v", err)
 	}
+	// a carriage return, a form feed or DEL is refused outright: pfctl reads \r as a token of its own and stops a word at
+	// DEL, so either could hide where a statement starts or split a word
+	for _, rs := range []string{"\rset skip on lo0\n", "pass in on jo0a\r\nset skip on lo0\n", "\fset skip on lo0\n", "table <t> persist fi\x7fle \"/x\"\n", "table <t> persist fi\fle \"/x\"\n"} {
+		if err := checkPFWords(rs, false); err == nil {
+			t.Errorf("%q was accepted", rs)
+		}
+	}
 	if err := checkPFWords("set skip on lo0\n", true); err != nil {
 		t.Errorf("set with admin-raw-pf: %v", err)
 	}

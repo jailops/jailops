@@ -458,6 +458,36 @@ func TestJailFilesStayOffTheKernelsViews(t *testing.T) {
 	if _, err := l.JailPut(ctx, service.JailPutReq{Jail: jail, Root: root, Path: "proc/1"}, tarOf(t, "x", "y", 0o644)); !api.IsCode(err, api.CodeForbidden) {
 		t.Errorf("put into proc: %v", err)
 	}
+	// a copy into the root or into compat writes nothing through a path of the archive that crosses such a mount
+	for _, name := range []string{"proc/1/x", "compat/linux/proc/1/x", "dev/fd/x", "./proc/1/y"} {
+		for _, at := range []string{"", "compat"} {
+			if at == "compat" && !strings.HasPrefix(name, "compat/") {
+				continue
+			}
+			n := name
+			if at != "" {
+				n = strings.TrimPrefix(name, at+"/")
+			}
+			if _, err := l.JailPut(ctx, service.JailPutReq{Jail: jail, Root: root, Path: at}, tarOf(t, n, "y", 0o644)); !api.IsCode(err, api.CodeForbidden) || !strings.HasPrefix(name, "./") && !strings.Contains(err.Error(), "is a mount of") {
+				t.Errorf("put %s at /%s: %v", n, at, err)
+			}
+		}
+	}
+	for _, p := range []string{"proc/1/x", "proc/1/y", "compat/linux/proc/1/x", "dev/fd/x"} {
+		if _, err := os.Lstat(filepath.Join(root, p)); err == nil {
+			t.Errorf("%s was written", p)
+		}
+	}
+	if _, err := l.JailPut(ctx, service.JailPutReq{Jail: jail, Root: root, Path: ""}, tarOf(t, "etc/fresh", "y", 0o644)); err != nil {
+		t.Errorf("put into /etc through the root: %v", err)
+	}
+	// fs.read_file of the daemon reaches the same files: not those
+	if _, err := l.ReadFile(ctx, filepath.Join(root, "proc", "1", "cmdline")); !api.IsCode(err, api.CodeForbidden) {
+		t.Errorf("read_file below /proc: %v", err)
+	}
+	if b, err := l.ReadFile(ctx, filepath.Join(root, "etc", "motd")); err != nil || string(b) != "welcome\n" {
+		t.Errorf("read_file of /etc/motd: %q %v", b, err)
+	}
 	// the jail's own file systems: its root, a volume
 	if l, err := l.JailList(ctx, service.JailStatReq{Jail: jail, Root: root, Path: ""}); err != nil || len(l.Entries) == 0 {
 		t.Errorf("list of the root: %v", err)

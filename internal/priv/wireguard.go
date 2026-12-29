@@ -326,16 +326,18 @@ func (l *Local) WGKeys(ctx context.Context, q wireguard.KeysReq) (wireguard.Keys
 	if err != nil {
 		return wireguard.KeysRes{}, err
 	}
-	if priv == "" || q.Rotate {
-		if priv, err = t.GenKey(ctx); err != nil {
-			return wireguard.KeysRes{}, err
-		}
-		if err := wgWrite(r, wgPrivFile, []byte(priv+"\n")); err != nil {
-			return wireguard.KeysRes{}, err
-		}
+	if priv != "" && !q.Rotate {
+		pub, err := wgPublicKey(priv)
+		return wireguard.KeysRes{PublicKey: pub}, err
 	}
-	pub, err := wgPublicKey(priv)
-	return wireguard.KeysRes{PublicKey: pub}, err
+	if priv, err = t.GenKey(ctx); err != nil {
+		return wireguard.KeysRes{}, err
+	}
+	pub, err := wgPublicKey(priv) // before the write: a key that is none never replaces the one there
+	if err != nil {
+		return wireguard.KeysRes{}, err
+	}
+	return wireguard.KeysRes{PublicKey: pub}, wgWrite(r, wgPrivFile, []byte(priv+"\n"))
 }
 
 // WGPeerKeys implements wireguard.Host.
@@ -358,7 +360,7 @@ func (l *Local) WGPeerKeys(ctx context.Context, q wireguard.PeerKeysReq) (wiregu
 	if err != nil {
 		return wireguard.PeerKeysRes{}, err
 	}
-	pub, err := t.PubKey(ctx, priv)
+	pub, err := wgPublicKey(priv)
 	if err != nil {
 		return wireguard.PeerKeysRes{}, err
 	}

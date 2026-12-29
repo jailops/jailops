@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"golang.org/x/sys/unix"
+	"jailops.net/jailops/internal/jailaudit"
 )
 
 // A tree a jail or its tenant writes (a jail's root, a volume) changes while the helper walks it, and the walk is
@@ -20,19 +21,20 @@ import (
 //     instead of holding the request until a writer comes, which nobody may ever do. The opened directory must be
 //     the one that was looked at (fstat).
 //   - A directory is read walkChunk entries at a time, so a directory of millions of names never sits in memory
-//     whole: the walk holds at most walkChunk names per level of depth, and maxWalkDepth bounds the levels.
+//     whole: the walk holds at most walkChunk names per level of depth, and maxWalkDepth bounds the levels (a deeper
+//     directory is passed to fn with errWalkDeep and not entered).
 //   - The walk ends when ctx ends; no step of it waits on anything a jail controls, so it ends in time.
 
 const (
 	walkChunk    = 256
-	maxWalkDepth = 512
+	maxWalkDepth = jailaudit.MaxWalkDepth
 )
 
 // dirOpenFlags open a directory of a tree a jail writes through an os.Root: not a link as the last component (os.Root
 // follows none on the way) and never waiting, as openDirAt.
 const dirOpenFlags = os.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_NONBLOCK
 
-// errWalkDeep ends a walk that goes deeper than maxWalkDepth.
+// errWalkDeep is passed to fn for a directory deeper than maxWalkDepth, which the walk does not enter.
 var errWalkDeep = errors.New("directories nested too deep")
 
 // treeEntry is an entry of a walked tree, as lstat saw it.
@@ -93,7 +95,11 @@ func walkTreeDir(ctx context.Context, parent int, e *treeEntry, depth int, fn fu
 		return err
 	}
 	if depth > maxWalkDepth {
-		return errWalkDeep
+		// fn decides: the checks that must see everything end there, the audit leaves the directory out and walks on
+		if r := fn(e, errWalkDeep); r != fs.SkipDir {
+			return r
+		}
+		return nil
 	}
 	fd, err := openDirAt(parent, e.name)
 	if err == nil {

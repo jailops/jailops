@@ -5,11 +5,15 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"jailops.net/jailops/internal/daemon"
 	"jailops.net/jailops/internal/daemon/dtest"
 	"jailops.net/jailops/internal/jailaudit"
 	"jailops.net/jailops/internal/service"
+	"jailops.net/jailops/internal/sys/jailos"
 	"jailops.net/jailops/sdk/api"
 )
 
@@ -161,40 +165,91 @@ func TestShellSetupOfAStalePromptKeepsTheShell(t *testing.T) {
 }
 
 // The doctor lists the running jails once, and only when a jail's files are older; the audit knows whether the jail
-// runs and does not ask again. Each read is a run of jls on a host.
+// runs and does not ask again. Each read is a run of jls on a host. Only the reads made for the call under test count:
+// the daemon's reconcile loop reads the jails too, at its own times.
 func TestStalePromptReadsTheRunningJailsOnce(t *testing.T) {
-	e, s := tickingEnv(t)
+	var counted readCounter
+	var mu sync.Mutex
+	now := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	e := dtest.New(t, dtest.Options{
+		Now: func() time.Time {
+			mu.Lock()
+			defer mu.Unlock()
+			now = now.Add(time.Second)
+			return now
+		},
+		Clients: func(c *daemon.Clients) { c.Jails = countedJails{c.Jails, &counted} },
+	})
+	e.Seed()
+	s := e.D.Service()
 	alpha := as(globalAdmin, dtest.SeedProject)
 	names := []string{"a", "b", "c", "d", "e", "f", "g"}
 	for _, n := range names {
 		runOK(t, e, s)(s.CreateJail(alpha, dtest.WebJail(n)))
 		runOK(t, e, s)(s.JailAction(alpha, n, api.JailAction{Action: "start"}))
 	}
-	before := e.Jails.Reads()
-	if c := service.DoctorPrompt(s, alpha); len(c) != 0 || e.Jails.Reads() != before {
-		t.Fatalf("current files: %+v, %d reads", c, e.Jails.Reads()-before)
+	call := context.WithValue(alpha, countKey{}, true) // the reads made for this context are counted
+	if c, n := service.DoctorPrompt(s, call), counted.take(); len(c) != 0 || n != 0 {
+		t.Fatalf("current files: %+v, %d reads", c, n)
 	}
-	auditReads := func() int {
-		n := e.Jails.Reads()
-		shellAudit(t, s, alpha, "a")
-		return e.Jails.Reads() - n
-	}
-	current := auditReads()
+	shellAudit(t, s, call, "a")
+	current := counted.take()
 	for _, n := range names {
 		service.SetShellFormat(s, "alpha_"+n, 1)
 	}
-	before = e.Jails.Reads()
-	c := service.DoctorPrompt(s, alpha)
-	if got := e.Jails.Reads() - before; got != 1 {
+	c := service.DoctorPrompt(s, call)
+	if got := counted.take(); got != 1 {
 		t.Fatalf("%d reads of the running jails, want 1", got)
 	}
 	if len(c) != 1 || c[0].Status != api.DoctorInfo || !strings.Contains(c[0].Message, "alpha/a, alpha/b, alpha/c, alpha/d, alpha/e and 2 more") ||
 		c[0].Hint != "jailops jail shell-setup NAME --project PROJECT rewrites the prompt files of a running jail now, without a restart" {
 		t.Fatalf("%+v", c)
 	}
-	if got := auditReads(); got != current {
+	shellAudit(t, s, call, "a")
+	if got := counted.take(); got != current {
 		t.Fatalf("the audit of older files reads the running jails %d times, %d for current ones", got, current)
 	}
+}
+
+// countKey marks the context of a call whose reads of the running jails a test counts.
+type countKey struct{}
+
+type readCounter struct {
+	mu sync.Mutex
+	n  int
+}
+
+func (r *readCounter) add(ctx context.Context) {
+	if ctx.Value(countKey{}) != nil {
+		r.mu.Lock()
+		r.n++
+		r.mu.Unlock()
+	}
+}
+
+// take returns the reads counted since the last take.
+func (r *readCounter) take() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := r.n
+	r.n = 0
+	return n
+}
+
+// countedJails counts the reads of the running jails made for a marked context.
+type countedJails struct {
+	jailos.Jails
+	c *readCounter
+}
+
+func (j countedJails) List(ctx context.Context) ([]jailos.Jail, error) {
+	j.c.add(ctx)
+	return j.Jails.List(ctx)
+}
+
+func (j countedJails) Get(ctx context.Context, name string) (jailos.Jail, bool, error) {
+	j.c.add(ctx)
+	return j.Jails.Get(ctx, name)
 }
 
 // With prompt none the block of /root/.shrc is removed, and the steps say so.

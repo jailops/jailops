@@ -12,8 +12,8 @@ import (
 var pfReaders = map[string]bool{"file": true, "include": true, "load": true, "fingerprints": true}
 
 // checkPFWords reads a ruleset the way pfctl's lexer does (parse.y, yylex and lgetc) and refuses a word of pfReaders,
-// a macro ($name, whose value pfctl reads again as words) and a control byte pfctl drops or that has no place in a
-// ruleset; without rawAdmin, it also refuses a statement that starts with set (a global option of pf). The reading
+// a macro ($name, whose value pfctl reads again as words) and every control character but tab and newline, DEL
+// included; without rawAdmin, it also refuses a statement that starts with set (a global option of pf). The reading
 // follows pfctl, not lines: outside a quoted string a backslash and a newline vanish anywhere (fi\<newline>le is
 // "file") and a backslash before any other character vanishes; a comment runs to the end of the line, continuations
 // included; a quoted string (double or single quotes) is never a keyword and may span lines, and inside it a backslash
@@ -25,7 +25,9 @@ func checkPFWords(rs string, rawAdmin bool) error {
 		switch c := rs[k]; {
 		case c == '\n':
 			line++
-		case c < 0x20 && c != '\t' && c != '\r' && c != '\f':
+		case c < 0x20 && c != '\t' || c == 0x7f:
+			// pfctl drops some (START_EXPAND, DONE_EXPAND), reads \r as a token of its own and ends a word at \f and DEL:
+			// each could hide where a statement starts or split a word, and none has a place in a ruleset
 			return invalid("ruleset line %d holds a control character", line)
 		}
 	}
@@ -40,7 +42,7 @@ func checkPFWords(rs string, rawAdmin bool) error {
 		case c == '\n':
 			s.line++
 			first = true
-		case c == ' ' || c == '\t' || c == '\f':
+		case c == ' ' || c == '\t':
 		case c == '#':
 			for {
 				c, ok = s.get()

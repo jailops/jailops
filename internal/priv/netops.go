@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/netip"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -107,12 +108,19 @@ func (l *Local) checkRejectRoute(ctx context.Context, r ifconfig.Route) error {
 	if err != nil {
 		return err
 	}
+	found := false
 	for _, n := range nets {
 		for _, q := range networkPrefixes(n.Spec) {
 			if q == p.Masked() {
-				return l.checkHostHeld(ctx, q, onSegment(n.Spec, q), "a reject route")
+				found = true
+				if err := l.checkHostHeld(ctx, q, l.segmentUplink(ctx, n.Spec, q), "a reject route"); err != nil {
+					return err
+				}
 			}
 		}
+	}
+	if found {
+		return nil
 	}
 	return forbidden("%s is not the subnet of a network of JailOps", p)
 }
@@ -167,20 +175,36 @@ func (l *Local) checkStoredNetworkAddr(ctx context.Context, a netip.Addr, what s
 	if err != nil {
 		return err
 	}
-	for _, n := range nets {
+	found := false
+	for _, n := range nets { // every network the address lies in: overlapping networks do not depend on their order
 		for _, p := range networkPrefixes(n.Spec) {
 			if p.Contains(a) {
-				return l.checkHostHeld(ctx, netip.PrefixFrom(a, a.BitLen()), onSegment(n.Spec, p), what)
+				found = true
+				if err := l.checkHostHeld(ctx, netip.PrefixFrom(a, a.BitLen()), l.segmentUplink(ctx, n.Spec, p), what); err != nil {
+					return err
+				}
 			}
 		}
 	}
-	return forbidden("%s: %s is not inside the subnet of a network of JailOps", what, a)
+	if !found {
+		return forbidden("%s: %s is not inside the subnet of a network of JailOps", what, a)
+	}
+	return nil
 }
 
-// onSegment says whether the prefix p of a network lies on its uplink's segment by design: the IPv6 prefix of a network
-// with the NDP proxy.
-func onSegment(s api.NetworkSpec, p netip.Prefix) bool {
-	return s.IPv6 != nil && s.IPv6.NDPProxy && p.Addr().Is6()
+// segmentUplink is the one interface whose segment the prefix p of a network may lie on: the uplink of a network with the
+// NDP proxy, whose prefix is on that segment by design, and only when the helper itself finds the prefix fit for the
+// proxy there (ndpPrefixes: no address of the host inside it, a plain uplink, no overlap with another network). The
+// flag in the daemon's file alone opens nothing. "" for every other network.
+func (l *Local) segmentUplink(ctx context.Context, s api.NetworkSpec, p netip.Prefix) string {
+	if s.IPv6 == nil || !s.IPv6.NDPProxy || !p.Addr().Is6() || l.d.Net == nil {
+		return ""
+	}
+	u, err := l.ndpPrefixes(ctx, s.Uplink)
+	if err != nil || !slices.Contains(u.Prefixes, p) {
+		return ""
+	}
+	return s.Uplink
 }
 
 // checkNDPAddress accepts the /128 route of the NDP proxy only for the address of a jail: inside the prefix of a stored

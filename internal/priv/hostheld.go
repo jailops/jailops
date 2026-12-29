@@ -30,8 +30,10 @@ func (l *Local) hostHeld(ctx context.Context, ifs []ifconfig.Iface, other func(i
 			}
 		}
 	}
-	for _, g := range (wgtool.Tool{R: l.d.Runner}).DefaultGateways(ctx) {
-		host = append(host, heldAddr{g, "the default gateway", false})
+	if l.d.Runner != nil {
+		for _, g := range (wgtool.Tool{R: l.d.Runner}).DefaultGateways(ctx) {
+			host = append(host, heldAddr{g, "the default gateway", false})
+		}
 	}
 	if b, err := os.ReadFile(l.etcPath("resolv.conf")); err == nil {
 		ns, _, _ := parseResolv(string(b))
@@ -44,16 +46,18 @@ func (l *Local) hostHeld(ctx context.Context, ifs []ifconfig.Iface, other func(i
 	return host
 }
 
-// checkHostHeld refuses an address or a route of a stored network (p) that the host's own traffic depends on: an address
-// the host holds on an interface that is not JailOps's (as the address or host route p itself; a wider route, a reject
-// route, leaves the host's own addresses alone, their routes are more specific), a route that covers the gateway of a
-// default route or a resolver, anything that overlaps loopback, link-local or multicast, and, unless the network is one
-// of the NDP proxy (onSegment: its prefix lies on the uplink's segment by design), anything on a segment of the host's
-// interfaces but loopback (a backup node, a NAS, the router next to it). A stored network is a file the daemon writes;
-// this bound is the helper's own, read from the host, so a forged network cannot take the host's traffic to itself, its
-// neighbours, its gateway or its resolvers into a jail. What a stored network names beyond that (which other addresses
-// are a jail's) stays the daemon's word.
-func (l *Local) checkHostHeld(ctx context.Context, p netip.Prefix, onSegment bool, what string) error {
+// checkHostHeld refuses an address or a route of a stored network (p) that the host's own traffic depends on:
+//   - an address the host holds on an interface that is not JailOps's: as the address or host route p itself, and
+//     inside a wider route (a reject route) unless it is on the loopback, whose route is more specific;
+//   - a route that covers the gateway of a default route or a resolver, and anything that overlaps loopback, link-local
+//     or multicast;
+//   - anything on a segment of the host's interfaces but loopback (a backup node, a NAS, the router next to it), except
+//     on segmentUplink, the uplink of a network of the NDP proxy the helper found fit for it.
+//
+// A stored network is a file the daemon writes; this bound is the helper's own, read from the host, so a forged network
+// cannot take the host's traffic to itself, its neighbours, its gateway or its resolvers into a jail. What a stored
+// network names beyond that (which other addresses are a jail's) stays the daemon's word.
+func (l *Local) checkHostHeld(ctx context.Context, p netip.Prefix, segmentUplink, what string) error {
 	for _, s := range wgSpecial {
 		if p.Overlaps(s) {
 			return forbidden("%s: %s overlaps %s (loopback, link-local or multicast)", what, p, s)
@@ -67,16 +71,22 @@ func (l *Local) checkHostHeld(ctx context.Context, p netip.Prefix, onSegment boo
 		}
 	}
 	single := p.Bits() == p.Addr().BitLen()
+	loopback := map[netip.Addr]bool{}
+	for _, i := range ifs {
+		if slices.Contains(i.Groups, "lo") {
+			for _, a := range append(append([]netip.Prefix{}, i.Inet...), i.Inet6...) {
+				loopback[a.Addr().WithZone("")] = true
+			}
+		}
+	}
 	for _, h := range l.hostHeld(ctx, ifs, func(i ifconfig.Iface, _ netip.Prefix) bool { return !ifconfig.HasMarker(i.Description) }) {
-		if h.own && single && p.Addr() == h.addr || !h.own && p.Contains(h.addr) {
+		switch {
+		case h.own && single && p.Addr() == h.addr, h.own && !single && !loopback[h.addr] && p.Contains(h.addr), !h.own && p.Contains(h.addr):
 			return forbidden("%s: %s covers %s, %s of the host", what, p, h.addr, h.what)
 		}
 	}
-	if onSegment {
-		return nil
-	}
 	for _, i := range ifs {
-		if ifconfig.HasMarker(i.Description) || slices.Contains(i.Groups, "lo") {
+		if ifconfig.HasMarker(i.Description) || slices.Contains(i.Groups, "lo") || i.Name == segmentUplink {
 			continue
 		}
 		for _, c := range append(append([]netip.Prefix{}, i.Inet...), i.Inet6...) {

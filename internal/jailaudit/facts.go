@@ -91,6 +91,7 @@ const (
 	MaxListed    = 20
 	MaxSetID     = 1000
 	MaxWalk      = 2_000_000
+	MaxWalkDepth = 512
 	MaxText      = 256 << 10
 	MaxRepoFiles = 32
 	// MaxTexts is what all of Texts may hold together, well below what one answer of the helper may be: a file

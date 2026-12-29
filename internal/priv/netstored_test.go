@@ -179,3 +179,79 @@ func TestForgedNetworksDoNotTakeTheHostsTraffic(t *testing.T) {
 		}
 	}
 }
+
+// A network the daemon marks as one of the NDP proxy is exempt from the segment rule only on its own uplink, and only
+// when the helper itself finds the prefix fit for the proxy (no address of the host inside, a plain uplink): a forged
+// file that puts the flag on the host's own segment does not open it.
+func TestForgedNDPProxyNetworksDoNotOpenTheHostsSegment(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	e.net.AddIface(ifconfig.Iface{Name: "em1", Flags: []string{"UP"}, Inet6: []netip.Prefix{netip.MustParsePrefix("2001:db8:5::10/64")}})
+	e.net.AddIface(ifconfig.Iface{Name: "em2", Flags: []string{"UP"}, Inet6: []netip.Prefix{netip.MustParsePrefix("2001:db8:6::10/64")}})
+	if _, _, err := e.net.EpairCreate(ctx, "jo0"); err != nil {
+		t.Fatal(err)
+	}
+	store := func(name, uplink, subnet string) {
+		b, _ := json.Marshal(map[string]any{"kind": "Network", "metadata": api.ObjectMeta{Name: name, UUID: name + "-uuid"},
+			"spec": api.NetworkSpec{Uplink: uplink, IPv6: &api.IPv6Net{Subnet: subnet, NDPProxy: true}}})
+		mustWrite(t, filepath.Join(e.cfg.StateDir, "objects", "Network", name+"-uuid.json"), string(b))
+	}
+	store("seg", "em1", "2001:db8:5::/64")         // the host's own segment, its address inside
+	store("other", "em1", "2001:db8:6:0:100::/96") // on em2's segment, named with the uplink em1
+	store("wide", "lo0", "2001:db8:5::/48")        // over em1's segment, named with the loopback as its uplink
+	n := e.local.Net()
+	for _, d := range []string{"2001:db8:5::77/128", "2001:db8:6:0:100::7/128"} {
+		if err := n.RouteAdd(ctx, ifconfig.Route{Dest: d, Interface: "jo0a"}); !api.IsCode(err, api.CodeForbidden) {
+			t.Errorf("route %s of a forged proxy network: %v", d, err)
+		}
+	}
+	for _, d := range []string{"2001:db8:5::/64", "2001:db8:6:0:100::/96", "2001:db8:5::/48"} {
+		if err := n.RouteAdd(ctx, ifconfig.Route{Dest: d, Reject: true}); !api.IsCode(err, api.CodeForbidden) {
+			t.Errorf("reject route %s of a forged proxy network: %v", d, err)
+		}
+	}
+}
+
+// Overlapping stored networks: an address is refused when any network it lies in refuses it, whatever the order of the
+// files.
+func TestOverlappingStoredNetworksAreAllChecked(t *testing.T) {
+	for _, names := range [][2]string{{"a", "b"}, {"b", "a"}} {
+		e := newEnv(t)
+		ctx := context.Background()
+		e.net.AddIface(ifconfig.Iface{Name: "em1", Flags: []string{"UP"}, Inet6: []netip.Prefix{netip.MustParsePrefix("2001:db8:5::10/64")}})
+		if _, _, err := e.net.EpairCreate(ctx, "jo0"); err != nil {
+			t.Fatal(err)
+		}
+		write := func(name string, spec api.NetworkSpec) {
+			b, _ := json.Marshal(map[string]any{"kind": "Network", "metadata": api.ObjectMeta{Name: name, UUID: name + "-uuid"}, "spec": spec})
+			mustWrite(t, filepath.Join(e.cfg.StateDir, "objects", "Network", name+"-uuid.json"), string(b))
+		}
+		// one network the helper finds fit for the proxy on em1, one routed network over the same addresses
+		write(names[0], api.NetworkSpec{Uplink: "em1", IPv6: &api.IPv6Net{Subnet: "2001:db8:5:0:100::/96", NDPProxy: true}})
+		write(names[1], api.NetworkSpec{Uplink: "em1", IPv6: &api.IPv6Net{Subnet: "2001:db8:5:0:100::/96"}})
+		if err := e.local.Net().RouteAdd(ctx, ifconfig.Route{Dest: "2001:db8:5:0:100::7/128", Interface: "jo0a"}); !api.IsCode(err, api.CodeForbidden) {
+			t.Errorf("order %v: %v", names, err)
+		}
+	}
+}
+
+// A Local without a command runner (or without a network client) answers, it does not panic.
+func TestHostHeldWithoutRunner(t *testing.T) {
+	e := newEnv(t)
+	e.storeLan(t, "10.0.0.0/24")
+	l, err := NewLocal(e.cfg, Deps{Net: e.net}, WithoutChown())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, _, err := e.net.EpairCreate(ctx, "jo0"); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Net().RouteAdd(ctx, ifconfig.Route{Dest: "10.0.0.7/32", Interface: "jo0a"}); err != nil {
+		t.Errorf("without a runner: %v", err)
+	}
+	l2, _ := NewLocal(e.cfg, Deps{}, WithoutChown())
+	if err := l2.checkStoredNetworkAddr(ctx, netip.MustParseAddr("10.0.0.7"), "x"); err != nil {
+		t.Errorf("without a network client: %v", err)
+	}
+}

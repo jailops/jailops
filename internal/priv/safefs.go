@@ -278,6 +278,13 @@ func (l *Local) ReadFile(ctx context.Context, path string) ([]byte, error) {
 	if r.rel == "." {
 		return nil, invalid("%q is a root", path)
 	}
+	// in a tree a jail or its tenant writes (a jail's root, a volume, an image generation) the files are those of its own
+	// file systems (checkFilesFS): linprocfs and the like show the host
+	if m := l.cfg.mountRel(filepath.Join(r.root, r.rel)); m.root != "" && jailTreeDepth(m.rel) > 0 {
+		if err := checkFilesFS(r.root, r.rel, false); err != nil {
+			return nil, err
+		}
+	}
 	root, err := r.openRoot()
 	if err != nil {
 		return nil, mapFSErr(err)

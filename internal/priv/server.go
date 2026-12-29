@@ -54,6 +54,12 @@ type ServerOptions struct {
 	PeerCred func(*net.UnixConn) (auth.Cred, error)
 	// Version is reported in the hello reply.
 	Version string
+	// AbandonAfter is how long a handler may run on after its request ended (its deadline, a cancel, the end of the
+	// connection) before the request is answered without it and gives its slot back; 10 seconds when zero.
+	AbandonAfter time.Duration
+	// MaxAbandoned bounds the handlers that run on after their request was answered; while that many run, every new
+	// request is refused (busy), so handlers stuck in the kernel cannot pile up without end. 16 when zero.
+	MaxAbandoned int
 }
 
 // Server serves a Host over unix socket connections.
@@ -72,12 +78,20 @@ type Server struct {
 	wg     sync.WaitGroup
 	nextID atomic.Uint64
 	slots  chan struct{}
+	// abandoned counts the handlers that still run after their request was answered (runBounded).
+	abandoned atomic.Int64
 }
 
 // NewServer returns a Server for l.
 func NewServer(l *Local, opts ServerOptions) *Server {
 	if opts.PeerCred == nil {
 		opts.PeerCred = auth.PeerCred
+	}
+	if opts.AbandonAfter <= 0 {
+		opts.AbandonAfter = 10 * time.Second
+	}
+	if opts.MaxAbandoned <= 0 {
+		opts.MaxAbandoned = 16
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	lim := l.cfg.Limits
@@ -334,6 +348,10 @@ func (ss *session) start(parent context.Context, f *Frame, wg *sync.WaitGroup) b
 		ss.audit(f, "", string(api.CodeUnsupported), "unknown operation", 0)
 		return refuse(api.CodeUnsupported, "unknown operation %q", f.Op)
 	}
+	if n := s.abandoned.Load(); n >= int64(s.opts.MaxAbandoned) {
+		ss.audit(f, "", string(api.CodeBusy), "handlers that outlived their requests still run", 0)
+		return refuse(api.CodeBusy, "%d requests outlived their deadline and their handlers still run; the helper takes new requests once they end", n)
+	}
 	ss.mu.Lock()
 	if _, dup := ss.reqs[f.ID]; dup {
 		ss.mu.Unlock()
@@ -410,7 +428,12 @@ func (ss *session) start(parent context.Context, f *Frame, wg *sync.WaitGroup) b
 			// when it returns
 			ss.reply(out)
 			s.audit.Note("priv.request.abandoned", "conn", ss.conn, "req", f.ID, "op", f.Op)
+			// counted in the server's WaitGroup (the connection still holds an entry there, so the counter is not zero
+			// now): Shutdown waits for the handler as it did before it was abandoned
+			s.wg.Add(1)
 			go func() {
+				defer s.wg.Done()
+				defer s.abandoned.Add(-1)
 				<-late
 				for _, fl := range cio.Files {
 					fl.Close()
@@ -427,11 +450,7 @@ func (ss *session) start(parent context.Context, f *Frame, wg *sync.WaitGroup) b
 	return true
 }
 
-// abandonAfter is how long a handler may run on after its request ended (its deadline, a cancel, the end of the
-// connection) before the request is answered without it.
-var abandonAfter = 10 * time.Second
-
-// runBounded runs the handler and returns with it, or, when the handler is still running abandonAfter after ctx
+// runBounded runs the handler and returns with it, or, when the handler is still running AbandonAfter after ctx
 // ended, without it: a channel that is closed when the handler returns, and ctx's error. Every handler ends with its
 // context (no step waits on what a jail or the daemon controls: walkTree, openPlain); this keeps a handler that
 // does not from holding a request slot of the connection, and the connection, until the helper restarts.
@@ -448,12 +467,13 @@ func (ss *session) runBounded(ctx context.Context, op *opDef, f *Frame, cio *cal
 		return res, nil, err
 	case <-ctx.Done():
 	}
-	t := time.NewTimer(abandonAfter)
+	t := time.NewTimer(ss.s.opts.AbandonAfter)
 	defer t.Stop()
 	select {
 	case <-done:
 		return res, nil, err
 	case <-t.C:
+		ss.s.abandoned.Add(1) // given back when the handler returns (start)
 		return nil, done, ctx.Err()
 	}
 }
@@ -487,6 +507,9 @@ func (ir *inReader) Read(p []byte) (int, error) {
 		case b, ok := <-ir.r.in:
 			if !ok {
 				return 0, io.EOF
+			}
+			if err := ir.ctx.Err(); err != nil {
+				return 0, err // the request was answered: no acknowledgement goes out under its id
 			}
 			ir.left = b
 			ir.ss.reply(&Frame{Kind: KindAck, ID: ir.r.id})

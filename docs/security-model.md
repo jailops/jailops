@@ -93,12 +93,14 @@ of a walk waits on what the jail put there or grows with what the jail made larg
 walk of `jail audit`, the checks before an upgrade and before `pkg -r`, a copy) is opened relative to the directory above
 it, never through a symbolic link and never waiting: a FIFO swapped in for a directory fails the open. A directory is read
 256 entries at a time, so one with millions of names costs the helper no more memory than a small one, and a walk ends at
-its bounds (entries, depth) and with its request. A request whose handler still runs ten seconds after its deadline is
-answered anyway and gives its slot back. The files of a jail (`jailops cp`, the file routes) are those on its own file
+its bounds (entries; a directory nested too deep is left out, and the audit says so) and with its request. A request
+whose handler still runs ten seconds after its deadline is answered anyway and gives its slot back; while 16 such
+handlers run, the helper answers every new request with busy, so they cannot pile up. The files of a jail (`jailops cp`, the file routes) are those on its own file
 systems (its datasets, its volumes, memory file systems): `linprocfs`, `linsysfs`, `procfs`, `fdescfs` and `devfs` show
 what their reader may see, and the helper reads as root of the host, so below a Linux jail's `/proc` it would list the
-host's processes and the helper's own descriptors, not the jail's. The helper refuses paths on them; the jail sees its own
-view from inside (`jailops exec`).
+host's processes and the helper's own descriptors, not the jail's. The helper refuses paths on them: a copy out of the
+jail, a copy into it (through any path of the archive, not only the target) and the daemon's own reads of the jail's
+files. The jail sees its own view from inside (`jailops exec`).
 
 **The root of a jail, its mounts and its links.** The `path` of a jail's `jail.conf` is exactly
 `<storage mount>/projects/<project>/jails/<name>/root` of that jail and reaches it without a symbolic link, checked when the
@@ -125,12 +127,12 @@ privileged port, or one a host process listens on, only when the request carries
 **The log.** An exec session is recorded with its program and the number of its arguments, not the arguments; a command
 line can carry a secret. An archive is copied into the helper's own directory, listed there and extracted from there.
 
-**The audit log of the helper.** It names API users, jails, datasets and paths, so it is root's alone: the rc script has
-the helper write it to `/var/log/jailops-priv.log` (mode 0600, rotated by newsyslog), not to the console and
-`/var/log/messages`, which every local user may read. The file lies outside the datasets of JailOps, so the daemon can
+**The audit log of the helper.** It names API users, jails, datasets and paths, so it is root's alone: the helper, its
+jail hooks and its revert at boot write it to `/var/log/jailops-priv.log` (mode 0600, rotated by newsyslog), not to the
+console and `/var/log/messages`, which every local user may read. The file lies outside the datasets of JailOps, so the daemon can
 neither read nor remove it. Every request that changes something has a line when it starts and one when it ends, and so
-does every refusal and failure; the reads the reconcile loop repeats all the time (ZFS properties, pf anchors, read-only
-commands) leave no line when they succeed.
+does every refusal and failure, and every read of a file in a jail's root or a volume; the reads the reconcile loop
+repeats all the time (ZFS properties, pf anchors, read-only commands, its own files) leave no line when they succeed.
 
 ## What you decide, in `priv.conf`
 

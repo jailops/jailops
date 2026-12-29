@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"log/syslog"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -119,7 +120,8 @@ type AuditEvent struct {
 
 // readOps are the operations that only look at the host, and readPrograms the commands of run.exec whose rules accept
 // only forms that read (CommandRules). The reconcile loop runs them all the time, and a line for each would bury what
-// changed: their successes are not logged; a refusal or a failure is.
+// changed: their successes are not logged; a refusal or a failure is. fs.read_file of a file in a jail's root or a
+// volume is logged all the same (quiet).
 var (
 	readOps = map[string]bool{
 		OpZFSList: true, OpZFSGet: true, OpZFSExists: true, OpZFSHolds: true, OpZFSWritten: true, OpZFSGUID: true,
@@ -136,8 +138,14 @@ func quiet(ev AuditEvent) bool {
 	if ev.Outcome != "start" && ev.Outcome != "ok" {
 		return false
 	}
+	if ev.Op == OpFSRead && reTenantTree.MatchString(ev.Target["path"]) {
+		return false // a read of a file a tenant wrote (a jail's root, a volume) is a read of the tenant's data
+	}
 	return readOps[ev.Op] || ev.Op == OpRun && readPrograms[ev.Target["name"]]
 }
+
+// reTenantTree matches a path inside a jail's root or a volume below a storage mount.
+var reTenantTree = regexp.MustCompile(`/projects/[^/]+/(jails/[^/]+/root|volumes/[^/]+)(/|$)`)
 
 // Log writes the event; the start and the success of a request that only reads are left out (quiet).
 func (a *Auditor) Log(ev AuditEvent) {

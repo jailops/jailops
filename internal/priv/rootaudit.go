@@ -326,8 +326,8 @@ const maxTmpDirs = 64
 // write to without the sticky bit, the regular files anyone may write to outside a directory with the sticky bit that
 // anyone may write to (/tmp, /var/tmp), and with owners the files and directories whose owner or group the jail does
 // not have. A mount point below the root (a volume, devfs) is not looked at, nor anything under it. The walk never
-// waits on the jail and holds a bounded number of names (walkTree); past MaxWalk entries or maxWalkDepth levels it
-// stops and says so (SetIDCut).
+// waits on the jail and holds a bounded number of names (walkTree); past MaxWalk entries it stops, below maxWalkDepth
+// levels it leaves a directory out and walks on beside it, and either way it says so (SetIDCut).
 func walkRoot(ctx context.Context, root string, base map[string]bool, owners *jailOwners, out *jailaudit.Facts) error {
 	var dev uint64
 	var tmpDirs []string
@@ -349,8 +349,12 @@ func walkRoot(ctx context.Context, root string, base map[string]bool, owners *ja
 	n := 0
 	err := walkTree(ctx, root, ".", func(e *treeEntry, err error) error {
 		if err != nil {
-			if e.rel == "." {
+			switch {
+			case e.rel == ".":
 				return mapFSErr(err)
+			case errors.Is(err, errWalkDeep):
+				out.SetIDCut = true // the audit says its walk was cut, and walks on beside the deep directory
+				return fs.SkipDir
 			}
 			return nil // what cannot be looked at or read is skipped
 		}
@@ -392,10 +396,6 @@ func walkRoot(ctx context.Context, root string, base map[string]bool, owners *ja
 	})
 	for _, l := range [][]string{out.SetID, out.WorldDirs, out.WorldFiles, out.Unowned} {
 		sort.Strings(l) // the walk goes in the order of the directories, the answer does not
-	}
-	if errors.Is(err, errWalkDeep) {
-		out.SetIDCut = true
-		return nil
 	}
 	return err
 }
