@@ -121,10 +121,18 @@ type Condition struct {
 }
 
 // Problem reports whether the condition is a fault that someone should look at: any condition that is not True, except a
-// jail that is stopped (Ready is False with the reason ConditionStopped, and nothing is wrong).
+// jail that is stopped (Ready is False with the reason ConditionStopped, and nothing is wrong), and the conditions whose
+// True is the fault (trueIsProblem).
 func (c Condition) Problem() bool {
-	return c.Status != ConditionTrue && !(c.Type == "Ready" && c.Reason == ConditionStopped)
+	if c.Status == ConditionTrue {
+		return trueIsProblem[c.Type]
+	}
+	return !(c.Type == "Ready" && c.Reason == ConditionStopped)
 }
+
+// trueIsProblem are the condition types that say a fault when they are True: an upgrade of a jail that did not finish,
+// a root that holds what an attack on host-side pkg plants, a root layout this release does not run.
+var trueIsProblem = map[string]bool{"UpgradeIncomplete": true, "SuspectedCompromised": true, ConditionUnsupportedLayout: true}
 
 // ConditionStopped is the reason of Ready=False for a jail that is not running.
 const ConditionStopped = "Stopped"

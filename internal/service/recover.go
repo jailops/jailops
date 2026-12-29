@@ -17,6 +17,12 @@ type RecoveryOutcome struct {
 	Run    string
 	Action string // one of api.RecoveryRolledBack, RecoveryCompleted, RecoveryDropped, RecoveryNeedsAttention
 	Detail string
+	// onJail: what needs attention is a condition of the jail now (an upgrade cut off in its packages), so the record
+	// leaves the journal and the run can be made again.
+	onJail bool
+	// earlier: a run of JailOps 0.9.2 (a kind this release does not have, or a jail of its old root layout), which
+	// only 0.9.2 finishes or rolls back.
+	earlier bool
 }
 
 // recoverInterrupted resolves what the previous process left behind: the
@@ -52,7 +58,7 @@ func (s *Service) recoverInterrupted(ctx context.Context) error {
 				_ = s.d.DB.Operations.Put(ctx, *op)
 			}
 		}
-		if out.Action != api.RecoveryNeedsAttention {
+		if out.Action != api.RecoveryNeedsAttention || out.onJail {
 			_ = s.journal.Delete(ctx, rec.ID)
 			s.journal.deleteRequest(rec.ID)
 		}
@@ -84,6 +90,17 @@ func (s *Service) recoverRun(ctx context.Context, rec plan.Record) RecoveryOutco
 	req, haveReq := s.journal.getRequest(rec.ID)
 	fail := func(err error) RecoveryOutcome {
 		out.Action, out.Detail = api.RecoveryNeedsAttention, err.Error()
+		out.earlier = api.IsCode(err, api.CodeUnsupported)
+		// a run on a jail that is gone has nothing left to undo: its record would only refuse every later run of that
+		// id, a jail made again with the name among them
+		switch kind {
+		case "start", "stop", "upgrade", "rollback":
+			if s.life != nil {
+				if ok, xerr := s.life.JailExists(ctx, rest); xerr == nil && !ok {
+					out.Action, out.Detail, out.earlier = api.RecoveryDropped, "the jail is gone: nothing is left to undo", false
+				}
+			}
+		}
 		return out
 	}
 	recover := func(p *plan.Plan, err error) RecoveryOutcome {
@@ -125,6 +142,17 @@ func (s *Service) recoverRun(ctx context.Context, rec plan.Record) RecoveryOutco
 			return fail(fmt.Errorf("the upgrade plan cannot be rebuilt"))
 		}
 		o := recover(p, err)
+		if to := s.life.UpgradeInterrupted(ctx, rest); to != "" && o.Action != api.RecoveryDropped {
+			// pkg was changing the base packages: nothing undoes that, and the root may hold packages of two releases.
+			// The jail says so until the upgrade is run again or rolled back (lifecycle.PropUpgradeInterrupted).
+			o.Action, o.onJail = api.RecoveryNeedsAttention, true
+			o.Detail = "the upgrade to " + to + " was cut off while pkg changed the base packages: the root may hold packages of two releases; it is not started at boot until the upgrade is run again or rolled back"
+			project, name := validate.SplitQualified(rest)
+			now := s.now().UTC()
+			s.appendHistory(api.UpdateRecord{ID: "upd-" + s.stamp() + "-" + randHex(3), Jail: name, Project: project, Kind: api.UpdateKindOS, StartedAt: now, FinishedAt: now,
+				Snapshot: lifecycle.UpgradeSnapshot(req.Stamp), To: to, Result: api.UpdateRecoveryNeeded, Error: "interrupted", Note: o.Detail})
+			return o
+		}
 		if o.Action == api.RecoveryRolledBack {
 			// the replay finished the undo: the note of an earlier failed rollback no longer holds
 			s.life.ClearUpgradeIncomplete(ctx, rest)
@@ -143,11 +171,29 @@ func (s *Service) recoverRun(ctx context.Context, rec plan.Record) RecoveryOutco
 		}
 		ro := *req.Rollback
 		ro.Stamp, ro.Resume = req.Stamp, req.State
-		p, _, err := s.life.PlanRollbackRoot(ctx, rest, ro)
+		p, ur, err := s.life.PlanRollbackRoot(ctx, rest, ro)
 		if p == nil && err == nil {
 			return fail(fmt.Errorf("the rollback plan cannot be rebuilt"))
 		}
-		return recover(p, err)
+		if err != nil {
+			return fail(err)
+		}
+		if rec.Begun == 0 {
+			out.Action, out.Detail = api.RecoveryDropped, "the rollback had not begun; repeat it"
+			return out
+		}
+		// a root rollback only goes forward, and the root may be back already: it is finished, its release recorded
+		found, err := s.life.FinishRun(ctx, kind, rest, p)
+		if err != nil {
+			return fail(err)
+		}
+		if !found {
+			out.Action, out.Detail = api.RecoveryDropped, "the run had already ended"
+			return out
+		}
+		s.life.FinishSwitch(ctx, rest, ur)
+		out.Action, out.Detail = api.RecoveryCompleted, "the interrupted rollback of the root was finished"
+		return out
 	case "copy":
 		if !haveReq || req.Copy == nil {
 			return fail(fmt.Errorf("the copy request was not recorded"))
@@ -225,6 +271,17 @@ func (s *Service) recoverRun(ctx context.Context, rec plan.Record) RecoveryOutco
 	case "image-delete":
 		out.Action, out.Detail = api.RecoveryDropped, "the generation delete was interrupted; delete it again to finish"
 		return out
+	case "fill-volume":
+		// fill-volume/<project>_<name>: the copy of a host directory into a new volume was cut off; the volume is half
+		// filled, so it goes, as after a failed copy
+		if !haveReq || req.Volume == nil {
+			return fail(fmt.Errorf("the volume request was not recorded"))
+		}
+		if err := s.dropVolume(ctx, req.Volume.Project, req.Volume.Name); err != nil {
+			return fail(err)
+		}
+		out.Action, out.Detail = api.RecoveryRolledBack, "the volume whose copy was cut off was removed; create it again"
+		return out
 	case "create-volume":
 		// create-volume/<project>_<name>: the dataset the run made is taken away again (the volume has no object yet:
 		// the object is stored after the dataset is complete), so the name can be used again
@@ -241,7 +298,9 @@ func (s *Service) recoverRun(ctx context.Context, rec plan.Record) RecoveryOutco
 		}
 		return out
 	}
-	return fail(fmt.Errorf("unknown run kind %q", kind))
+	o := fail(fmt.Errorf("unknown run kind %q", kind))
+	o.earlier = true
+	return o
 }
 
 func boolInt(b bool) int {

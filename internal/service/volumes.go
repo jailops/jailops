@@ -11,7 +11,9 @@ import (
 	"strings"
 	"sync"
 
+	"jailops.net/jailops/internal/hostdir"
 	"jailops.net/jailops/internal/lifecycle"
+	"jailops.net/jailops/internal/plan"
 	"jailops.net/jailops/internal/validate"
 	"jailops.net/jailops/sdk/api"
 )
@@ -317,8 +319,18 @@ func (s *Service) CreateVolume(ctx context.Context, in api.VolumeCreate) (api.Op
 				return nil, err
 			}
 			if in.FromDir != "" {
-				// the copy fills a new volume: when it fails, the volume goes again, so no half-filled one is left
-				n, err := s.life.ImportIntoVolume(ctx, si.lifecycle(), proj, name, in.FromDir)
+				// the copy fills a new volume: when it fails, the volume goes again, so no half-filled one is left; the
+				// copy is a journalled run, so that the recovery after a crash takes the half-filled volume away too
+				runID := "fill-volume/" + proj + "_" + name
+				if err := h.Bind(runID, &opRequest{Kind: "fill-volume", Volume: &lifecycle.VolumeRequest{Project: proj, Name: name}}); err != nil {
+					return nil, err
+				}
+				var n hostdir.Import
+				err := s.planExec.Run(ctx, runID, plan.New("fill-volume "+proj+"_"+name, plan.Step{Name: "copy", Describe: "copy " + in.FromDir + " into volume " + name,
+					Do: func(ctx context.Context) (err error) {
+						n, err = s.life.ImportIntoVolume(ctx, si.lifecycle(), proj, name, in.FromDir)
+						return err
+					}}))
 				if err != nil {
 					if derr := s.dropVolume(context.WithoutCancel(ctx), proj, name); derr != nil {
 						s.log.Warn("volume: the volume of a failed import could not be removed", "volume", name, "project", proj, "err", derr)

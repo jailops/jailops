@@ -75,6 +75,8 @@ type Files struct {
 	Audited  []jailaudit.File
 	// ImportErr makes a copy (not the check before it) fail.
 	ImportErr error
+	// OnImport, when set, is called while a copy runs (not the check before it), with what is copied where.
+	OnImport func(src, dst string)
 	// ReadErr makes ReadFile of a path fail with the error (a file the helper refuses to read).
 	ReadErr map[string]error
 	// HostKeys are the key directories below /usr/share/keys that SeedKeys copies; nil is those of a FreeBSD 15 host.
@@ -271,6 +273,9 @@ func (f *Files) ImportHostDir(_ context.Context, src, dst string, checkOnly bool
 	}
 	if checkOnly {
 		return hostdir.Import{}, nil
+	}
+	if f.OnImport != nil {
+		f.OnImport(src, dst)
 	}
 	if f.ImportErr != nil {
 		return hostdir.Import{}, f.ImportErr

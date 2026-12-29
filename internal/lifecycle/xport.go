@@ -8,6 +8,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"time"
 
 	"jailops.net/jailops/internal/plan"
 	"jailops.net/jailops/internal/render"
@@ -40,8 +41,47 @@ type ExportPlan struct {
 	Warnings []string
 }
 
+// exportSnapPrefix starts the name of the snapshots an export takes; the stamp after it is the time the export began
+// (unix seconds).
+const exportSnapPrefix = "jo-export-"
+
 // ExportSnapName is the name of the snapshot an export made with this stamp takes of the datasets it sends.
-func ExportSnapName(stamp string) string { return "jo-export-" + stamp }
+func ExportSnapName(stamp string) string { return exportSnapPrefix + stamp }
+
+// SweepExportSnapshots destroys the snapshots that exports took of the datasets of a jail and of its volumes and that
+// began at least age ago. An export removes its own snapshots when it ends, also when it fails, so one that is left was
+// cut off by a crash: it pins the space of what changed since, and a rollback to an older snapshot has to destroy it. A
+// snapshot whose name carries no stamp is not an export's and is left. The caller makes sure that no export of the jail
+// runs, or passes an age no export lasts. It returns the snapshots it destroyed.
+func (s *Service) SweepExportSnapshots(ctx context.Context, name string, age time.Duration) ([]string, error) {
+	st, err := s.observe(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	dss := st.all()
+	for _, v := range st.Volumes {
+		dss = append(dss, v.DS)
+	}
+	now := s.Cfg.now()
+	var gone []string
+	for _, ds := range dss {
+		names, err := s.ZFS.Snapshots(ctx, ds)
+		if err != nil {
+			return gone, err
+		}
+		for _, n := range names {
+			sec, err := strconv.ParseInt(strings.TrimPrefix(n, exportSnapPrefix), 10, 64)
+			if !strings.HasPrefix(n, exportSnapPrefix) || err != nil || now.Sub(time.Unix(sec, 0)) < age {
+				continue
+			}
+			if err := s.ZFS.Destroy(ctx, ds+"@"+n); err != nil {
+				return gone, err
+			}
+			gone = append(gone, ds+"@"+n)
+		}
+	}
+	return gone, nil
+}
 
 func (s *Service) exportSnapName(stamp string) string { return ExportSnapName(s.stamp(stamp)) }
 

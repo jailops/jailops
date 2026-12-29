@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path"
+	"sort"
 	"strings"
 
 	"jailops.net/jailops/internal/jailaudit"
@@ -18,6 +19,9 @@ type RootAudit struct {
 	HasPkgDB               bool
 	Owned                  map[string]bool
 	Packages, BasePackages int
+	// BaseReleases are the releases (major.minor) of the installed base packages, sorted: two mean an upgrade that did
+	// not finish.
+	BaseReleases []string
 	// VulnRan says pkg audit ran; Vulns are the vulnerable packages it named, VulnErr why it did not run.
 	VulnRan bool
 	Vulns   []jailaudit.VulnPackage
@@ -102,11 +106,20 @@ func (s *Service) AuditRoot(ctx context.Context, name string, vulns bool) (RootA
 			files = append(files, bf)
 		}
 		// a package that owns no file is counted too
+		rels := map[string]bool{}
 		if n, err := s.Exec.Run(ctx, []string{"pkg", "-r", work + "/scratch", "query", "%n %v %sb"}); err == nil {
-			for n := range parsePackages(string(n)) {
+			for n, p := range parsePackages(string(n)) {
 				pkgs[n] = true
+				var ma, mi int
+				if _, err := fmt.Sscanf(p.Version, "%d.%d", &ma, &mi); err == nil && strings.HasPrefix(n, "FreeBSD-") {
+					rels[fmt.Sprintf("%d.%d", ma, mi)] = true
+				}
 			}
 		}
+		for r := range rels {
+			out.BaseReleases = append(out.BaseReleases, r)
+		}
+		sort.Strings(out.BaseReleases)
 		if vulns {
 			// the packages of the copy against the host's database; pkg audit exits 1 when it names one
 			v, err := s.Exec.Run(ctx, []string{"pkg", "-r", work + "/scratch", "audit", "-f", jailaudit.HostVulnXML})

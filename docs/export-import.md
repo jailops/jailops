@@ -15,7 +15,7 @@ jailops --host host-a jail export web --to - | jailops --host host-b jail import
 - **The jail's root**, whole (part kind `root`): the base system, the packages and everything the services wrote to it. The importing host needs no image.
 - **Volumes only with `--with-volumes`.** A volume that other jails attach too is copied by value, with a warning; the copy is a new volume. An encrypted volume is sent as it is stored and stays encrypted: the file has no key and the volume is locked after the import (unlock it with its passphrase). A volume that is a directory of the host is never in the file.
 
-The datasets are read as they are at one moment, as if the host had lost power then; a database recovers as it does after a crash. Export while the jail runs; it is busy (no stop, no upgrade) until the file is written. `--snapshot NAME` exports the state of a snapshot made earlier (`jail snapshot create`). `--zstd` compresses the data in the file.
+The datasets are read as they are at one moment, as if the host had lost power then; a database recovers as it does after a crash. Export while the jail runs; it is busy (no stop, no upgrade) until the file is written. The snapshots an export takes (`jo-export-<time>`) go when it ends; those a crash leaves pin space and stand in the way of a rollback to an older snapshot, so the next start of the daemon removes them, and the housekeeping removes any older than a day. `--snapshot NAME` exports the state of a snapshot made earlier (`jail snapshot create`). `--zstd` compresses the data in the file.
 
 ## Import
 

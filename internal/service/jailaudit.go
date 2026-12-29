@@ -74,7 +74,7 @@ func (s *Service) JailAudit(ctx context.Context, name string, suggest bool) (api
 	eff := s.effective(j)
 	in := jailaudit.Input{Jail: name, Facts: ra.Facts, HasPkgDB: ra.HasPkgDB, Owned: ra.Owned, Packages: ra.Packages, BasePackages: ra.BasePackages,
 		UsedBytes: s.jailsDiskUsed(ctx, []string{key})[key], DiskLimit: j.Spec.Resources.Disk, Running: running, Shell: eff.Shell, Prompt: eff.Prompt,
-		Vulns: vulns}
+		Vulns: vulns, BaseReleases: ra.BaseReleases, UpgradeInterrupted: s.life.UpgradeInterrupted(ctx, key)}
 	if running {
 		in.Processes = s.jailProcesses(actx, key)
 		in.PromptStale = s.promptNeedsRewrite(key, j)

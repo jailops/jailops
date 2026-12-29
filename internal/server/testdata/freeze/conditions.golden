@@ -7,7 +7,7 @@ Jail Ready: Invalid Running Stopped
 Jail ShellSetup: Failed Installing
 Jail SuspectedCompromised: PreflightFinding
 Jail UnsupportedLayout: EarlierRelease
-Jail UpgradeIncomplete: RollbackFailed
+Jail UpgradeIncomplete: Interrupted RollbackFailed
 Network NDPFlood: Flooded
 Network NDPProxy: Answering BadRange NoCapture StartFailed Starting Stopped SyncFailed Unsupported
 Network Ready: Applied ApplyFailed Invalid Precondition

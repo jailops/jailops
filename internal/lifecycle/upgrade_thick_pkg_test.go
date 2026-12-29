@@ -379,3 +379,81 @@ func TestThickUpgradeRefusesAVolumeAtASystemDirectory(t *testing.T) {
 		t.Fatalf("the jail was touched: %v", w.F.Log)
 	}
 }
+
+// An upgrade that stops between its first package change and the check of the packages (a failure, a kill of the
+// daemon, a power loss) leaves a root whose base may be of two releases. The jail says so until that upgrade is
+// finished or rolled back: the replay of the interrupted run keeps the note, no other upgrade runs (one would verify
+// its own packages and call the mixed root consistent), a dry run does not call the jail current, running the same
+// upgrade again finishes it, and a rollback ends it too.
+func TestThickUpgradeInterruptedInThePackages(t *testing.T) {
+	req := UpgradeRequest{Stamp: "300"}
+	w := thickUpgradable(t)
+	p, res, err := w.S.PlanUpgrade(bg, "alpha_web", req)
+	if err != nil || p == nil {
+		t.Fatal(p, err)
+	}
+	k := slices.Index(p.Names(), "pkg-upgrade") + 1
+	if k == 0 {
+		t.Fatal(p.Names())
+	}
+	// the power went while pkg ran: FreeBSD-runtime was not reached
+	crash(t, w, "upgrade/alpha_web", p, k)
+	w.installed["FreeBSD-runtime"] = "15.0p2"
+	st := res.State
+	rp, _, err := w.S.PlanUpgrade(bg, "alpha_web", UpgradeRequest{Stamp: "300", Resume: &st})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found, err := w.S.RecoverRun(bg, "upgrade", "alpha_web", rp); !found || err != nil {
+		t.Fatal(found, err)
+	}
+	if got := w.S.UpgradeInterrupted(bg, "alpha_web"); got != "15.0-RELEASE" {
+		t.Fatalf("the jail does not say its upgrade was interrupted: %q", got)
+	}
+	// another upgrade is refused, a dry run included, and says how to finish this one
+	_, err = upgrade(w, api.JailUpgrade{AddPackages: []string{"FreeBSD-ssh"}})
+	if !api.IsCode(err, api.CodePreconditionFailed) || !strings.Contains(err.Error(), "half-way") || !strings.Contains(err.Error(), "--release 15.0-RELEASE") {
+		t.Fatalf("adding base packages: %v", err)
+	}
+	// an interrupted move to another release: an upgrade within the release (the nightly one) would call the root current
+	w.Z.Set(bg, jc, map[string]string{PropUpgradeInterrupted: "15.1-RELEASE"})
+	_, err = upgrade(w, api.JailUpgrade{DryRun: true})
+	if !api.IsCode(err, api.CodePreconditionFailed) || !strings.Contains(err.Error(), "--release 15.1-RELEASE") {
+		t.Fatalf("an upgrade within the release: %v", err)
+	}
+	// pkg had reached FreeBSD-runtime: the root says the new release, and the answer is still the interrupted upgrade
+	fv := jroot + "/root/bin/freebsd-version"
+	w.Files.Data[fv] = []byte(`USERLAND_VERSION="15.1-RELEASE"` + "\n")
+	w.Z.Set(bg, jc+"/root", map[string]string{PropFreeBSDVersion: "15.0-RELEASE-p2"})
+	_, err = upgrade(w, api.JailUpgrade{DryRun: true})
+	if !api.IsCode(err, api.CodePreconditionFailed) || !strings.Contains(err.Error(), "half-way") || !strings.Contains(err.Error(), "--release 15.1-RELEASE") {
+		t.Fatalf("a root that says the release of the interrupted upgrade: %v", err)
+	}
+	delete(w.Files.Data, fv)
+	w.Z.Set(bg, jc, map[string]string{PropUpgradeInterrupted: "15.0-RELEASE"})
+	// the same upgrade has something left to do: it is not "up to date"
+	if dry, err := upgrade(w, api.JailUpgrade{DryRun: true}); err != nil || dry.Nothing || !dry.Changed {
+		t.Fatalf("a dry run of the half-done upgrade: %+v %v", dry, err)
+	}
+	if w.S.UpgradeInterrupted(bg, "alpha_web") == "" {
+		t.Fatal("a dry run dropped the note")
+	}
+	// running it again finishes it, and the note goes once the packages verify
+	if _, err := upgrade(w, api.JailUpgrade{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.S.UpgradeInterrupted(bg, "alpha_web"); got != "" {
+		t.Fatalf("the finished upgrade keeps the note %q", got)
+	}
+	// a rollback returns the root to one release: the note goes with it
+	w.Z.Set(bg, jc, map[string]string{PropUpgradeInterrupted: "15.1-RELEASE"})
+	if err := w.S.StopJail(bg, "alpha_web"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.S.RollbackJail(bg, "alpha_web", RollbackOptions{JailRollback: api.JailRollback{ConfirmDataLoss: true}, Stamp: "400"}, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.S.UpgradeInterrupted(bg, "alpha_web"); got != "" {
+		t.Fatalf("the rollback keeps the note %q", got)
+	}
+}

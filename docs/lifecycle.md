@@ -261,6 +261,16 @@ What the upgrade does, in order:
   until they are restarted: the result lists them ("restart pending"), and you restart them when it suits you. A failure
   anywhere is reported and left as it is (the jail runs on; running the upgrade again completes it); nothing is rolled
   back on its own.
+- **An upgrade cut off half-way through the base packages** (pkg fails, the daemon is killed, the host loses power) can
+  leave binaries of one release on libraries of another, and such a root must never pass for a current one. So the jail
+  is marked before pkg changes the first package (`jailops:upgrade_interrupted`, the release it goes to), and the mark goes
+  only when every package is at the version pkg planned. While it is there the jail has the condition
+  `UpgradeIncomplete` with the reason `Interrupted`, `jailops doctor` fails `jail.upgrade_state`, `jailops jail audit`
+  warns on `base.release`, the boot does not start the jail, and every other upgrade of it is refused, the nightly one
+  and `--dry-run` included, with the command that finishes this one. The recovery at the next start says
+  `needs_attention`, not `rolled_back`, and the update history has the run as `recovery_needed`. Two ways out: stop the
+  jail and `jailops jail rollback web --project shop --confirm-data-loss` (the snapshot of the upgrade), or, with the jail
+  running, the same upgrade again (`jailops jail upgrade web --project shop --release 15.2-RELEASE`) to finish it.
 
 `--no-packages` upgrades the base only. `--force` goes on when the jail's health check already fails before the upgrade
 (no other check is skipped). `--release` takes `15.2-RELEASE` (the repository `base_release_2`) or a branch
@@ -286,7 +296,9 @@ changes or fails something gets a record in the jail's history (`jailops update 
 **Which release a jail runs.** `jailops list` (the image column), `jailops list -v` (the VERSION column) and
 `jailops jail show web -o json` (`status.freebsd_version`) give the release installed in the jail, kept on its root as the property
 `jailops:freebsd_version` and set when the jail is made, upgraded, given a base package or rolled back (each upgrade
-snapshot carries the release, and a rollback restores it). A jail without the property shows the version of the
+snapshot carries the release, and a rollback restores it as a step of its own: the next upgrade, its `--release` checks
+and the status read it, so it must be the release the root holds. A rollback that a crash cut off is finished at the next
+start, release and all). A jail without the property shows the version of the
 generation it was copied from until its first in-place upgrade. `jailops update check` lists a running jail whose base
 packages have newer versions ("N newer base packages"); a stopped one is not checked, and while an operation has the
 jail the base part is left out and the report says "base packages: not checked".
@@ -412,7 +424,7 @@ project and the jail.
 |---|---|---|
 | Versions | `freebsd-version -kru` on the host; `freebsd-version -j shop_web` or `jailops exec web --project shop -- freebsd-version -u` for a jail | the three lines of the host agree (a different `-k` and `-r` means a reboot is due); the jail's userland is the release you expect and not newer than the host's `-r` |
 | JailOps versions | `jailops version` | client and server print the version you installed; `jailops server info` lists the extensions |
-| The host checks | `jailops doctor` | every line `ok` or `info`. `host.release` fail: below 15.1. `host.release` warn: newer than the test matrix. `host.pkgbase` warn: distribution sets. `pf.anchors` fail: the anchor line is gone from the loaded ruleset. `pf.order`, `pf.state-policy`, `pf.inbound`: a rule of yours before the anchor. `zfs.compat` fail: do not replicate until the target can read the pool. `operations.journal` fail: an interrupted rollback. `jail.upgrade_state` fail: an upgrade of the jail that did not finish, the hint names the rollback. `jail.suspected_compromised` fail: the root holds what an attack on host-side pkg plants. `network.leftovers`: the old bridge layout, `jailops doctor --fix` lists the commands. The full list: [troubleshooting.md](troubleshooting.md) |
+| The host checks | `jailops doctor` | every line `ok` or `info`. `host.release` fail: below 15.1. `host.release` warn: newer than the test matrix. `host.pkgbase` warn: distribution sets. `pf.anchors` fail: the anchor line is gone from the loaded ruleset. `pf.order`, `pf.state-policy`, `pf.inbound`: a rule of yours before the anchor. `zfs.compat` fail: do not replicate until the target can read the pool. `operations.journal` fail: a run the recovery could not resolve, the hint names its record file. `jail.upgrade_state` fail: an upgrade of the jail that did not finish, the hint names the rollback. `jail.suspected_compromised` fail: the root holds what an attack on host-side pkg plants. `network.leftovers`: the old bridge layout, `jailops doctor --fix` lists the commands. The full list: [troubleshooting.md](troubleshooting.md) |
 | The jails run | `jailops list`; `jailops jail info web --project shop` | `running` for every jail that ran before; `image` and `gen` as expected. Conditions: `Ready=True` (`Stopped` is not a problem for a jail you stopped), `FirewallApplied=True` (`StatesPending` passes within seconds; `Unverified` means pf could not be asked), `InSync` with no `Drift`, `Healthy` without `Degraded` |
 | The health check | `jailops update history web --project shop`, `jailops image show freebsd-15-1` | the newest record is `success`; `update.healthcheck` of the jail is a command that fails when the service is wrong, and every upgrade runs it |
 | The services | `jailops exec web --project shop -- service -e`; `jailops exec web --project shop -- service nginx status` | the services the jail is for are enabled and running; `jailops info web --project shop` shows the jail's state and ports |
@@ -467,7 +479,7 @@ nightly upgrade) and `jailops op list` carry one of these results:
 | `preflight_failed` | nothing changed: the checks or pkg's dry run refused (the host kernel is older than the release, a `suspected_compromised` note says what was found in the root), or the prefetch or the snapshot failed | read the error; resolve the precondition and run the command again |
 | `failure` (os) | a step of the jail's in-place upgrade after its snapshot failed (pkg, the checks after it, the settle step, the ports packages, the health check): the jail runs as the upgrade left it | read the error; run the upgrade again to complete it, or stop the jail and `jailops jail rollback web --confirm-data-loss` |
 | `failure` (packages) | `pkg upgrade` failed, or the health check after it: the packages stay updated | the record names the snapshot and the command that restores it |
-| `interrupted` (an operation) | the daemon stopped while the operation ran; `error.detail.recovery` is `rolled_back`, `completed`, `dropped` or `needs_attention` | check the object, repeat the command; `needs_attention` keeps its journal record and `jailops doctor` names it |
+| `interrupted` (an operation) | the daemon stopped while the operation ran; `error.detail.recovery` is `rolled_back`, `completed`, `dropped` or `needs_attention` | check the object, repeat the command; `needs_attention` keeps its journal record and `jailops doctor` names it, unless the jail carries it as a condition (an upgrade cut off in its base packages: `UpgradeIncomplete`) |
 
 **The ways back, strongest first.**
 

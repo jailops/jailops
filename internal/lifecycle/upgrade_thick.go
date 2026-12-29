@@ -65,6 +65,9 @@ var checkSeq atomic.Int64
 // cleanup mark is due.
 const upgradeSnapPrefix = "jo-pre-upgrade-"
 
+// UpgradeSnapshot is the name of the snapshot an in-place upgrade with this stamp takes of the jail.
+func UpgradeSnapshot(stamp string) string { return upgradeSnapPrefix + stamp }
+
 // reUserland reads the version a FreeBSD userland carries in /bin/freebsd-version.
 var reUserland = regexp.MustCompile(`(?m)^USERLAND_VERSION="([^"]+)"`)
 
@@ -541,6 +544,10 @@ func (s *Service) planThickUpgrade(ctx context.Context, st *jailState, rec Recor
 			known, kerr := s.installedRelease(ctx, name, []byte(`USERLAND_VERSION="`+rec+`"`), "")
 			if kerr == nil {
 				if known.Rel != inst.Rel && strings.TrimSpace(req.Release) == "" {
+					if to := s.prop(ctx, st.Container, PropUpgradeInterrupted); to != "" {
+						// the root says another release because an upgrade to it stopped half-way: that is the answer
+						return nil, res, interruptedError(name, to)
+					}
 					return nil, res, api.Errorf(api.CodePreconditionFailed, "the root of jail %s says it is %s and JailOps installed %s: the release is not taken from the jail", plainName(name), inst.Full, known.Full).
 						WithHint("name the release to upgrade to with --release, or roll the jail back")
 				}
@@ -581,6 +588,12 @@ func (s *Service) planThickUpgrade(ctx context.Context, st *jailState, rec Recor
 			targetRel = r
 		}
 		res.ToRelease = targetRel
+		// an upgrade that stopped half-way through the base packages leaves them of two releases: only that upgrade runs
+		// until it is finished or rolled back, because any other one would verify its own packages and call the root
+		// consistent
+		if to := s.prop(ctx, st.Container, PropUpgradeInterrupted); to != "" && (add || to != targetRel) {
+			return nil, res, interruptedError(name, to)
+		}
 		spec := api.ImageSpec{OS: api.OSFreeBSD, Arch: arch, Release: targetRel, Source: api.ImageSource{Type: "pkgbase"}}
 		if abi, err = imagegen.PkgBaseABI(spec); err != nil {
 			return nil, res, err
@@ -647,6 +660,11 @@ func (s *Service) planThickUpgrade(ctx context.Context, st *jailState, rec Recor
 			}
 		}
 		baseChange = len(pp.Changes) > 0
+		if !baseChange {
+			// pkg finds every base package current for the release an interrupted upgrade went to (any other upgrade is
+			// refused above): it is finished
+			s.clearProp(ctx, st.Container, PropUpgradeInterrupted)
+		}
 		res.Download, res.DiskDelta = pp.Download, pp.Size
 		failCheck := func(err error) error {
 			if req.DryRun {
@@ -828,6 +846,13 @@ func (s *Service) planThickUpgrade(ctx context.Context, st *jailState, rec Recor
 			// the packages of another release are not newer by version alone
 			pkgArgs = []string{"upgrade", "-f", "-y", "-r", imagegen.PkgBaseRepoName}
 		}
+		// from here until the packages verify, the base may be of two releases: the note says so on the jail whatever
+		// ends the run (a failure, a kill, a power loss), so that nothing reports the jail current or starts it at boot
+		// on that root. No undo: a recovery that removed it would hide a half-upgraded root.
+		pl.Add(plan.Step{Name: "note-upgrading", Describe: "zfs set " + PropUpgradeInterrupted + "=" + res.ToRelease + " " + st.Container + "  (cleared once the packages verify)",
+			Do: func(ctx context.Context) error {
+				return z.Set(ctx, st.Container, map[string]string{PropUpgradeInterrupted: res.ToRelease})
+			}})
 		// no undo: a failure is reported and the jail runs as pkg left it; running pkg again completes it, and the
 		// snapshot is there for a person
 		pl.Add(plan.Step{Name: pkgName, Describe: describe(pkgArgs...) + "  (the jail runs; no package script runs from the host)", Do: runPkg(pkgArgs...)})
@@ -848,6 +873,10 @@ func (s *Service) planThickUpgrade(ctx context.Context, st *jailState, rec Recor
 					}
 				}
 				if err := checkPlanned(now, installed, want); err != nil {
+					return err
+				}
+				// every base package is at the version pkg planned: the root is of one release again
+				if err := z.Inherit(ctx, st.Container, PropUpgradeInterrupted); err != nil {
 					return err
 				}
 				// the release recorded is what JailOps installed (pkg's plan), not what the running jail's files say
@@ -1075,28 +1104,6 @@ func humanBytes(n int64) string {
 // mounted.
 const PropFreeBSDVersion = "jailops:freebsd_version"
 
-// recordInstalledRelease notes the release installed in a jail's root (PropFreeBSDVersion). The root is mounted
-// for the read when the jail does not run. A root that does not say leaves the property as it was.
-func (s *Service) recordInstalledRelease(ctx context.Context, name string) {
-	st, err := s.observe(ctx, name)
-	if err != nil || st.Unsupported {
-		return
-	}
-	if up, _ := s.Jails.Running(ctx, name); !up {
-		if err := s.mountTree(ctx, name); err != nil {
-			return
-		}
-		defer func() { _ = s.unmountTree(context.WithoutCancel(ctx), name) }()
-	}
-	b, err := s.Files.ReadFile(ctx, path.Join(s.Cfg.at(name).rootMP(), "bin/freebsd-version"))
-	if err != nil {
-		return
-	}
-	if m := reUserland.FindSubmatch(b); m != nil {
-		_ = s.ZFS.Set(context.WithoutCancel(ctx), st.Root, map[string]string{PropFreeBSDVersion: string(m[1])})
-	}
-}
-
 // RestartPending lists the processes of a running jail that still map files an update replaced: procstat -v inside the
 // jail shows such a mapping as a vnode without a path (VERIFIED on FreeBSD 16: the services kept their old libc and
 // binary after a live upgrade). It is information: nothing is restarted. A jail that cannot answer gives nothing.
@@ -1184,7 +1191,31 @@ func (s *Service) ClearUpgradeIncomplete(ctx context.Context, name string) {
 }
 
 func (s *Service) clearUpgradeIncomplete(ctx context.Context, container string) {
-	if s.prop(ctx, container, PropUpgradeIncomplete) != "" {
-		_ = s.ZFS.Inherit(ctx, container, PropUpgradeIncomplete)
+	s.clearProp(ctx, container, PropUpgradeIncomplete)
+}
+
+func (s *Service) clearProp(ctx context.Context, ds, p string) {
+	if s.prop(ctx, ds, p) != "" {
+		_ = s.ZFS.Inherit(ctx, ds, p)
 	}
+}
+
+// PropUpgradeInterrupted marks a jail whose in-place upgrade began changing the base packages and did not verify them:
+// the release it went to. It is set before the first package change and cleared once every package is at the version
+// pkg planned, so a failure, a kill of the daemon or a power loss in between leaves it: the root may hold base packages
+// of two releases. Until that upgrade is finished (run again) or rolled back, no other upgrade runs, the jail is not
+// started at boot, and its status says so.
+const PropUpgradeInterrupted = "jailops:upgrade_interrupted"
+
+// UpgradeInterrupted is the release an interrupted upgrade of a jail went to (PropUpgradeInterrupted), empty when
+// there is none.
+func (s *Service) UpgradeInterrupted(ctx context.Context, name string) string {
+	return s.prop(ctx, s.Cfg.at(name).containerDS(), PropUpgradeInterrupted)
+}
+
+// interruptedError refuses what must wait until the interrupted upgrade of a jail to release to is finished.
+func interruptedError(name, to string) error {
+	n := plainName(name)
+	return api.Errorf(api.CodePreconditionFailed, "the upgrade of jail %s to %s stopped half-way through the base packages: its root may hold packages of two releases", n, to).
+		WithHint("finish it with jailops jail upgrade " + n + " --release " + to + ", or stop the jail and roll it back with jailops jail rollback " + n + " --confirm-data-loss")
 }

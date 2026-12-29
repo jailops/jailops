@@ -46,7 +46,10 @@ update history list them as "restart pending" (from `procstat -v` inside the jai
 daemon takes effect when you restart that service, or the jail, in a window of your choosing; JailOps restarts nothing.
 
 A failure is reported and left as it is: the jail runs on as pkg left it, and running the upgrade again completes it.
-Nothing is rolled back on its own.
+Nothing is rolled back on its own. An upgrade cut off while pkg changed the base packages (a failure, a kill of the
+daemon, a power loss) may leave packages of two releases, so the jail carries the condition `UpgradeIncomplete`
+(`Interrupted`) until the same upgrade finishes or a rollback returns the root: it is not started at boot, no other
+upgrade runs and none calls it current ([lifecycle.md](lifecycle.md#35-a-freebsd-jail)).
 
 ## A jail JailOps does not trust
 

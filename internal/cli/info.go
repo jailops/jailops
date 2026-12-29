@@ -300,8 +300,8 @@ func (a *app) gatherJailInfo(ctx context.Context, c *sdk.Client, j api.Jail) jai
 	hist, err := c.Jails().UpdateHistory(ctx, m.Name)
 	if err != nil {
 		info.Update.Error = err.Error()
-	} else if n := len(hist); n > 0 {
-		last := hist[n-1]
+	} else if len(hist) > 0 {
+		last := hist[0] // newest first
 		info.Update.Last = &last
 	}
 	for _, cond := range st.Conditions {

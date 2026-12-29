@@ -188,7 +188,7 @@ func TestThickRollbackDryRunChangesNothing(t *testing.T) {
 	for _, s := range p.Steps {
 		names = append(names, s.Name)
 	}
-	if got, want := strings.Join(names, " "), "rollback-root drop-snapshots"; got != want {
+	if got, want := strings.Join(names, " "), "rollback-root record-release drop-snapshots"; got != want {
 		t.Fatalf("plan: %s", got)
 	}
 }
@@ -378,5 +378,59 @@ func TestThickRollbackKeepsLaterSnapshotsOfOtherDatasets(t *testing.T) {
 	}
 	if ok, _ := w.Z.Exists(bg, jc+"/root@jo-pre-upgrade-100"); ok {
 		t.Fatal("the used-up pre-upgrade snapshot is left")
+	}
+}
+
+// The daemon runs a root rollback as a plan of its own (PlanRollbackRoot, the executor, FinishSwitch): the root holds the
+// release its snapshot recorded again, so the next upgrade, its --release checks and the status read the real release.
+// A rollback a crash cut off is finished by the recovery, the release included: the root may be back already, and a
+// recovery that only dropped the run would leave the release of the upgrade recorded on it.
+func TestThickRollbackRecordsTheSnapshotsRelease(t *testing.T) {
+	for _, crashAt := range []int{0, 1, 2, 3} {
+		w := thickUpgradable(t)
+		w.Z.Set(bg, jc+"/root", map[string]string{PropFreeBSDVersion: "15.0-RELEASE-p2"})
+		if _, err := upgrade(w, api.JailUpgrade{}); err != nil {
+			t.Fatal(err)
+		}
+		if got := w.Z.PropOrEmpty(jc+"/root", PropFreeBSDVersion); got != "15.0-RELEASE-p3" {
+			t.Fatalf("recorded %q after the upgrade", got)
+		}
+		if err := w.S.StopJail(bg, "alpha_web"); err != nil {
+			t.Fatal(err)
+		}
+		req := RollbackOptions{JailRollback: api.JailRollback{ConfirmDataLoss: true}, Stamp: "200"}
+		p, ur, err := w.S.PlanRollbackRoot(bg, "alpha_web", req)
+		if err != nil || p == nil {
+			t.Fatal(p, err)
+		}
+		if crashAt == 0 {
+			if err := w.S.executor().Run(bg, "rollback/alpha_web", p); err != nil {
+				t.Fatal(err)
+			}
+			w.S.FinishSwitch(bg, "alpha_web", ur)
+		} else {
+			if crashAt > len(p.Steps) {
+				continue
+			}
+			crash(t, w, "rollback/alpha_web", p, crashAt)
+			st := ur.State
+			req.Resume = &st
+			rp, _, err := w.S.PlanRollbackRoot(bg, "alpha_web", req)
+			if err != nil {
+				t.Fatalf("crash in step %d: the plan cannot be rebuilt: %v", crashAt, err)
+			}
+			if found, err := w.S.FinishRun(bg, "rollback", "alpha_web", rp); !found || err != nil {
+				t.Fatalf("crash in step %d: %v %v", crashAt, found, err)
+			}
+		}
+		if got := w.Z.PropOrEmpty(jc+"/root", PropFreeBSDVersion); got != "15.0-RELEASE-p2" {
+			t.Fatalf("crash in step %d: recorded %q after the rollback, the snapshot holds 15.0-RELEASE-p2", crashAt, got)
+		}
+		if ok, _ := w.Z.Exists(bg, jc+"/root@jo-pre-upgrade-100"); ok {
+			t.Fatalf("crash in step %d: the used snapshot stays", crashAt)
+		}
+		if len(w.J.Recs) != 0 {
+			t.Fatalf("crash in step %d: the journal keeps %v", crashAt, w.J.Recs)
+		}
 	}
 }

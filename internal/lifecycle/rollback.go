@@ -206,19 +206,8 @@ func (s *Service) rollbackThick(ctx context.Context, st *jailState, req Rollback
 	if dryRun {
 		return res, nil
 	}
-	// the release is the one of the snapshot again: recorded on the snapshot by the upgrade (the snapshot is used up by
-	// the rollback, so it is read first); a snapshot of an older version does not say, and the root is read
-	was := ""
-	if info.Snapshot != "" {
-		was = s.prop(ctx, st.Root+"@"+info.Snapshot, PropFreeBSDVersion)
-	}
 	if err := s.run(ctx, "rollback", st.Name, p); err != nil {
 		return res, err
-	}
-	if was != "" {
-		_ = s.ZFS.Set(context.WithoutCancel(ctx), st.Root, map[string]string{PropFreeBSDVersion: was})
-	} else {
-		s.recordInstalledRelease(ctx, st.Name)
 	}
 	s.FinishSwitch(ctx, st.Name, ur)
 	return res, nil
@@ -282,6 +271,13 @@ func (s *Service) planThickRollback(ctx context.Context, st *jailState, req Roll
 	}
 	info.Snapshot, ur.Snapshot = snap, snap
 	rootSnap := st.Root + "@" + snap
+	// the release the root is at in the snapshot, as the upgrade recorded it there: the root holds it again after the
+	// rollback. Read before anything changes, because the snapshot is used up; a resumed run whose snapshot is gone
+	// recorded it already (the snapshot goes last).
+	release, err := z.Get(ctx, rootSnap, PropFreeBSDVersion)
+	if err != nil && resume == nil {
+		return nil, ur, info, err
+	}
 	wasRunning := false
 	if info.Later, err = s.laterSnapshots(ctx, st.Root, snap); err != nil {
 		return nil, ur, info, err
@@ -338,6 +334,28 @@ func (s *Service) planThickRollback(ctx context.Context, st *jailState, req Roll
 	pl := plan.New("rollback-jail " + name)
 	pl.Add(plan.Step{Name: "rollback-root", Describe: fmt.Sprintf("zfs rollback %s%s  (what was written to the root since is lost%s)", map[bool]string{true: "-r ", false: ""}[len(later) > 0], rootSnap, laterNote(later)),
 		Do: func(ctx context.Context) error { return z.Rollback(ctx, rootSnap, len(later) > 0) }})
+	// the release recorded on the root decides every later upgrade (planThickUpgrade): it must be the snapshot's, or a
+	// patch upgrade is refused and --release compares with a release the root does not have. A snapshot that does not
+	// say leaves no record, and the next upgrade reads the root. The root is the snapshot's again, of one release: the
+	// note of an interrupted upgrade goes.
+	recordDesc := "zfs set " + PropFreeBSDVersion + "=" + release + " " + st.Root + "  (the release in the snapshot)"
+	if release == "" {
+		recordDesc = "zfs inherit " + PropFreeBSDVersion + " " + st.Root + "  (the snapshot records no release: the next upgrade reads the root)"
+	}
+	recordDesc += "; zfs inherit " + PropUpgradeInterrupted + " " + st.Container
+	pl.Add(plan.Step{Name: "record-release", Describe: recordDesc,
+		Do: func(ctx context.Context) error {
+			var err error
+			if release == "" {
+				err = z.Inherit(ctx, st.Root, PropFreeBSDVersion)
+			} else {
+				err = z.Set(ctx, st.Root, map[string]string{PropFreeBSDVersion: release})
+			}
+			if err != nil {
+				return err
+			}
+			return z.Inherit(ctx, st.Container, PropUpgradeInterrupted)
+		}})
 	all := st.all()
 	// best effort: the root is restored, so a snapshot that stays is no reason to fail (the retention removes the used
 	// one, it keeps its cleanup mark). The used snapshot goes from every dataset of the jail (it is one name across

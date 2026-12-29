@@ -53,6 +53,14 @@ func TestAuditRootOfARunningJail(t *testing.T) {
 	if !w.Jails.IsUp("alpha_web") || w.state() != before {
 		t.Fatal("the audit changed the jail")
 	}
+	if !slices.Equal(ra.BaseReleases, []string{"15.0"}) {
+		t.Fatalf("the releases of the base: %v", ra.BaseReleases)
+	}
+	// an upgrade that stopped half-way leaves base packages of two releases
+	w.installed["FreeBSD-utilities"] = "15.1"
+	if ra, _, err = w.S.AuditRoot(bg, "alpha_web", false); err != nil || !slices.Equal(ra.BaseReleases, []string{"15.0", "15.1"}) {
+		t.Fatalf("the releases of a mixed base: %v %v", ra.BaseReleases, err)
+	}
 }
 
 // A stopped jail's root is mounted for the read and unmounted after it.

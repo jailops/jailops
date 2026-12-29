@@ -356,6 +356,8 @@ type jailEntry struct {
 	locked []string
 	// incomplete is what an upgrade left behind when its own rollback failed (lifecycle.PropUpgradeIncomplete).
 	incomplete string
+	// interrupted is the release an upgrade went to that was cut off in its base packages (lifecycle.PropUpgradeInterrupted).
+	interrupted string
 	// suspected is what the preflight detection of an upgrade found in the jail's root (lifecycle.PropSuspected).
 	suspected string
 	// unsupported marks a jail with the root layout of JailOps 0.9.2 and before (lifecycle.Recovered.UnsupportedLayout):
@@ -426,6 +428,7 @@ func New(d Deps) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
+	jd.log = s.log
 	s.journal = jd
 	s.ops = newOpManager(s)
 	s.nx = d.NetExec
@@ -490,6 +493,8 @@ func (s *Service) Start(ctx context.Context) error {
 	if err := s.recoverInterrupted(ctx); err != nil {
 		s.log.Error("recovering interrupted operations failed", "err", err)
 	}
+	// no export runs before the start ends: every export snapshot is one a crash left
+	s.sweepExportSnapshots(ctx, 0)
 	s.recoverStartTimes(ctx)
 	s.cleanImportStaging()
 	if err := s.applyMigratedForwards(ctx); err != nil {

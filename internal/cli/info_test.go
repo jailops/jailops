@@ -33,3 +33,32 @@ func TestJailInfoUsageUnavailable(t *testing.T) {
 		t.Fatalf("an old server:\n%s", out)
 	}
 }
+
+// "Last" is the newest update of the jail: the history comes newest first, and an old failure must not stand for a
+// later success (or a later failure for an old success).
+func TestJailInfoLastIsTheNewestUpdate(t *testing.T) {
+	h := newHarness(t)
+	h.seedDualStack()
+	h.srv.SeedPackageUpdates("main", "web", []api.PackageUpdate{{Name: "nginx", From: "1.0", To: "1.1"}})
+	h.srv.SeedUpdateFailure("main", "web", true)
+	if _, errs, code := h.run("", "update", "apply", "web", "-y"); code == 0 && errs != "" {
+		t.Fatal(errs)
+	}
+	h.srv.SeedUpdateFailure("main", "web", false)
+	h.srv.SeedPackageUpdates("main", "web", []api.PackageUpdate{{Name: "nginx", From: "1.0", To: "1.1"}})
+	if _, errs, code := h.run("", "update", "apply", "web", "-y"); code != 0 {
+		t.Fatal(errs)
+	}
+	out, errs, code := h.run("", "jail", "info", "web")
+	if code != 0 {
+		t.Fatal(errs)
+	}
+	for _, l := range strings.Split(out, "\n") {
+		if strings.Contains(l, "Last:") && !strings.Contains(l, "success") {
+			t.Fatalf("the oldest update stands as the last one: %q", l)
+		}
+	}
+	if !strings.Contains(out, "Last:") {
+		t.Fatalf("no last update:\n%s", out)
+	}
+}

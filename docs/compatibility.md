@@ -61,9 +61,14 @@ are one service and are upgraded together.
   writes `jailops.db.before-schema-N`.
 - **An interrupted operation is handled at the next start.** Every step of a plan is journalled. When the daemon starts
   it marks the operations that were running as failed (`interrupted`) and runs the undo steps of every unfinished plan
-  from the journal, so the pool is consistent. An in-place upgrade of a jail is left as it is (the jail runs on,
-  `jailops doctor` names it under `jail.upgrade_state`, and running the upgrade again completes it). The outcome of each run (`rolled_back`, `completed`, `dropped`, `needs_attention`) is in the log and in
-  `jailops doctor`. A run that needs attention keeps its journal record: it is not dropped.
+  from the journal, so the pool is consistent. A rollback of a jail's root only goes forward and is finished instead
+  (`completed`). An in-place upgrade of a jail that pkg had begun is left as it is, because nothing undoes pkg's work:
+  the jail says so (condition `UpgradeIncomplete`, reason `Interrupted`; `jailops doctor` under `jail.upgrade_state`), is
+  not started at boot, and the same upgrade again or a rollback ends it. The outcome of each run (`rolled_back`,
+  `completed`, `dropped`, `needs_attention`) is in the log and in `jailops doctor`. A run of a jail that is gone
+  is dropped: nothing is left to undo. Any other run that needs attention keeps its journal record, and the doctor names
+  the file to remove once its object is in order. A journal file that cannot be read is moved aside (`.corrupt`),
+  logged and named by the doctor; the other runs are recovered.
 - **A rollback is not an undo of the data.** `jail rollback --scope root` restores the root to the snapshot of the last upgrade;
   `--scope all` restores the root and a delegated dataset to a snapshot, `--scope data` the delegated dataset alone. Each
   destroys what was written since. See [upgrade.md](upgrade.md#what-an-upgrade-of-a-jail-does).

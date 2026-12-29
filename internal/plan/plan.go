@@ -167,7 +167,7 @@ func (e *Executor) Run(ctx context.Context, id string, p *Plan) error {
 			return fmt.Errorf("plan %s: journal: %w", p.Name, err)
 		} else if ok {
 			return api.Errorf(api.CodePreconditionFailed, "an earlier run %s (%s) is still in the journal: it was interrupted and not resolved", id, old.Plan).
-				WithHint("jailops doctor (operations.journal) says what to do; a run of JailOps 0.9.2 is resolved by 0.9.2")
+				WithHint("jailops doctor (operations.journal) says what to do")
 		}
 	}
 	rec := Record{ID: id, Plan: p.Name, Steps: p.Names(), State: StateRunning}
@@ -282,6 +282,35 @@ func (e *Executor) Recover(ctx context.Context, id string, p *Plan) (found bool,
 		return true, nil
 	}
 	return true, rerr
+}
+
+// Finish completes a run that a crash interrupted, for a plan that only goes forward (a rollback of a jail's root): the
+// step that was in flight runs again, so every step must be idempotent, then the steps after it. p must be rebuilt from
+// the same inputs as the original run. A step that fails leaves the record in the journal: the run is neither done nor
+// undone.
+func (e *Executor) Finish(ctx context.Context, id string, p *Plan) (found bool, err error) {
+	if e.Journal == nil {
+		return false, errors.New("plan: no journal")
+	}
+	rec, ok, err := e.Journal.Get(ctx, id)
+	if err != nil || !ok {
+		return false, err
+	}
+	if rec.Plan != p.Name || strings.Join(rec.Steps, "\x00") != strings.Join(p.Names(), "\x00") {
+		return true, fmt.Errorf("plan: journal record %s does not match plan %s", id, p.Name)
+	}
+	for i := max(rec.Begun-1, rec.Done, 0); i < len(p.Steps); i++ {
+		rec.Begun = i + 1
+		if err := e.put(ctx, rec); err != nil {
+			return true, err
+		}
+		if err := p.Steps[i].Do(ctx); err != nil {
+			return true, fmt.Errorf("plan %s: step %s: %w", p.Name, p.Steps[i].Name, err)
+		}
+		rec.Done = i + 1
+	}
+	_ = e.put(ctx, rec)
+	return true, e.Journal.Delete(ctx, id)
 }
 
 // MemJournal is an in-memory Journal, used by tests and by callers that do not
