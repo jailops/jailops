@@ -136,30 +136,41 @@ func (s *Service) doctorState(ctx context.Context, c *checkSet) {
 		var attention []RecoveryOutcome
 		inflight := 0
 		for _, r := range recs {
+			if r.State == plan.StateFailed {
+				continue // named below as a rollback that did not complete
+			}
 			if o, ok := stuck[r.ID]; ok {
 				attention = append(attention, o)
-			} else if r.State != plan.StateFailed {
+			} else {
 				inflight++
 			}
 		}
+		// each finding is a line of its own: none hides another
+		found := false
 		if len(bad) > 0 {
+			found = true
 			c.add("operations.journal", api.DoctorFail, "a rollback did not complete for: "+strings.Join(bad, ", "), "inspect the datasets of these jails, then remove the journal record")
-		} else if len(attention) > 0 {
-			// the detail holds host paths and command text: it stays in the log
-			for _, o := range attention {
-				msg := "the recovery after the last start could not resolve " + o.Run + " (the daemon log has why, \"recovered an interrupted run\" for this run)"
-				if o.earlier {
-					c.add("operations.journal", api.DoctorFail, msg, "a run of JailOps 0.9.2 (a convert, upgrade or rollback of a jail of its old root layout) is finished or rolled back by 0.9.2 only: reinstall 0.9.2, start it once so it recovers the run, check jailops doctor there, then upgrade again; do not destroy datasets of the jail meanwhile (its data may be in root.old or root.new)")
-					continue
-				}
-				c.add("operations.journal", api.DoctorFail, msg, "the record refuses every new run of "+o.Run+" until it goes: put the object of the run in order by hand as the log line says, then remove "+s.journal.path(o.Run, ".json"))
+		}
+		// the detail holds host paths and command text: it stays in the log
+		for _, o := range attention {
+			found = true
+			msg := "the recovery after the last start could not resolve " + o.Run + " (the daemon log has why, \"recovered an interrupted run\" for this run)"
+			if o.earlier {
+				c.add("operations.journal", api.DoctorFail, msg, "a run of JailOps 0.9.2 (a convert, upgrade or rollback of a jail of its old root layout) is finished or rolled back by 0.9.2 only: reinstall 0.9.2, start it once so it recovers the run, check jailops doctor there, then upgrade again; do not destroy datasets of the jail meanwhile (its data may be in root.old or root.new)")
+				continue
 			}
-		} else if bad := s.journal.corruptFiles(); len(bad) > 0 {
-			c.add("operations.journal", api.DoctorWarn, "journal records that could not be read were moved aside, and the runs they were for were not recovered: "+strings.Join(bad, ", "),
+			c.add("operations.journal", api.DoctorFail, msg, "the record refuses every new run of "+o.Run+" until it goes: put the object of the run in order by hand as the log line says, then remove "+s.journal.path(o.Run, ".json"))
+		}
+		if corrupt := s.journal.corruptFiles(); len(corrupt) > 0 {
+			found = true
+			c.add("operations.journal", api.DoctorWarn, "journal records that could not be read were moved aside, and the runs they were for were not recovered: "+strings.Join(corrupt, ", "),
 				"read them in "+s.journal.dir+" (each names a run and its steps), put the jail or object of the run in order by hand, then remove the file")
-		} else if inflight > 0 {
+		}
+		switch {
+		case found:
+		case inflight > 0:
 			c.add("operations.journal", api.DoctorOK, "operations are in flight", "")
-		} else {
+		default:
 			c.add("operations.journal", api.DoctorOK, "no interrupted operations", "")
 		}
 	}

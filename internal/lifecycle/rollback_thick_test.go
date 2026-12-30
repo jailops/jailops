@@ -1,6 +1,7 @@
 package lifecycle
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -432,5 +433,60 @@ func TestThickRollbackRecordsTheSnapshotsRelease(t *testing.T) {
 		if len(w.J.Recs) != 0 {
 			t.Fatalf("crash in step %d: the journal keeps %v", crashAt, w.J.Recs)
 		}
+	}
+}
+
+// A rollback with --scope all returns the root too: the release recorded with the snapshot comes back with it, and the
+// marks of an upgrade that did not finish go, as with the root scope (one step, record-release, does both).
+func TestRollbackAllRestoresTheRelease(t *testing.T) {
+	w := thickUpgradable(t)
+	w.Z.Set(bg, jc+"/root", map[string]string{PropFreeBSDVersion: "15.0-RELEASE-p2"})
+	if _, err := w.S.SnapshotJail(bg, "alpha_web", "before", ""); err != nil {
+		t.Fatal(err)
+	}
+	w.Z.Set(bg, jc+"/root", map[string]string{PropFreeBSDVersion: "15.1-RELEASE"})
+	w.Z.Set(bg, jc, map[string]string{PropUpgradeInterrupted: "15.1-RELEASE", PropUpgradeIncomplete: "upgrade-jail alpha_web failed"})
+	if err := w.S.StopJail(bg, "alpha_web"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.S.RollbackJail(bg, "alpha_web", RollbackOptions{JailRollback: api.JailRollback{Scope: api.RollbackAll, Snapshot: "before", ConfirmDataLoss: true}}, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.Z.PropOrEmpty(jc+"/root", PropFreeBSDVersion); got != "15.0-RELEASE-p2" {
+		t.Fatalf("recorded %q after a rollback of the root and the data", got)
+	}
+	if w.S.UpgradeInterrupted(bg, "alpha_web") != "" || w.S.UpgradeIncomplete(bg, "alpha_web") != "" {
+		t.Fatal("the marks of an unfinished upgrade stay after the root went back")
+	}
+}
+
+// getFails answers every read of a property of names with err, as a helper that does not answer does.
+type getFails struct {
+	ZFS
+	name string
+}
+
+func (g getFails) Get(ctx context.Context, name, prop string) (string, error) {
+	if strings.Contains(name, g.name) {
+		return "", errors.New("helper: connection reset")
+	}
+	return g.ZFS.Get(ctx, name, prop)
+}
+
+// The recovery of a rollback rebuilds its plan; while the snapshot is there, a failed read of its release fails the
+// rebuild instead of clearing the release the root carries.
+func TestThickRollbackResumeNeedsTheRelease(t *testing.T) {
+	w := thickUpgraded(t)
+	req := RollbackOptions{JailRollback: api.JailRollback{ConfirmDataLoss: true}, Stamp: "200"}
+	p, ur, err := w.S.PlanRollbackRoot(bg, "alpha_web", req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	crash(t, w, "rollback/alpha_web", p, 1)
+	st := ur.State
+	req.Resume = &st
+	w.S.ZFS = getFails{ZFS: w.S.ZFS, name: "@jo-pre-upgrade-"}
+	if _, _, err := w.S.PlanRollbackRoot(bg, "alpha_web", req); err == nil || !strings.Contains(err.Error(), "connection reset") {
+		t.Fatalf("a release that could not be read: %v", err)
 	}
 }

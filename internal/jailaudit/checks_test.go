@@ -14,8 +14,9 @@ import (
 // jail.conf is the one JailOps renders.
 func freshJail() Input {
 	return Input{
-		Jail:   "web",
-		Prompt: api.PromptDefault,
+		Jail:         "web",
+		BaseReleases: []string{"15.1"},
+		Prompt:       api.PromptDefault,
 		Facts: Facts{
 			Accounts:   Accounts{Read: true, Root: PassLocked, Toor: PassLocked, RootShell: "/bin/sh"},
 			ShrcPrompt: true,
@@ -444,6 +445,17 @@ func TestBaseRelease(t *testing.T) {
 	if c := results(in, false)["base.release"]; c.Result != api.AuditPass {
 		t.Fatalf("one release: %+v", c)
 	}
+	// nothing read is no pass: a root without a package database, or a query that gave nothing
+	for _, tc := range []struct {
+		db   bool
+		rels []string
+	}{{false, []string{"15.1"}}, {true, nil}} {
+		in.HasPkgDB, in.BaseReleases = tc.db, tc.rels
+		if c := results(in, false)["base.release"]; c.Result != api.AuditInfo || !strings.HasPrefix(c.Detail, "not checked") {
+			t.Fatalf("db %v, releases %v: %+v", tc.db, tc.rels, c)
+		}
+	}
+	in.HasPkgDB = true
 	in.BaseReleases = []string{"15.1", "15.2"}
 	if c := results(in, false)["base.release"]; c.Result != api.AuditWarn || !strings.Contains(c.Detail, "15.1, 15.2") || !strings.Contains(c.Fix, "jailops jail rollback web") {
 		t.Fatalf("two releases: %+v", c)

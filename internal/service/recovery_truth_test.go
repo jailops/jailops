@@ -82,6 +82,13 @@ func upgradeCutOff(t *testing.T, steps []string) {
 	e, s := newEnv(t)
 	seedJail(t, s, "web")
 	e.Stop()
+	// an earlier upgrade in the history: the newest record must be the cut off one
+	if err := os.MkdirAll(filepath.Join(e.Cfg.StateDir, "updates"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(e.Cfg.StateDir, "updates", "alpha_web.json"), []byte(`[{"id":"upd-1","jail":"web","project":"alpha","kind":"os","result":"success","started_at":"2026-01-01T00:00:00Z","finished_at":"2026-01-01T00:01:00Z"}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	// pkg was running
 	k := slices.Index(steps, "pkg-upgrade") + 1
 	journalRun(t, e, plan.Record{ID: "upgrade/alpha_web", Plan: "upgrade-jail alpha_web", Steps: steps, Begun: k, Done: k - 1, State: plan.StateRunning},
@@ -113,7 +120,7 @@ func upgradeCutOff(t *testing.T, steps []string) {
 		t.Fatalf("no condition names the interrupted upgrade: %+v", j.Status.Conditions)
 	}
 	hist, err := s2.UpdateHistory(ctx, "web")
-	if err != nil || len(hist) == 0 || hist[len(hist)-1].Result != api.UpdateRecoveryNeeded {
+	if err != nil || len(hist) != 2 || hist[0].Result != api.UpdateRecoveryNeeded {
 		t.Fatalf("the update history does not have the cut off upgrade: %+v %v", hist, err)
 	}
 	if l := doctorLines(s2, "jail.upgrade_state"); len(l) != 1 || l[0].Status != api.DoctorFail || !strings.Contains(l[0].Message, "two releases") {
@@ -125,6 +132,80 @@ func upgradeCutOff(t *testing.T, steps []string) {
 	}
 	if _, up, _ := e2.Jails.Get(context.Background(), "alpha_web"); up {
 		t.Fatal("the jail was started")
+	}
+}
+
+// An upgrade cut off after it changed packages is never "rolled back": nothing undoes pkg. After the release was
+// recorded (the ports packages, the health check) the base is complete, and the recovery says what did not finish.
+func TestRecoveryOfAnUpgradeCutOffAfterTheBase(t *testing.T) {
+	for _, tc := range []struct{ steps, at string }{
+		{"prefetch snapshot write-repo-conf pkg-update note-upgrading pkg-upgrade verify-release verify-deps clean-work settle verify-sums record-release restart-pending health-check", "health-check"},
+		{"snapshot ports restart-pending health-check", "ports"},
+	} {
+		t.Run(tc.at, func(t *testing.T) {
+			e, s := newEnv(t)
+			seedJail(t, s, "web")
+			e.Stop()
+			steps := strings.Fields(tc.steps)
+			k := slices.Index(steps, tc.at) + 1
+			journalRun(t, e, plan.Record{ID: "upgrade/alpha_web", Plan: "upgrade-jail alpha_web", Steps: steps, Begun: k, Done: k - 1, State: plan.StateRunning},
+				`{"kind":"upgrade","jail":"alpha_web","stamp":"300","upgrade":{"Stamp":"300"},"state":{"was_running":true,"base_change":true}}`)
+			e2 := dtest.New(t, dtest.Options{Reuse: e})
+			s2 := e2.D.Service()
+			o, _ := outcomeOf(s2, "upgrade/alpha_web")
+			if o.Action != api.RecoveryNeedsAttention || !strings.Contains(o.Detail, "run the upgrade again") {
+				t.Fatalf("%+v", o)
+			}
+			if journalHas(e2, "upgrade/alpha_web") {
+				t.Fatal("the record stays and refuses the upgrade that finishes the run")
+			}
+			hist, _ := s2.UpdateHistory(as(globalAdmin, dtest.SeedProject), "web")
+			if len(hist) == 0 || hist[0].Result != api.UpdateRecoveryNeeded {
+				t.Fatalf("history: %+v", hist)
+			}
+		})
+	}
+}
+
+// Whatever ends an upgrade operation (a refusal, a failure in any step, nothing to do), the jail's status is what its
+// datasets say afterwards: a mark set or cleared during the run shows at once, not after the next restart.
+func TestUpgradeLeavesTheStatusAsTheDatasetsSay(t *testing.T) {
+	e, s := newEnv(t)
+	seedJail(t, s, "web")
+	ctx := as(globalAdmin, dtest.SeedProject)
+	upgradeOnce := func() {
+		op, err := s.UpgradeJail(ctx, "web", api.JailUpgrade{DryRun: true})
+		if err == nil {
+			wait(t, s, op)
+		}
+	}
+	interrupted := func() bool {
+		j, err := s.GetJail(ctx, "web")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range j.Status.Conditions {
+			if c.Type == "UpgradeIncomplete" && c.Reason == "Interrupted" {
+				return true
+			}
+		}
+		return false
+	}
+	// the run set the mark (a cut-off pkg step), the operation failed
+	if err := e.ZFS.Set(context.Background(), webContainer, map[string]string{"jailops:upgrade_interrupted": "15.1-RELEASE"}); err != nil {
+		t.Fatal(err)
+	}
+	upgradeOnce()
+	if !interrupted() {
+		t.Fatal("the status does not show the mark the run left")
+	}
+	// the run cleared it
+	if err := e.ZFS.Inherit(context.Background(), webContainer, "jailops:upgrade_interrupted"); err != nil {
+		t.Fatal(err)
+	}
+	upgradeOnce()
+	if interrupted() {
+		t.Fatal("the status keeps a mark the run cleared")
 	}
 }
 
@@ -319,11 +400,70 @@ func TestExportSnapshotsLeftByACrashAreSwept(t *testing.T) {
 		t.Fatal("the start leaves the snapshot of a cut off export")
 	}
 	old, recent := snap(49*time.Hour), snap(time.Minute)
-	s2.Housekeeping(bg)
-	if ok, _ := e2.ZFS.Exists(bg, old); ok {
-		t.Fatal("the housekeeping leaves an export snapshot two days old")
+	// a pass skips a jail that the daemon's own work holds at that moment (a reconcile pass): the next one takes it
+	for i := 0; ; i++ {
+		s2.Housekeeping(bg)
+		if ok, _ := e2.ZFS.Exists(bg, old); !ok {
+			break
+		}
+		if i == 50 {
+			t.Fatal("the housekeeping leaves an export snapshot two days old")
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 	if ok, _ := e2.ZFS.Exists(bg, recent); !ok {
 		t.Fatal("the housekeeping removed the snapshot of an export that may still run")
+	}
+}
+
+// Each finding of the journal is its own doctor line: a rollback that did not complete, a run the recovery could not
+// resolve and an unreadable file do not hide one another.
+func TestDoctorJournalFindingsAreIndependent(t *testing.T) {
+	e, _ := newEnv(t)
+	e.Stop()
+	journalRun(t, e, plan.Record{ID: "convert/alpha_a", Plan: "convert-jail alpha_a", Steps: []string{"x"}, Begun: 1, State: plan.StateFailed}, "")
+	journalRun(t, e, plan.Record{ID: "convert/alpha_b", Plan: "convert-jail alpha_b", Steps: []string{"x"}, Begun: 1, State: plan.StateRunning}, "")
+	if err := os.WriteFile(filepath.Join(e.Cfg.DataDir, "journal", "start~alpha_c.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e2 := dtest.New(t, dtest.Options{Reuse: e})
+	var failedRollback, unresolved, unreadable bool
+	for _, c := range doctorLines(e2.D.Service(), "operations.journal") {
+		switch {
+		case c.Status == api.DoctorFail && strings.Contains(c.Message, "did not complete") && strings.Contains(c.Message, "convert/alpha_a"):
+			failedRollback = true
+		case c.Status == api.DoctorFail && strings.Contains(c.Message, "convert/alpha_b"):
+			unresolved = true
+		case c.Status == api.DoctorWarn && strings.Contains(c.Message, "start~alpha_c.json.corrupt"):
+			unreadable = true
+		case c.Status == api.DoctorOK:
+			t.Errorf("an ok line next to findings: %+v", c)
+		}
+	}
+	if !failedRollback || !unresolved || !unreadable {
+		t.Fatalf("doctor: %+v", doctorLines(e2.D.Service(), "operations.journal"))
+	}
+}
+
+// A copy into a new volume that cannot be journalled leaves no volume behind.
+func TestVolumeFromDirLeavesNothingWhenTheRunCannotBeJournalled(t *testing.T) {
+	e, s := newEnv(t)
+	ctx := as(globalAdmin, dtest.SeedProject)
+	e.Files.HostTrees = map[string]map[string]string{siteDir: {"index.html": "<h1>hi</h1>"}}
+	// the request file of the run cannot be written: a directory stands where it goes
+	if err := os.MkdirAll(filepath.Join(e.Cfg.DataDir, "journal", "fill-volume~alpha_site.req"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	op, err := s.CreateVolume(ctx, api.VolumeCreate{Metadata: api.ObjectMeta{Name: "site"}, FromDir: siteDir})
+	if err == nil {
+		if got := wait(t, s, op); got.Status == api.OpSuccess {
+			t.Fatal("the copy ran without its journal record")
+		}
+	}
+	if _, err := s.GetVolume(ctx, "site"); !api.IsCode(err, api.CodeNotFound) {
+		t.Fatalf("the empty volume stays: %v", err)
+	}
+	if ok, _ := e.ZFS.Exists(context.Background(), "tank/jailops/projects/alpha/volumes/site"); ok {
+		t.Fatal("its dataset stays")
 	}
 }

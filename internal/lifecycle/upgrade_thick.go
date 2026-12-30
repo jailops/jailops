@@ -520,8 +520,10 @@ func (s *Service) planThickUpgrade(ctx context.Context, st *jailState, rec Recor
 	reposDir := work + "/repos"
 	repoFile := reposDir + "/" + imagegen.PkgBaseRepoName + ".conf"
 
+	// finishing: an interrupted upgrade to this release left pkg's work done; the steps after pkg run and record it
+	finishing := false
 	if resume != nil {
-		baseChange, portsStep = resume.BaseChange, resume.PortsStep
+		baseChange, portsStep, finishing = resume.BaseChange, resume.PortsStep, resume.Finishing
 	} else {
 		if err := s.refuseLocked(ctx, st); err != nil {
 			return nil, res, err
@@ -591,8 +593,9 @@ func (s *Service) planThickUpgrade(ctx context.Context, st *jailState, rec Recor
 		// an upgrade that stopped half-way through the base packages leaves them of two releases: only that upgrade runs
 		// until it is finished or rolled back, because any other one would verify its own packages and call the root
 		// consistent
-		if to := s.prop(ctx, st.Container, PropUpgradeInterrupted); to != "" && (add || to != targetRel) {
-			return nil, res, interruptedError(name, to)
+		interruptedTo := s.prop(ctx, st.Container, PropUpgradeInterrupted)
+		if interruptedTo != "" && (add || interruptedTo != targetRel) {
+			return nil, res, interruptedError(name, interruptedTo)
 		}
 		spec := api.ImageSpec{OS: api.OSFreeBSD, Arch: arch, Release: targetRel, Source: api.ImageSource{Type: "pkgbase"}}
 		if abi, err = imagegen.PkgBaseABI(spec); err != nil {
@@ -616,8 +619,8 @@ func (s *Service) planThickUpgrade(ctx context.Context, st *jailState, rec Recor
 			if err := s.checkRoot(ctx, st, checkDir, installed); err != nil {
 				return nil, res, err
 			}
-			// a clean preflight ends an earlier finding
-			if s.prop(ctx, st.Container, PropSuspected) != "" {
+			// a clean preflight ends an earlier finding (a dry run and the update check change nothing)
+			if !req.DryRun && s.prop(ctx, st.Container, PropSuspected) != "" {
 				_ = s.ZFS.Inherit(ctx, st.Container, PropSuspected)
 			}
 		}
@@ -660,10 +663,17 @@ func (s *Service) planThickUpgrade(ctx context.Context, st *jailState, rec Recor
 			}
 		}
 		baseChange = len(pp.Changes) > 0
-		if !baseChange {
-			// pkg finds every base package current for the release an interrupted upgrade went to (any other upgrade is
-			// refused above): it is finished
-			s.clearProp(ctx, st.Container, PropUpgradeInterrupted)
+		// pkg finds every base package current for the release an interrupted upgrade went to (any other upgrade is
+		// refused above): pkg's part is done, what follows it is not (the settle step, the checks, the record of the
+		// release), so that is the plan
+		finishing = !baseChange && interruptedTo != ""
+		if finishing {
+			res.Snapshot = "" // the snapshot of the interrupted run is the way back; this run takes none
+			res.Checks = append(res.Checks, "the upgrade to "+targetRel+" was cut off after pkg changed the base packages, and pkg finds every one current: the steps after pkg run and the release is recorded")
+			res.InstalledAfter = targetRel
+			if r, err := s.installedRelease(ctx, name, nil, installed["FreeBSD-runtime"].Version); err == nil && strings.HasSuffix(r.Rel, "-RELEASE") && r.Rel == targetRel {
+				res.InstalledAfter = r.Full
+			}
 		}
 		res.Download, res.DiskDelta = pp.Download, pp.Size
 		failCheck := func(err error) error {
@@ -688,8 +698,8 @@ func (s *Service) planThickUpgrade(ctx context.Context, st *jailState, rec Recor
 			portsStep = true
 			res.PortsPending = req.Ports.Pending
 		}
-		res.State.BaseChange, res.State.PortsStep = baseChange, portsStep
-		if !baseChange && !portsStep {
+		res.State.BaseChange, res.State.PortsStep, res.State.Finishing = baseChange, portsStep, finishing
+		if !baseChange && !portsStep && !finishing {
 			res.Nothing, res.Changed = true, false
 			if !add {
 				res.Checks = append(res.Checks, fmt.Sprintf("%d base packages are current in the repository of %s", len(installed), targetRel))
@@ -697,8 +707,11 @@ func (s *Service) planThickUpgrade(ctx context.Context, st *jailState, rec Recor
 					res.Checks = append(res.Checks, "the ports packages are current")
 				}
 			}
-			// a jail that pkg finds current has no upgrade left half-done: an old note of a failed rollback goes
-			s.clearUpgradeIncomplete(ctx, st.Container)
+			// a jail that pkg finds current has no upgrade left half-done: an old note of a failed rollback goes (a dry
+			// run and the update check change nothing)
+			if !req.DryRun {
+				s.clearUpgradeIncomplete(ctx, st.Container)
+			}
 			return nil, res, nil
 		}
 		// room for it, before anything is stopped: the root keeps the old files in the snapshot while the new ones are
@@ -760,6 +773,8 @@ func (s *Service) planThickUpgrade(ctx context.Context, st *jailState, rec Recor
 			res.To = "newer base and ports packages"
 		case !switching && baseChange:
 			res.To = "newer base packages"
+		case finishing:
+			res.To = targetRel
 		case !baseChange:
 			res.To = "newer ports packages"
 		}
@@ -803,6 +818,77 @@ func (s *Service) planThickUpgrade(ctx context.Context, st *jailState, rec Recor
 			return z.Snapshot(ctx, props, snaps...)
 		}}
 
+	// what follows pkg on the root: the checks, the settle step inside the jail, and the record of the release, which ends
+	// the note of an upgrade in progress (note-upgrading); a run that finishes an interrupted upgrade has these only
+	afterPkg := []plan.Step{
+		{Name: "verify-deps", Describe: describe("check", "-d", "-a") + "  (every dependency of every package is installed)",
+			Do: func(ctx context.Context) error {
+				if resume != nil {
+					return nil
+				}
+				if out, err := s.Exec.Run(ctx, liveArgv("check", "-d", "-a")); err != nil {
+					return &causedError{api.Errorf(api.CodePreconditionFailed, "the package dependencies of the upgraded root are not complete: %s", tailLine(string(out))), err}
+				}
+				return nil
+			}},
+		{Name: "clean-work", Describe: "remove " + work,
+			Do: func(ctx context.Context) error { return s.Files.RemoveAll(ctx, work) }},
+		{Name: "settle", Describe: "inside the jail, what the scripts of the base packages do (RUN_SCRIPTS=false: no script runs from the host): " + settleDescription(),
+			Do: func(ctx context.Context) error {
+				if resume != nil {
+					return nil
+				}
+				for _, c := range settleOrder {
+					if out, err := s.Jails.Exec(ctx, name, settleArgv[c]); err != nil {
+						return &causedError{api.Errorf(api.CodePreconditionFailed, "%s inside jail %s failed: %s", strings.Join(settleArgv[c], " "), plainName(name), tailLine(string(out))), err}
+					}
+				}
+				return nil
+			}},
+		{Name: "verify-sums", Describe: "pkg -j " + name + " check -s " + shortNames(fetch, 4) + "  (the checksums of the changed packages' files, inside the jail), and a count of the *.pkgsave files",
+			Do: func(ctx context.Context) error {
+				if resume != nil {
+					return nil
+				}
+				for rest := fetch; len(rest) > 0; {
+					n := min(len(rest), 40)
+					if out, err := s.Exec.Run(ctx, append([]string{"pkg", "-j", name, "check", "-s"}, rest[:n]...)); err != nil {
+						return &causedError{api.Errorf(api.CodePreconditionFailed, "the checksums of the upgraded packages do not match: %s", tailLine(imagegen.CleanOutput(string(out)))), err}
+					}
+					rest = rest[n:]
+				}
+				// information, not an error: the configuration files pkg kept aside
+				if out, err := s.Jails.Exec(ctx, name, []string{"find", "/etc", "/usr/local/etc", "-name", "*.pkgsave"}); err == nil {
+					for _, l := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+						if l = strings.TrimSpace(l); l != "" {
+							res.Pkgsave = append(res.Pkgsave, l)
+						}
+					}
+				}
+				return nil
+			}},
+		{Name: "record-release", Describe: "zfs set " + PropFreeBSDVersion + "=<the release pkg installed> " + st.Root + "; zfs inherit " + PropUpgradeInterrupted + " " + st.Container,
+			Do: func(ctx context.Context) error {
+				if res.InstalledAfter != "" {
+					if err := z.Set(ctx, st.Root, map[string]string{PropFreeBSDVersion: res.InstalledAfter}); err != nil {
+						return err
+					}
+				}
+				return z.Inherit(ctx, st.Container, PropUpgradeInterrupted)
+			}},
+	}
+
+	// the repository configuration of the run, outside the root: pkg on the host reads it for every command
+	repoConf := plan.Step{Name: "write-repo-conf", Describe: "write " + repoFile + " (url " + repoURL + ", fingerprints " + keys + "), outside the jail's root",
+		Do: func(ctx context.Context) error {
+			for _, d := range []string{reposDir, cacheDir} {
+				if err := s.Files.MkdirAll(ctx, d); err != nil {
+					return err
+				}
+			}
+			return s.Files.WriteAtomic(ctx, repoFile, []byte(repoBody))
+		},
+		Undo: func(ctx context.Context) error { return s.Files.RemoveAll(ctx, work) }, UndoOnFail: true}
 	pl := plan.New("upgrade-jail " + name)
 	if baseChange {
 		pl.Add(plan.Step{Name: "prefetch", Describe: fmt.Sprintf("pkg -r %s fetch -y -d -r %s  %d packages: %s  (the jail is not touched)", scratch, imagegen.PkgBaseRepoName, len(fetch), shortNames(fetch, 6)),
@@ -826,16 +912,7 @@ func (s *Service) planThickUpgrade(ctx context.Context, st *jailState, rec Recor
 			},
 			Undo: func(ctx context.Context) error { return s.Files.RemoveAll(ctx, work) }, UndoOnFail: true})
 		pl.Add(snapStep)
-		pl.Add(plan.Step{Name: "write-repo-conf", Describe: "write " + repoFile + " (url " + repoURL + ", fingerprints " + keys + "), outside the jail's root",
-			Do: func(ctx context.Context) error {
-				for _, d := range []string{reposDir, cacheDir} {
-					if err := s.Files.MkdirAll(ctx, d); err != nil {
-						return err
-					}
-				}
-				return s.Files.WriteAtomic(ctx, repoFile, []byte(repoBody))
-			},
-			Undo: func(ctx context.Context) error { return s.Files.RemoveAll(ctx, work) }, UndoOnFail: true})
+		pl.Add(repoConf)
 		pl.Add(plan.Step{Name: "pkg-update", Describe: describe("update", "-f", "-r", imagegen.PkgBaseRepoName),
 			Do: runPkg("update", "-f", "-r", imagegen.PkgBaseRepoName)})
 		pkgArgs, pkgName := []string{"upgrade", "-y", "-r", imagegen.PkgBaseRepoName}, "pkg-upgrade"
@@ -846,10 +923,10 @@ func (s *Service) planThickUpgrade(ctx context.Context, st *jailState, rec Recor
 			// the packages of another release are not newer by version alone
 			pkgArgs = []string{"upgrade", "-f", "-y", "-r", imagegen.PkgBaseRepoName}
 		}
-		// from here until the packages verify, the base may be of two releases: the note says so on the jail whatever
-		// ends the run (a failure, a kill, a power loss), so that nothing reports the jail current or starts it at boot
-		// on that root. No undo: a recovery that removed it would hide a half-upgraded root.
-		pl.Add(plan.Step{Name: "note-upgrading", Describe: "zfs set " + PropUpgradeInterrupted + "=" + res.ToRelease + " " + st.Container + "  (cleared once the packages verify)",
+		// from here until the release is recorded, the base may be of two releases or not settled: the note says so on
+		// the jail whatever ends the run (a failure, a kill, a power loss), so that nothing reports the jail current or
+		// starts it at boot on that root. No undo: a recovery that removed it would hide a half-upgraded root.
+		pl.Add(plan.Step{Name: "note-upgrading", Describe: "zfs set " + PropUpgradeInterrupted + "=" + res.ToRelease + " " + st.Container + "  (cleared when the release is recorded)",
 			Do: func(ctx context.Context) error {
 				return z.Set(ctx, st.Container, map[string]string{PropUpgradeInterrupted: res.ToRelease})
 			}})
@@ -875,10 +952,6 @@ func (s *Service) planThickUpgrade(ctx context.Context, st *jailState, rec Recor
 				if err := checkPlanned(now, installed, want); err != nil {
 					return err
 				}
-				// every base package is at the version pkg planned: the root is of one release again
-				if err := z.Inherit(ctx, st.Container, PropUpgradeInterrupted); err != nil {
-					return err
-				}
 				// the release recorded is what JailOps installed (pkg's plan), not what the running jail's files say
 				res.InstalledAfter = res.Installed
 				if v, ok := want["FreeBSD-runtime"]; ok {
@@ -890,52 +963,10 @@ func (s *Service) planThickUpgrade(ctx context.Context, st *jailState, rec Recor
 				}
 				return nil
 			}})
-		pl.Add(plan.Step{Name: "verify-deps", Describe: describe("check", "-d", "-a") + "  (every dependency of every package is installed)",
-			Do: func(ctx context.Context) error {
-				if resume != nil {
-					return nil
-				}
-				if out, err := s.Exec.Run(ctx, liveArgv("check", "-d", "-a")); err != nil {
-					return &causedError{api.Errorf(api.CodePreconditionFailed, "the package dependencies of the upgraded root are not complete: %s", tailLine(string(out))), err}
-				}
-				return nil
-			}})
-		pl.Add(plan.Step{Name: "clean-work", Describe: "remove " + work,
-			Do: func(ctx context.Context) error { return s.Files.RemoveAll(ctx, work) }})
-		pl.Add(plan.Step{Name: "settle", Describe: "inside the jail, what the scripts of the base packages do (RUN_SCRIPTS=false: no script runs from the host): " + settleDescription(),
-			Do: func(ctx context.Context) error {
-				if resume != nil {
-					return nil
-				}
-				for _, c := range settleOrder {
-					if out, err := s.Jails.Exec(ctx, name, settleArgv[c]); err != nil {
-						return &causedError{api.Errorf(api.CodePreconditionFailed, "%s inside jail %s failed: %s", strings.Join(settleArgv[c], " "), plainName(name), tailLine(string(out))), err}
-					}
-				}
-				return nil
-			}})
-		pl.Add(plan.Step{Name: "verify-sums", Describe: "pkg -j " + name + " check -s " + shortNames(fetch, 4) + "  (the checksums of the changed packages' files, inside the jail), and a count of the *.pkgsave files",
-			Do: func(ctx context.Context) error {
-				if resume != nil {
-					return nil
-				}
-				for rest := fetch; len(rest) > 0; {
-					n := min(len(rest), 40)
-					if out, err := s.Exec.Run(ctx, append([]string{"pkg", "-j", name, "check", "-s"}, rest[:n]...)); err != nil {
-						return &causedError{api.Errorf(api.CodePreconditionFailed, "the checksums of the upgraded packages do not match: %s", tailLine(imagegen.CleanOutput(string(out)))), err}
-					}
-					rest = rest[n:]
-				}
-				// information, not an error: the configuration files pkg kept aside
-				if out, err := s.Jails.Exec(ctx, name, []string{"find", "/etc", "/usr/local/etc", "-name", "*.pkgsave"}); err == nil {
-					for _, l := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-						if l = strings.TrimSpace(l); l != "" {
-							res.Pkgsave = append(res.Pkgsave, l)
-						}
-					}
-				}
-				return nil
-			}})
+		pl.Add(afterPkg...)
+	} else if finishing {
+		pl.Add(repoConf)
+		pl.Add(afterPkg...)
 	} else {
 		pl.Add(snapStep)
 	}

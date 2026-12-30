@@ -264,13 +264,19 @@ What the upgrade does, in order:
 - **An upgrade cut off half-way through the base packages** (pkg fails, the daemon is killed, the host loses power) can
   leave binaries of one release on libraries of another, and such a root must never pass for a current one. So the jail
   is marked before pkg changes the first package (`jailops:upgrade_interrupted`, the release it goes to), and the mark goes
-  only when every package is at the version pkg planned. While it is there the jail has the condition
+  only with the record of the new release, the last step of the base part: after every package is checked at the version
+  pkg planned, the settle step has run inside the jail and the checksums match. A failure or a crash in the ports packages
+  or the health check after it leaves a complete base with its release recorded. While the mark is there the jail has the condition
   `UpgradeIncomplete` with the reason `Interrupted`, `jailops doctor` fails `jail.upgrade_state`, `jailops jail audit`
   warns on `base.release`, the boot does not start the jail, and every other upgrade of it is refused, the nightly one
   and `--dry-run` included, with the command that finishes this one. The recovery at the next start says
-  `needs_attention`, not `rolled_back`, and the update history has the run as `recovery_needed`. Two ways out: stop the
+  `needs_attention`, not `rolled_back`, and the update history has the run as `recovery_needed`; nothing undoes pkg, so
+  any upgrade run cut off after it began changing packages is never called rolled back. Two ways out: stop the
   jail and `jailops jail rollback web --project shop --confirm-data-loss` (the snapshot of the upgrade), or, with the jail
-  running, the same upgrade again (`jailops jail upgrade web --project shop --release 15.2-RELEASE`) to finish it.
+  running, the same upgrade again (`jailops jail upgrade web --project shop --release 15.2-RELEASE`) to finish it. When
+  pkg had already installed every package, that run has nothing for pkg to do and runs the steps after it: the checks,
+  the settle step and the record of the release. A dry run and the update check never change anything, the mark
+  included: they show this plan.
 
 `--no-packages` upgrades the base only. `--force` goes on when the jail's health check already fails before the upgrade
 (no other check is skipped). `--release` takes `15.2-RELEASE` (the repository `base_release_2`) or a branch
@@ -296,7 +302,8 @@ changes or fails something gets a record in the jail's history (`jailops update 
 **Which release a jail runs.** `jailops list` (the image column), `jailops list -v` (the VERSION column) and
 `jailops jail show web -o json` (`status.freebsd_version`) give the release installed in the jail, kept on its root as the property
 `jailops:freebsd_version` and set when the jail is made, upgraded, given a base package or rolled back (each upgrade
-snapshot carries the release, and a rollback restores it as a step of its own: the next upgrade, its `--release` checks
+snapshot, and a snapshot made with `jailops jail snapshot create`, carries the release, and every rollback that returns the
+root, `--scope all` too, restores it as a step of its own, which also ends the marks of an upgrade that did not finish: the next upgrade, its `--release` checks
 and the status read it, so it must be the release the root holds. A rollback that a crash cut off is finished at the next
 start, release and all). A jail without the property shows the version of the
 generation it was copied from until its first in-place upgrade. `jailops update check` lists a running jail whose base

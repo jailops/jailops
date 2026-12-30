@@ -64,23 +64,28 @@ func (s *Service) SweepExportSnapshots(ctx context.Context, name string, age tim
 	}
 	now := s.Cfg.now()
 	var gone []string
+	var errs []error
 	for _, ds := range dss {
 		names, err := s.ZFS.Snapshots(ctx, ds)
 		if err != nil {
-			return gone, err
+			errs = append(errs, err)
+			continue
 		}
 		for _, n := range names {
 			sec, err := strconv.ParseInt(strings.TrimPrefix(n, exportSnapPrefix), 10, 64)
-			if !strings.HasPrefix(n, exportSnapPrefix) || err != nil || now.Sub(time.Unix(sec, 0)) < age {
+			// age 0 takes every one, also a stamp ahead of a clock that was set back
+			if !strings.HasPrefix(n, exportSnapPrefix) || err != nil || (age > 0 && now.Sub(time.Unix(sec, 0)) < age) {
 				continue
 			}
+			// one that cannot go (a hold, a clone) does not keep the others
 			if err := s.ZFS.Destroy(ctx, ds+"@"+n); err != nil {
-				return gone, err
+				errs = append(errs, err)
+				continue
 			}
 			gone = append(gone, ds+"@"+n)
 		}
 	}
-	return gone, nil
+	return gone, errors.Join(errs...)
 }
 
 func (s *Service) exportSnapName(stamp string) string { return ExportSnapName(s.stamp(stamp)) }

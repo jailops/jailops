@@ -2,10 +2,13 @@ package lifecycle
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"jailops.net/jailops/internal/jailxfer"
 	"jailops.net/jailops/sdk/api"
@@ -262,5 +265,39 @@ func TestExportOfAnEncryptedVolumeIsRawAndStaysLocked(t *testing.T) {
 		if k, _ := w.Z.KeyStatus(bg, target); k != "unavailable" {
 			t.Fatalf("the key of the received volume is %q: it stays locked", k)
 		}
+	}
+}
+
+// destroyFails refuses to destroy one snapshot, as ZFS does for one with a hold or a clone.
+type destroyFails struct {
+	ZFS
+	name string
+}
+
+func (d destroyFails) Destroy(ctx context.Context, name string) error {
+	if strings.HasSuffix(name, d.name) {
+		return errors.New("dataset is busy")
+	}
+	return d.ZFS.Destroy(ctx, name)
+}
+
+// The sweep of the snapshots exports left: one that cannot be destroyed does not keep the others, and with no bound
+// (the start of the daemon) a snapshot whose stamp lies ahead of a clock that was set back goes too.
+func TestSweepExportSnapshots(t *testing.T) {
+	w := thickRunning(t)
+	future := strconv.FormatInt(w.now.Add(time.Hour).Unix(), 10)
+	old := strconv.FormatInt(w.now.Add(-48*time.Hour).Unix(), 10)
+	for _, n := range []string{"jo-export-1", "jo-export-" + future, "jo-export-" + old} {
+		if err := w.Z.Snapshot(bg, nil, jc+"/root@"+n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.S.ZFS = destroyFails{ZFS: w.S.ZFS, name: "@jo-export-1"}
+	gone, err := w.S.SweepExportSnapshots(bg, "alpha_web", 0)
+	if err == nil || !strings.Contains(err.Error(), "busy") {
+		t.Fatalf("the failure is not reported: %v", err)
+	}
+	if len(gone) != 2 {
+		t.Fatalf("one failure kept the others: %v", gone)
 	}
 }

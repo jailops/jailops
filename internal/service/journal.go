@@ -98,7 +98,11 @@ func (j *fileJournal) Get(_ context.Context, id string) (plan.Record, bool, erro
 		return r, false, err
 	}
 	if err := json.Unmarshal(b, &r); err != nil {
-		return r, false, j.quarantine(j.path(id, ".json"), err)
+		// moved aside, and still an error: a run of this id is refused, not started as if no run were open
+		if qerr := j.quarantine(j.path(id, ".json"), err); qerr != nil {
+			return r, false, qerr
+		}
+		return r, false, fmt.Errorf("journal record %s could not be read and was moved aside: %w", id, err)
 	}
 	return r, true, nil
 }
@@ -147,11 +151,19 @@ func (j *fileJournal) List(_ context.Context) ([]plan.Record, error) {
 // quarantine moves a record file that does not parse (file system damage, a hand edit) out of the journal, keeping it
 // next to it for a person, and logs it; the doctor names it (corruptFiles). The caller holds j.mu.
 func (j *fileJournal) quarantine(p string, cause error) error {
-	if err := os.Rename(p, p+corruptExt); err != nil {
+	// a name no earlier file of the same run took: none is overwritten
+	to := p + corruptExt
+	for n := 1; ; n++ {
+		if _, err := os.Lstat(to); errors.Is(err, os.ErrNotExist) {
+			break
+		}
+		to = fmt.Sprintf("%s%s.%d", p, corruptExt, n)
+	}
+	if err := os.Rename(p, to); err != nil {
 		return fmt.Errorf("journal %s: %v; moving it aside: %w", filepath.Base(p), cause, err)
 	}
 	if j.log != nil {
-		j.log.Error("a journal record cannot be read and was moved aside: the run it was for is not recovered", "file", p+corruptExt, "err", cause)
+		j.log.Error("a journal record cannot be read and was moved aside: the run it was for is not recovered", "file", to, "err", cause)
 	}
 	return nil
 }
@@ -163,7 +175,7 @@ func (j *fileJournal) corruptFiles() []string {
 	ents, _ := os.ReadDir(j.dir)
 	var out []string
 	for _, e := range ents {
-		if strings.HasSuffix(e.Name(), corruptExt) {
+		if strings.HasSuffix(e.Name(), corruptExt) || strings.Contains(e.Name(), corruptExt+".") {
 			out = append(out, e.Name())
 		}
 	}

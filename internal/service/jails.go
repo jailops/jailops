@@ -966,7 +966,7 @@ func (s *Service) sweepExportSnapshots(ctx context.Context, age time.Duration) {
 	names := sortedKeys(s.jails)
 	s.mu.RUnlock()
 	for _, n := range names {
-		unlock, err := s.locks.tryLock("export snapshots "+n, jailLock(n))
+		unlock, err := s.locks.tryLock("housekeeping export snapshots "+n, jailLock(n)) // daemon work: an operation waits for it (lockPatient)
 		if err != nil {
 			continue
 		}
@@ -1357,6 +1357,9 @@ func (s *Service) upgradeRecorded(ctx context.Context, h *OpHandle, project, nam
 // upgradeRun plans, journals and runs an in-place upgrade, and returns what the plan was for, also when the run fails.
 // The caller holds the jail and anchor locks.
 func (s *Service) upgradeRun(ctx context.Context, h *OpHandle, project, name, key string, up api.JailUpgrade, req lifecycle.UpgradeRequest) (any, *lifecycle.UpgradeResult, error) {
+	// the run sets and clears the marks of the jail on its datasets (an upgrade in progress, a failed rollback, a
+	// suspected root) on every path, a failure in any step and nothing to do included: the status says what they say
+	defer s.syncUpgradeMarks(context.WithoutCancel(ctx), key)
 	if cur, err := s.getByKey(ctx, key); err == nil {
 		if err := s.requireUpgradeRights(ctx, cur); err != nil {
 			return nil, nil, err
@@ -1382,13 +1385,7 @@ func (s *Service) upgradeRun(ctx context.Context, h *OpHandle, project, name, ke
 		return nil, res, err
 	}
 	// the check of the root passed: a finding of an earlier run no longer holds (the lifecycle cleared it)
-	if sus := s.life.Suspected(ctx, key); sus == "" {
-		s.mu.Lock()
-		if e := s.jails[key]; e != nil {
-			e.suspected = ""
-		}
-		s.mu.Unlock()
-	}
+	s.syncUpgradeMarks(ctx, key)
 	if portsWarn != "" && res != nil {
 		res.Warnings = append(res.Warnings, portsWarn)
 	}
@@ -1424,6 +1421,16 @@ func (s *Service) upgradeRun(ctx context.Context, h *OpHandle, project, name, ke
 	s.kick()
 	j, _ = s.getByKey(ctx, key)
 	return ActionResult{Jail: j, Plan: res.Plan, Warnings: res.Warnings, Upgrade: upgradeInfo(res)}, res, nil
+}
+
+// syncUpgradeMarks reads the marks an upgrade keeps on a jail's datasets into the jail's status.
+func (s *Service) syncUpgradeMarks(ctx context.Context, key string) {
+	inc, intr, sus := s.life.UpgradeIncomplete(ctx, key), s.life.UpgradeInterrupted(ctx, key), s.life.Suspected(ctx, key)
+	s.mu.Lock()
+	if e := s.jails[key]; e != nil {
+		e.incomplete, e.interrupted, e.suspected = inc, intr, sus
+	}
+	s.mu.Unlock()
 }
 
 // upgradesInPlace says whether a jail is a FreeBSD jail: the one an in-place upgrade applies to.

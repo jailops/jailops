@@ -17,9 +17,9 @@ type RecoveryOutcome struct {
 	Run    string
 	Action string // one of api.RecoveryRolledBack, RecoveryCompleted, RecoveryDropped, RecoveryNeedsAttention
 	Detail string
-	// onJail: what needs attention is a condition of the jail now (an upgrade cut off in its packages), so the record
-	// leaves the journal and the run can be made again.
-	onJail bool
+	// dropRecord: what needs attention is on the jail now (a condition, a record of its update history), so the
+	// record leaves the journal and the run can be made again.
+	dropRecord bool
 	// earlier: a run of JailOps 0.9.2 (a kind this release does not have, or a jail of its old root layout), which
 	// only 0.9.2 finishes or rolls back.
 	earlier bool
@@ -58,7 +58,7 @@ func (s *Service) recoverInterrupted(ctx context.Context) error {
 				_ = s.d.DB.Operations.Put(ctx, *op)
 			}
 		}
-		if out.Action != api.RecoveryNeedsAttention || out.onJail {
+		if out.Action != api.RecoveryNeedsAttention || out.dropRecord {
 			_ = s.journal.Delete(ctx, rec.ID)
 			s.journal.deleteRequest(rec.ID)
 		}
@@ -142,15 +142,24 @@ func (s *Service) recoverRun(ctx context.Context, rec plan.Record) RecoveryOutco
 			return fail(fmt.Errorf("the upgrade plan cannot be rebuilt"))
 		}
 		o := recover(p, err)
-		if to := s.life.UpgradeInterrupted(ctx, rest); to != "" && o.Action != api.RecoveryDropped {
-			// pkg was changing the base packages: nothing undoes that, and the root may hold packages of two releases.
-			// The jail says so until the upgrade is run again or rolled back (lifecycle.PropUpgradeInterrupted).
-			o.Action, o.onJail = api.RecoveryNeedsAttention, true
-			o.Detail = "the upgrade to " + to + " was cut off while pkg changed the base packages: the root may hold packages of two releases; it is not started at boot until the upgrade is run again or rolled back"
+		if o.Action == api.RecoveryDropped {
+			return o
+		}
+		// nothing undoes pkg: a run that began changing packages is never "rolled back". The jail and its update history
+		// say what is left (lifecycle.PropUpgradeInterrupted while the base part is not done), and the record goes so
+		// that the upgrade can run again.
+		detail := ""
+		if to := s.life.UpgradeInterrupted(ctx, rest); to != "" {
+			detail = "the upgrade to " + to + " was cut off while pkg changed the base packages: the root may hold packages of two releases; it is not started at boot until the upgrade is run again or rolled back"
+		} else if beganChanging(rec) {
+			detail = "the upgrade was cut off after it changed packages (the base, if it changed, is complete and its release recorded): the steps after it did not finish (the ports packages, the health check); run the upgrade again"
+		}
+		if detail != "" {
+			o.Action, o.Detail, o.dropRecord = api.RecoveryNeedsAttention, detail, true
 			project, name := validate.SplitQualified(rest)
 			now := s.now().UTC()
 			s.appendHistory(api.UpdateRecord{ID: "upd-" + s.stamp() + "-" + randHex(3), Jail: name, Project: project, Kind: api.UpdateKindOS, StartedAt: now, FinishedAt: now,
-				Snapshot: lifecycle.UpgradeSnapshot(req.Stamp), To: to, Result: api.UpdateRecoveryNeeded, Error: "interrupted", Note: o.Detail})
+				Snapshot: lifecycle.UpgradeSnapshot(req.Stamp), To: s.life.UpgradeInterrupted(ctx, rest), Result: api.UpdateRecoveryNeeded, Error: "interrupted", Note: detail})
 			return o
 		}
 		if o.Action == api.RecoveryRolledBack {
@@ -301,6 +310,17 @@ func (s *Service) recoverRun(ctx context.Context, rec plan.Record) RecoveryOutco
 	o := fail(fmt.Errorf("unknown run kind %q", kind))
 	o.earlier = true
 	return o
+}
+
+// beganChanging says whether an upgrade run had begun a step that changes packages: the note before pkg's base step,
+// or the ports packages.
+func beganChanging(rec plan.Record) bool {
+	for i, n := range rec.Steps {
+		if n == "note-upgrading" || n == "ports" {
+			return rec.Begun > i
+		}
+	}
+	return false
 }
 
 func boolInt(b bool) int {

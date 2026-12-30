@@ -211,7 +211,8 @@ everything written to the root since. The snapshot is kept for 14 days.
 A failure is reported and left as it is: the jail runs on, and running the upgrade again completes it. Nothing rolls back
 on its own, because a root rolled back under running services kills them. An upgrade cut off in the base packages (also by
 a crash or a power loss) leaves the condition `UpgradeIncomplete` (`Interrupted`) on the jail until the same upgrade
-finishes or a rollback returns the root; meanwhile the jail is not started at boot and no other upgrade runs. Each jail has its own lock: while one
+finishes (the settle step and the record of the release included) or a rollback returns the root; meanwhile the jail is
+not started at boot and no other upgrade runs. A dry run and the update check change nothing. Each jail has its own lock: while one
 operation changes its packages, no other one does. A stopped jail is not upgraded.
 
 Rollback has scopes, and every one needs the jail stopped:

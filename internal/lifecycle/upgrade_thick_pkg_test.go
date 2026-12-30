@@ -165,6 +165,10 @@ func TestThickUpgradeNothingIsPkgsAnswer(t *testing.T) {
 	w.Z.Set(bg, jc, map[string]string{PropUpgradeIncomplete: note})
 	// installed and repository differ, but pkg's dry run (of the copy of the database) says nothing changes
 	w.repo["FreeBSD-runtime"] = w.installed["FreeBSD-runtime"]
+	// a dry run (the update check) changes nothing, the note included
+	if res, err := upgrade(w, api.JailUpgrade{DryRun: true}); err != nil || !res.Nothing || w.S.UpgradeIncomplete(bg, "alpha_web") == "" {
+		t.Fatal("a dry run cleared the note", res, err)
+	}
 	w.F.Reset(0)
 	res, err := upgrade(w, api.JailUpgrade{})
 	if err != nil || !res.Nothing || logIndex(w, "jail stop", 0) >= 0 {
@@ -455,5 +459,134 @@ func TestThickUpgradeInterruptedInThePackages(t *testing.T) {
 	}
 	if got := w.S.UpgradeInterrupted(bg, "alpha_web"); got != "" {
 		t.Fatalf("the rollback keeps the note %q", got)
+	}
+}
+
+// A dry run (and the update check, which is one) never changes anything, also when an interrupted upgrade left the
+// base at its target: it shows what finishing it runs. The real run that finds pkg done does the steps after pkg
+// (settle, the checks) and records the release; the mark goes with that record, at the end.
+func TestThickUpgradeFinishesAfterPkgWasDone(t *testing.T) {
+	w := thickUpgradable(t)
+	w.Z.Set(bg, jc+"/root", map[string]string{PropFreeBSDVersion: "15.0-RELEASE-p2"})
+	// pkg had installed every package when the run was cut off
+	w.installed["FreeBSD-runtime"] = w.repo["FreeBSD-runtime"]
+	w.Z.Set(bg, jc, map[string]string{PropUpgradeInterrupted: "15.0-RELEASE"})
+	before := w.state()
+	w.F.Reset(0)
+	dry, err := upgrade(w, api.JailUpgrade{DryRun: true})
+	if err != nil || dry.Nothing || !dry.Changed || dry.Snapshot != "" {
+		t.Fatalf("the dry run of an upgrade pkg finished: %+v %v", dry, err)
+	}
+	for _, l := range w.F.Log {
+		if strings.HasPrefix(l, "zfs ") || strings.HasPrefix(l, "jail ") {
+			t.Fatalf("a dry run did: %s", l)
+		}
+	}
+	if w.state() != before || w.S.UpgradeInterrupted(bg, "alpha_web") == "" {
+		t.Fatal("a dry run changed something")
+	}
+	p, _, err := w.S.PlanUpgrade(bg, "alpha_web", UpgradeRequest{JailUpgrade: api.JailUpgrade{DryRun: true}, Stamp: "300"})
+	if err != nil || p == nil {
+		t.Fatal(p, err)
+	}
+	if got := strings.Join(p.Names(), " "); !strings.Contains(got, "settle") || !strings.Contains(got, "record-release") || strings.Contains(got, "pkg-upgrade") {
+		t.Fatalf("the plan that finishes it: %s", got)
+	}
+	var inJail []string
+	w.Jails.ExecFn = func(name string, argv []string) ([]byte, error) { inJail = append(inJail, argv[0]); return nil, nil }
+	// pkg on the host reads the repository configuration of the run (FreeBSD: an empty output and exit 1 without it)
+	answer := w.Exec.Handler
+	w.Exec.Handler = func(argv []string) ([]byte, error) {
+		for _, a := range argv {
+			if d, ok := strings.CutPrefix(a, "REPOS_DIR="); ok && slices.Contains(argv, "check") && !w.Files.Dirs[d] {
+				return nil, errors.New("exit status 1")
+			}
+		}
+		return answer(argv)
+	}
+	if _, err := upgrade(w, api.JailUpgrade{}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(inJail, "pwd_mkdb") {
+		t.Fatalf("settle did not run: %v", inJail)
+	}
+	if got := w.Z.PropOrEmpty(jc+"/root", PropFreeBSDVersion); got != "15.0-RELEASE-p3" {
+		t.Fatalf("recorded %q", got)
+	}
+	if w.S.UpgradeInterrupted(bg, "alpha_web") != "" {
+		t.Fatal("the finished upgrade keeps the mark")
+	}
+}
+
+// The mark covers the base part of an upgrade, from the first package change to the step that records the release: a
+// failure or a crash anywhere in it leaves the mark and the old release recorded; one after it (the ports packages, the
+// health check) finds the release recorded and the mark gone.
+func TestThickUpgradeMarkCoversTheBasePart(t *testing.T) {
+	req := UpgradeRequest{Stamp: "300"}
+	w := thickUpgradable(t)
+	p0, _, err := w.S.PlanUpgrade(bg, "alpha_web", req)
+	if err != nil || p0 == nil {
+		t.Fatal(p0, err)
+	}
+	names := p0.Names()
+	first, rec := slices.Index(names, "note-upgrading"), slices.Index(names, "record-release")
+	if first < 0 || rec < slices.Index(names, "verify-sums") {
+		t.Fatalf("plan: %v", names)
+	}
+	for k := 1; k <= len(names); k++ {
+		w := thickUpgradable(t)
+		w.Z.Set(bg, jc+"/root", map[string]string{PropFreeBSDVersion: "15.0-RELEASE-p2"})
+		p, res, err := w.S.PlanUpgrade(bg, "alpha_web", req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// step k is in flight when the daemon dies; the plan up to it ran
+		crash(t, w, "upgrade/alpha_web", p, k)
+		st := res.State
+		rp, _, err := w.S.PlanUpgrade(bg, "alpha_web", UpgradeRequest{Stamp: "300", Resume: &st})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.S.RecoverRun(bg, "upgrade", "alpha_web", rp); err != nil {
+			t.Fatal(err)
+		}
+		// crash runs steps 1..k: the mark is set from note-upgrading on, and record-release ends it
+		ran := k - 1
+		marked := w.S.UpgradeInterrupted(bg, "alpha_web") != ""
+		recorded := w.Z.PropOrEmpty(jc+"/root", PropFreeBSDVersion) == "15.0-RELEASE-p3"
+		if want := ran >= first && ran < rec; marked != want {
+			t.Errorf("crash after %s: marked %v, want %v", names[ran], marked, want)
+		}
+		if want := ran >= rec; recorded != want {
+			t.Errorf("crash after %s: release recorded %v, want %v", names[ran], recorded, want)
+		}
+	}
+	// a failure in the base part keeps the mark; one after it does not
+	for _, tc := range []struct {
+		fail    string
+		marked  bool
+		release string
+	}{{"pwd_mkdb", true, "15.0-RELEASE-p2"}, {"/bin/true", false, "15.0-RELEASE-p3"}} {
+		w := thickUpgradable(t)
+		w.Z.Set(bg, jc+"/root", map[string]string{PropFreeBSDVersion: "15.0-RELEASE-p2"})
+		seen := 0
+		w.Jails.ExecFn = func(name string, argv []string) ([]byte, error) {
+			// the health check runs before the upgrade too: only the one after it fails
+			if argv[0] == tc.fail {
+				if seen++; argv[0] != "/bin/true" || seen > 1 {
+					return []byte("broken"), errors.New("exit 1")
+				}
+			}
+			return nil, nil
+		}
+		if _, err := upgrade(w, api.JailUpgrade{}); err == nil {
+			t.Fatalf("%s: no failure", tc.fail)
+		}
+		if marked := w.S.UpgradeInterrupted(bg, "alpha_web") != ""; marked != tc.marked {
+			t.Errorf("a failure of %s: marked %v", tc.fail, marked)
+		}
+		if got := w.Z.PropOrEmpty(jc+"/root", PropFreeBSDVersion); got != tc.release {
+			t.Errorf("a failure of %s: recorded %q", tc.fail, got)
+		}
 	}
 }

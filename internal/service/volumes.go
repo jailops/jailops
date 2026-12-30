@@ -323,6 +323,10 @@ func (s *Service) CreateVolume(ctx context.Context, in api.VolumeCreate) (api.Op
 				// copy is a journalled run, so that the recovery after a crash takes the half-filled volume away too
 				runID := "fill-volume/" + proj + "_" + name
 				if err := h.Bind(runID, &opRequest{Kind: "fill-volume", Volume: &lifecycle.VolumeRequest{Project: proj, Name: name}}); err != nil {
+					// no copy without its record: the volume made for it goes again
+					if derr := s.dropVolume(context.WithoutCancel(ctx), proj, name); derr != nil {
+						s.log.Warn("volume: the volume of a copy that could not be journalled could not be removed", "volume", name, "project", proj, "err", derr)
+					}
 					return nil, err
 				}
 				var n hostdir.Import

@@ -63,7 +63,7 @@ JailOps itself failed before or while running it (a wrong invocation stays 2). W
 | `render` | every configuration renders | `warn` says which one does not |
 | `db.integrity` | the SQLite database | restore from the latest `VACUUM INTO` copy in `<data_dir>/backups/` |
 | `state.files` | repaired state files at start | `warn`: look at the `.previous` copies under the state directory |
-| `operations.journal` | runs the recovery at the start could not resolve | `fail` per run: its record refuses every new run of that id (a jail made again with the name too). Read the log line `recovered an interrupted run` for it, put the object in order, then remove the record file the hint names. A run of a kind JailOps 0.9.2 had is finished by 0.9.2, as the hint says. `warn`: a journal file that could not be read was moved aside as `.corrupt`; read it, put the run's object in order, remove the file |
+| `operations.journal` | runs the recovery at the start could not resolve | `fail` per run: its record refuses every new run of that id (a jail made again with the name too). Read the log line `recovered an interrupted run` for it, put the object in order, then remove the record file the hint names. A run of a kind JailOps 0.9.2 had is finished by 0.9.2, as the hint says. `warn`: a journal file that could not be read was moved aside as `.corrupt` (`.corrupt.1` and on for a later one of the same run), and the run that met it is refused; read it, put the run's object in order, remove the file. Each finding is a line of its own |
 | `startup.recovery` | operations handled at start | informational |
 | `conf.dir` | the configuration directory | check it equals `conf-dir` of `priv.conf` |
 

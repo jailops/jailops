@@ -617,6 +617,8 @@ func checkBaseRelease(in Input) api.JailAuditCheck {
 	case in.UpgradeInterrupted != "":
 		return found(id, GroupSecurity, api.AuditWarn, "the upgrade to "+in.UpgradeInterrupted+" stopped half-way through the base packages: the root may hold packages of two releases",
 			"finish it with jailops jail upgrade "+in.Jail+" --release "+in.UpgradeInterrupted+" (the jail running), or "+back)
+	case !in.HasPkgDB || len(in.BaseReleases) == 0:
+		return notChecked(id, "the versions of the base packages could not be read (no package database, or pkg gave none)", "")
 	case len(in.BaseReleases) > 1:
 		return found(id, GroupSecurity, api.AuditWarn, "the base packages are of more than one release ("+strings.Join(in.BaseReleases, ", ")+"): an upgrade did not finish",
 			"finish it with jailops jail upgrade "+in.Jail+" --release <the newer release>, or "+back)

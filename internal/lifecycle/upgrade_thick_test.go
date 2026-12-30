@@ -336,7 +336,7 @@ func TestThickUpgradeDryRunChangesNothing(t *testing.T) {
 	for _, s := range p.Steps {
 		names = append(names, s.Name)
 	}
-	want := "prefetch snapshot write-repo-conf pkg-update note-upgrading pkg-upgrade verify-release verify-deps clean-work settle verify-sums restart-pending health-check"
+	want := "prefetch snapshot write-repo-conf pkg-update note-upgrading pkg-upgrade verify-release verify-deps clean-work settle verify-sums record-release restart-pending health-check"
 	if got := strings.Join(names, " "); got != want {
 		t.Fatalf("plan: %s", got)
 	}
