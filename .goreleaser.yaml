@@ -186,6 +186,17 @@ nfpms:
       deb:
         dependencies: [adduser]
 
+# A software bill of materials (CycloneDX JSON, made by syft from the module information Go embeds in every binary) for
+# every archive, attached to the release as ARCHIVE.cdx.json next to it. The Linux packages hold the very binaries of the
+# linux archive with the same name, OS and arch, so its SBOM describes them (syft does not look inside a .deb, .rpm or
+# .apk: it would list only the package). The FreeBSD packages are built from the same tag and hold the same modules as
+# the freebsd archives. release.yml installs a pinned syft; a local `just snapshot` needs syft on PATH.
+sboms:
+  - id: archive
+    artifacts: archive
+    documents: ["{{ .ArtifactName }}.cdx.json"]
+    args: ["$artifact", "--output", "cyclonedx-json=$document"]
+
 checksum:
   name_template: checksums.txt
 

@@ -102,8 +102,9 @@ test-race:
 test-freebsd:
     go test -tags integration ./... -count=1 -run Integration
 
-# A local trial of the release (archives and Linux packages in dist/), publishing nothing.
+# A local trial of the release (archives, Linux packages and the SBOM of every archive in dist/), publishing nothing.
 snapshot: web-all share
+    @command -v syft >/dev/null || { echo "x syft is not on PATH: the release makes an SBOM of every archive with it (docs/ci-supply-chain.md)"; exit 1; }
     goreleaser release --snapshot --clean --skip=before
 
 # Short fuzz run over the parsers.

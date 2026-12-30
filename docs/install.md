@@ -57,6 +57,8 @@ and `/usr/local/etc/pkg/repos/jailops.conf` with `url: "https://pkg.jailops.net/
 `signature_type: "pubkey"`. The packages are built for the FreeBSD 15 ABI only, for amd64 and aarch64, and need FreeBSD
 15.1 or later. The JailOps packages (`jailops`, `jailops-client`, `jailops-backupd`) appear in the repository after each
 release; you can also build from source (`just build-freebsd`) or take the static binaries from the GitHub release archives.
+Every archive of a release comes with its SBOM and its build provenance, which `gh attestation verify` checks
+([what a release publishes](ci-supply-chain.md#what-a-release-publishes-and-how-to-check-it)).
 
 The client package installs shell completion for `jailops` and `jailops-sync` where the shells look for it:
 `/usr/local/share/bash-completion/completions/`, `/usr/local/share/zsh/site-functions/` and

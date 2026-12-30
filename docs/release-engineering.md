@@ -37,7 +37,8 @@ The maintainers' procedure, from a green master to a package a host can install.
    `gh run watch` until CI on master is green.
 3. **The tag and the release.** `just release X` needs the quick gate green on the commit and a full run (the release pull request, the
    nightly run or a manual one) green on the same tree; it says which. Then `gh run watch` on the Release run, and `gh release view vX` lists the
-   assets.
+   assets: an `ARCHIVE.cdx.json` (the SBOM) next to every archive, and `gh attestation verify FILE --repo jailops/jailops` passes
+   on a downloaded asset ([what a release publishes](ci-supply-chain.md#what-a-release-publishes-and-how-to-check-it)).
 4. **jailops-packages is quiet.** `gh run list -w "Build and publish" -L3` shows nothing running and nothing failed, and no
    other bump pull request is open.
 5. **The bump.** `gh workflow run "Check for updates"` and `gh run watch`. In the bump pull request the versions are X, the
