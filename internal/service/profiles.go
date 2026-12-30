@@ -101,6 +101,9 @@ func (s *Service) CreateProfile(ctx context.Context, in api.Profile) (api.Profil
 	if err := s.checkProfilePolicies(proj, in.Metadata.Name, in.Spec); err != nil {
 		return api.Profile{}, err
 	}
+	if err := s.checkProfileSealed(proj, in.Spec); err != nil {
+		return api.Profile{}, err
+	}
 	if err := s.profileAdmin(ctx, in.Spec); err != nil {
 		return api.Profile{}, err
 	}
@@ -155,6 +158,11 @@ func (s *Service) UpdateProfile(ctx context.Context, name string, in api.Profile
 		return api.Profile{}, err
 	}
 	if err := s.checkProfilePolicies(proj, name, in.Spec); err != nil {
+		return api.Profile{}, err
+	}
+	// what readmitProfile would check for each jail follows from this: the jails of a project profile are of its
+	// project, and a host profile's values open in every project
+	if err := s.checkProfileSealed(proj, in.Spec); err != nil {
 		return api.Profile{}, err
 	}
 	if err := s.profileAdmin(ctx, in.Spec); err != nil {

@@ -212,3 +212,27 @@ func TestSecretsCommands(t *testing.T) {
 	contains(t, r.out, "AGE-SECRET-KEY-")
 	contains(t, r.err, "public key: age1")
 }
+
+// "secretref:" starts the stand-in sync puts in place of a secret while it plans: a literal value that starts with it
+// would be taken for one, so the repository may not use it.
+func TestLiteralSecretRefIsRefused(t *testing.T) {
+	for _, v := range []string{"secretref:bar", "secretref:a:b"} {
+		e := secretsFleet(t, true)
+		e.Write("projects/main/jails/app.yaml", `apiVersion: jailops/v1
+kind: Jail
+hosts: [web1]
+metadata:
+  name: app
+spec:
+  image: freebsd-15
+  storage: default
+  network: [{network: internal}]
+  firewall: {policies: [web]}
+  env:
+    FOO: "`+v+`"
+`)
+		r := mustFail(t, run(t, e, "validate"), "env FOO")
+		contains(t, r.all(), "secretref:")
+		mustFail(t, run(t, e, "sync", "--apply"), "env FOO")
+	}
+}

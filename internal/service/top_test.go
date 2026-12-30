@@ -357,6 +357,32 @@ func TestTopNotesStayInTheirProject(t *testing.T) {
 	}
 }
 
+// A failed tool says nothing to a caller who sees no running jail (it would tell that another project runs one), and the
+// error the note points at is in the daemon log at the default level.
+func TestTopToolNoteNeedsAVisibleJail(t *testing.T) {
+	e, s, tools, _ := topEnv(t)
+	makeProject(t, e, "beta")
+	startJail(t, e, s, "beta", dtest.WebJailOn("mail", "lan-beta"))
+	e.Run.On("rctl", []string{"-u", "jail:beta_mail"}, "maxproc=1\nmemoryuse=1\npcpu=1\n")
+	tools.mu.Lock()
+	tools.err["netstat"] = fmt.Errorf("netstat: exit 1")
+	tools.mu.Unlock()
+	f, err := s.Top(as(alphaOnly, ""), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.Jails) != 0 || len(f.Notes) != 0 {
+		t.Fatalf("a caller who sees no jail: %+v", f)
+	}
+	f, err = s.Top(as(globalAdmin, ""), nil)
+	if err != nil || !slices.ContainsFunc(f.Notes, func(n string) bool { return strings.HasPrefix(n, "network counters could not be read") }) {
+		t.Fatalf("a global caller: %q %v", f.Notes, err)
+	}
+	if !strings.Contains(e.Log(), "netstat: exit 1") {
+		t.Fatalf("the error is not in the daemon log:\n%s", e.Log())
+	}
+}
+
 // One sample serves every caller: callers that arrive together wait for the one being taken, and a frame younger
 // than a second is reused; an older one is measured again. Nothing runs between frames.
 func TestTopSharesTheSample(t *testing.T) {

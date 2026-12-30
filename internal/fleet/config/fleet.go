@@ -185,6 +185,10 @@ func (o *Object) Key() Key { return Key{o.Kind, o.Project, o.Name} }
 // shared/secrets.sops.yaml (a name never contains a dot, a path always does).
 const SecretPrefix = "secret:"
 
+// SecretRefPrefix starts the stand-in that sync puts in place of a secret while it plans. A literal env value may not
+// start with it: it would be taken for a stand-in.
+const SecretRefPrefix = "secretref:"
+
 // IsSopsRef reports whether a secret reference (without the prefix) names a
 // value of the SOPS secrets file.
 func IsSopsRef(ref string) bool { return strings.Contains(ref, ".") }

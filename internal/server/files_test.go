@@ -383,3 +383,31 @@ func TestFailedPlainUploadLeavesNoGoroutine(t *testing.T) {
 		t.Fatalf("goroutines before %d, after 500 failed uploads %d; %d in rawPut", before, after, strings.Count(string(buf[:n]), "rawPut"))
 	}
 }
+
+// A plain upload that the helper refuses after it read the header (here: the path is a directory) answers only once the
+// goroutine that feeds the upload has stopped reading the request body: a handler may not leave a reader of its body
+// behind. The client sends no byte of the body, so that goroutine waits in the read of the body when the helper fails.
+func TestFailedPlainUploadStopsReadingTheBody(t *testing.T) {
+	e := seeded(t)
+	mustJail(t, e, "web")
+	jailFile(t, e, "web", "etc/dir/keep", "x")
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	req, _ := http.NewRequest("PUT", e.HTTP.URL+"/api/v1/jails/web/files/etc/dir?project=alpha", pr)
+	req.Header.Set("Authorization", "Bearer "+e.Token(api.PermOperator))
+	req.ContentLength = 10
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	if err != nil {
+		t.Fatalf("no answer while the client sends nothing: %v", err)
+	}
+	buf := make([]byte, 1<<20)
+	n := runtime.Stack(buf, true)
+	left := strings.Count(string(buf[:n]), "rawPut")
+	resp.Body.Close()
+	if resp.StatusCode < 400 {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	if left != 0 {
+		t.Fatalf("the handler answered while %d goroutine(s) still read the upload", left)
+	}
+}

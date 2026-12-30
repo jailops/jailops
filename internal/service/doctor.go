@@ -158,9 +158,9 @@ func (s *Service) doctorState(ctx context.Context, c *checkSet) {
 }
 
 // The integrity check of the database reads all of it, seconds on a large audit log, and doctor is polled by monitors
-// with any role: a result answers doctor for integrityTTL, one check runs at a time (on a connection of its own, so the
-// read pool stays free for the token lookups), and callers that arrive meanwhile wait for it as long as their request
-// may.
+// with any role: the result of a check that ran answers doctor for integrityTTL, one check runs at a time (on a
+// connection of its own, so the read pool stays free for the token lookups), and callers that arrive meanwhile wait for
+// it as long as their request may.
 const (
 	integrityTTL     = 10 * time.Minute
 	integrityTimeout = 10 * time.Minute
@@ -184,7 +184,7 @@ func (s *Service) dbIntegrity(ctx context.Context) (probs []string, ok bool, err
 	st.mu.Lock()
 	if !st.at.IsZero() && s.now().Sub(st.at) < integrityTTL {
 		defer st.mu.Unlock()
-		return st.probs, true, st.err
+		return st.probs, true, nil
 	}
 	if st.inflight == nil {
 		if !s.track() { // the daemon stops: no new check on a database that is being closed
@@ -196,13 +196,27 @@ func (s *Service) dbIntegrity(ctx context.Context) (probs []string, ok bool, err
 		// the check runs for every caller: it does not stop when the caller that started it goes away
 		go func() {
 			defer s.wg.Done()
+			var p []string
+			var e error
+			// the result is handed to the callers that wait whatever happens, a panic included, so a broken check cannot
+			// leave the next doctor call waiting for a run that is gone; only a check that ran is kept for integrityTTL, a
+			// run that failed (a busy database, a timeout) is tried again by the next call
+			defer func() {
+				if r := recover(); r != nil {
+					s.log.Error("the database integrity check panicked", "panic", r)
+					p, e = nil, fmt.Errorf("the integrity check failed: %v", r)
+				}
+				st.mu.Lock()
+				st.probs, st.err, st.inflight = p, e, nil
+				if e == nil {
+					st.at = s.now()
+				}
+				st.mu.Unlock()
+				close(done)
+			}()
 			cctx, cancel := context.WithTimeout(s.baseCtx, integrityTimeout)
-			p, e := dbIntegrityCheck(cctx, s)
-			cancel()
-			st.mu.Lock()
-			st.probs, st.err, st.at, st.inflight = p, e, s.now(), nil
-			st.mu.Unlock()
-			close(done)
+			defer cancel()
+			p, e = dbIntegrityCheck(cctx, s)
 		}()
 	}
 	wait := st.inflight

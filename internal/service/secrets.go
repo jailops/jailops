@@ -21,8 +21,12 @@ import (
 // project when it names api.HostProfileProject (the value of a host profile, which every project may use). The rule
 // holds where a spec is written (admission) and where a value is opened (a process started in the jail).
 
-// maxSealed bounds one opened secret.
+// maxSealed bounds the value of one sealed secret. The project line comes on top of it (maxSealedLine), so a value at
+// the bound still opens when its project is renamed to a longer name.
 const maxSealed = 64 << 10
+
+// maxSealedLine is the longest project line of a sealed plaintext.
+var maxSealedLine = len(api.SealedPlaintext(strings.Repeat("p", api.MaxName), ""))
 
 func isSealed(v string) bool { return strings.HasPrefix(v, api.SealedPrefix) }
 
@@ -44,8 +48,9 @@ func (s *Service) openSealed(v string) ([]byte, error) {
 	if err != nil {
 		return nil, api.Errorf(api.CodeInvalid, "a sealed value was not sealed to this host's recipient")
 	}
-	b, err := io.ReadAll(io.LimitReader(r, maxSealed+1))
-	if err != nil || len(b) > maxSealed {
+	limit := int64(maxSealed + maxSealedLine)
+	b, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil || int64(len(b)) > limit {
 		return nil, api.Errorf(api.CodeInvalid, "a sealed value is unreadable or too large")
 	}
 	return b, nil
@@ -58,6 +63,9 @@ func (s *Service) unsealFor(v, project string) (string, error) {
 		return "", err
 	}
 	named, val, ok := api.ParseSealedPlaintext(b)
+	if ok && len(val) > maxSealed {
+		return "", api.Errorf(api.CodeInvalid, "a sealed value is larger than %d bytes", maxSealed)
+	}
 	if !ok {
 		return "", api.Errorf(api.CodeInvalid, "a sealed value names no project: seal it again for project %q", project).
 			WithHint("the plaintext of a sealed value starts with the line \"jailops-project: " + project + "\"; jailops-sync seals it so")
@@ -73,6 +81,18 @@ func (s *Service) unsealFor(v, project string) (string, error) {
 func sealedErr(k string, err error) error {
 	ae := err.(*api.Error)
 	return api.Errorf(api.CodeInvalid, "env %s: %s", k, ae.Message).WithHint(ae.Hint)
+}
+
+// checkProfileSealed refuses a sealed env value a profile may not give: a host profile serves every project, so its
+// values name "host"; a project profile serves the jails of its project, so its values follow their rule.
+func (s *Service) checkProfileSealed(project string, spec api.ProfileSpec) error {
+	env := map[string]string{}
+	for k, v := range spec.Config {
+		if n, ok := strings.CutPrefix(k, "env."); ok {
+			env[n] = v
+		}
+	}
+	return s.checkSealedEnv(project, env)
 }
 
 // checkSealedEnv refuses, at admission, a sealed value this host could not open for a jail of project.
@@ -181,9 +201,13 @@ func (s *Service) bindStoredSealed(ctx context.Context) {
 		s.log.Info("sealed values of a jail bound to its project", "jail", key)
 	}
 
-	profs, err := s.profKind.listAll()
+	// A jail or a profile that cannot be written now stays as it is and is not tried again: it is named in the log and
+	// refused where it is used. The profiles as a whole must have been read, or nothing is recorded and the next start
+	// walks them again (profiles are written with a sealed-value check, so a later walk binds nothing that was refused).
+	profs, err := profilesToBind(s)
 	if err != nil {
-		s.log.Warn("the sealed values of profiles could not be bound to their projects", "err", err)
+		s.log.Error("the sealed values of profiles could not be bound to their projects; the next start tries again", "err", err)
+		return
 	}
 	for _, o := range profs {
 		where := o.Meta.Project + "/" + o.Meta.Name
@@ -199,7 +223,8 @@ func (s *Service) bindStoredSealed(ctx context.Context) {
 		if !changed {
 			continue
 		}
-		if _, err := s.profKind.p(o.Meta.Project).update(ctx, o.Meta.Name, AnyGeneration, nil, nil, o.Spec); err != nil {
+		// labels and managed_by stay: only the values change
+		if _, err := s.profKind.p(o.Meta.Project).update(ctx, o.Meta.Name, AnyGeneration, o.Meta.Labels, nil, o.Spec); err != nil {
 			s.log.Warn("the sealed values of a profile could not be bound to its project; they are refused until they are sealed again", "profile", where, "err", err)
 			continue
 		}
@@ -230,6 +255,9 @@ func (s *Service) resealFor(v, from, to string) (string, error) {
 	}
 	return sealTo(rcpt, api.SealedPlaintext(to, val))
 }
+
+// profilesToBind lists the profiles of every project for bindStoredSealed (a variable for the tests).
+var profilesToBind = func(s *Service) ([]object[api.ProfileSpec], error) { return s.profKind.listAll() }
 
 // sealTo encrypts a plaintext to a recipient as a sealed env value.
 func sealTo(r age.Recipient, plaintext []byte) (string, error) {

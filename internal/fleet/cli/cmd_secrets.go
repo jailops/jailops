@@ -20,9 +20,11 @@ func (a *app) cmdSecrets() *cobra.Command {
 		Use:   "secrets",
 		Short: "Manage the age-encrypted secrets of the repository",
 		Long: `Secrets live in secrets/<name>.age, encrypted to the age public keys listed in
-secrets/recipients.txt. The repository holds ciphertext only. A jail
-environment value "secret:<name>" is sent to the API sealed, as that
-ciphertext; sync decrypts a secret itself only for host and hub tokens
+secrets/recipients.txt: the keys of the people (or the CI) that run sync,
+not the hosts' keys. The repository holds ciphertext only. Sync decrypts a
+secret in memory when it needs it: a jail environment value "secret:<name>"
+when it applies the jail, sealed then to the key of the host it is sent to,
+for the project of the jail; and the API tokens of hosts and the hub
 (token_secret).
 
 Values for jails can also live in shared/secrets.sops.yaml (SOPS): see

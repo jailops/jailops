@@ -531,6 +531,9 @@ func (f *Fleet) checkJail(o *Object, s api.JailSpec, add func(*Object, string, .
 				add(o, "env %s: secret reference: %v", k, err)
 			}
 		}
+		if strings.HasPrefix(v, SecretRefPrefix) {
+			add(o, "env %s: a value may not start with %q, which sync uses for the secrets it has not sealed yet", k, SecretRefPrefix)
+		}
 	}
 	if len(s.Firewall.Policies) == 0 {
 		warn(o, "jail %s has no firewall policy", o.Name)

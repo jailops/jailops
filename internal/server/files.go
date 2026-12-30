@@ -191,19 +191,28 @@ func (s *Server) handleFilePut(c *rc) error {
 	opts := service.JailFilePutOpts{Mkdir: flag(api.FileQueryMkdir), Preserve: flag(api.FileQueryPreserve)}
 	var in io.Reader
 	dir := p
+	failed := true // until the helper took the whole stream
 	switch a := q.Get(api.FileQueryArchive); a {
 	case api.FileArchiveTar:
 		// the archive has headers and padding on top of its data: the daemon cuts the stream a little above the limit,
 		// the helper counts the data itself
 		in = http.MaxBytesReader(c.w, c.r.Body, max+max/8+1<<20)
 	case "":
-		pr, d, err := s.rawPut(c, p, q.Get(api.FileQueryMode), max)
+		pr, done, d, err := s.rawPut(c, p, q.Get(api.FileQueryMode), max)
 		if err != nil {
 			return err
 		}
-		// the writer of the stream waits for a reader: closing it on every return ends the writer when the put fails
-		// before the helper reads (no such jail, a refused path)
-		defer pr.Close()
+		// the goroutine that feeds the stream reads the request body, which a handler may not leave a reader of: on every
+		// return the handler closes the stream (a writer that waits for the helper stops) and waits for the goroutine.
+		// When the helper stopped before the end of the file, a read of the body that waits for the client is cut first;
+		// a put that succeeded has read the whole body, and the connection stays usable.
+		defer func() {
+			pr.Close()
+			if failed {
+				_ = http.NewResponseController(c.w).SetReadDeadline(time.Now())
+			}
+			<-done
+		}()
 		in, dir = pr, d
 	default:
 		return api.Errorf(api.CodeInvalid, "archive must be %q", api.FileArchiveTar)
@@ -213,29 +222,30 @@ func (s *Server) handleFilePut(c *rc) error {
 	if err != nil {
 		return err
 	}
+	failed = false
 	c.detail = fmt.Sprintf("file put /%s files=%d dirs=%d symlinks=%d bytes=%d", p, st.Files, st.Dirs, st.Symlinks, st.Bytes)
 	c.sync(200, api.JailFileCopy{Files: st.Files, Dirs: st.Dirs, Symlinks: st.Symlinks, Skipped: st.Skipped, Bytes: st.Bytes}, "")
 	return nil
 }
 
 // rawPut turns the body of a plain PUT into a one-entry tar stream for the directory of the path.
-func (s *Server) rawPut(c *rc, p, mode string, max int64) (*io.PipeReader, string, error) {
+func (s *Server) rawPut(c *rc, p, mode string, max int64) (*io.PipeReader, <-chan struct{}, string, error) {
 	if p == "" {
-		return nil, "", api.Errorf(api.CodeInvalid, "name the file to write").WithHint("write below a directory with ?archive=tar")
+		return nil, nil, "", api.Errorf(api.CodeInvalid, "name the file to write").WithHint("write below a directory with ?archive=tar")
 	}
 	n := c.r.ContentLength
 	if n < 0 {
-		return nil, "", api.Errorf(api.CodeInvalid, "a plain upload needs a Content-Length").WithHint("send the length, or upload a tar stream with ?archive=tar")
+		return nil, nil, "", api.Errorf(api.CodeInvalid, "a plain upload needs a Content-Length").WithHint("send the length, or upload a tar stream with ?archive=tar")
 	}
 	if n > max {
-		return nil, "", api.Errorf(api.CodeInvalid, "the file is %d bytes: one transfer carries at most %d", n, max).
+		return nil, nil, "", api.Errorf(api.CodeInvalid, "the file is %d bytes: one transfer carries at most %d", n, max).
 			WithHint("limits.file_copy_bytes of jailopsd.yaml raises it")
 	}
 	perm := int64(0o644)
 	if mode != "" {
 		v, err := strconv.ParseUint(mode, 8, 32)
 		if err != nil || v&^0o777 != 0 {
-			return nil, "", api.Errorf(api.CodeInvalid, "mode %q must be octal permission bits (0644)", mode)
+			return nil, nil, "", api.Errorf(api.CodeInvalid, "mode %q must be octal permission bits (0644)", mode)
 		}
 		perm = int64(v)
 	}
@@ -243,7 +253,9 @@ func (s *Server) rawPut(c *rc, p, mode string, max int64) (*io.PipeReader, strin
 	dir = strings.TrimSuffix(dir, "/")
 	pr, pw := io.Pipe()
 	body := c.r.Body
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		tw := tar.NewWriter(pw)
 		err := tw.WriteHeader(&tar.Header{Name: base, Mode: perm, Size: n, Typeflag: tar.TypeReg, Format: tar.FormatPAX})
 		if err == nil {
@@ -254,5 +266,5 @@ func (s *Server) rawPut(c *rc, p, mode string, max int64) (*io.PipeReader, strin
 		}
 		pw.CloseWithError(err)
 	}()
-	return pr, dir, nil
+	return pr, done, dir, nil
 }

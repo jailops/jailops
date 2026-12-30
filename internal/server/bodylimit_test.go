@@ -10,7 +10,8 @@ import (
 // and each names what bounds it instead: a new route that streams its body has to be added here with that reason.
 func TestEveryRouteBoundsItsBody(t *testing.T) {
 	streamed := map[string]string{
-		// the export file goes to zfs receive as it arrives and is never held; the JSON of ?dry_run=true is cut at MaxBody
+		// the export file is staged under <state dir>/imports, bounded by the free space of that file system and by the
+		// number of imports at once (internal/service xport.go); the JSON of ?dry_run=true is cut at MaxBody
 		"POST /api/v1/jail-imports": "the export file, streamed",
 		// a transfer is cut at limits.file_copy_bytes by the handler
 		"PUT /api/v1/jails/{name}/files/{path...}": "limits.file_copy_bytes",

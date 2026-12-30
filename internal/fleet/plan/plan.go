@@ -586,8 +586,10 @@ func sortedNames(m map[string]*config.Object) []string {
 
 // secretRefPrefix starts the stand-in of a secret in a resolved spec: it holds
 // the reference and a digest of the stored ciphertext, and is replaced by a
-// fresh sealed value only in the spec that is sent (see SealSecrets).
-const secretRefPrefix = "secretref:"
+// fresh sealed value only in the spec that is sent (see SealSecrets). A literal
+// value that starts with it is refused when the repository is checked
+// (config.SecretRefPrefix), so every such value is a stand-in.
+const secretRefPrefix = config.SecretRefPrefix
 
 // resolveSpec returns the spec used to hash and compare. For jails, env values
 // "secret:<name>" (secrets/<name>.age) and "secret:<dotted.path>" (a value of
@@ -653,6 +655,11 @@ func SealSecrets(ctx context.Context, s *Session, c *sdk.Client, project string,
 	env := make(map[string]string, len(js.Env))
 	for k, v := range js.Env {
 		if rest, ok := strings.CutPrefix(v, secretRefPrefix); ok {
+			i := strings.LastIndex(rest, ":")
+			if i <= 0 {
+				return nil, fmt.Errorf("env %s: %q is not a secret stand-in", k, v)
+			}
+			ref := rest[:i]
 			if recipient == "" {
 				info, err := c.Info(ctx)
 				if err != nil {
@@ -662,7 +669,6 @@ func SealSecrets(ctx context.Context, s *Session, c *sdk.Client, project string,
 					return nil, fmt.Errorf("the host publishes no secrets key (secrets_recipient), so it cannot take sealed values")
 				}
 			}
-			ref := rest[:strings.LastIndex(rest, ":")]
 			var plain []byte
 			if config.IsSopsRef(ref) {
 				val, err := s.Store.SopsValue(ref)

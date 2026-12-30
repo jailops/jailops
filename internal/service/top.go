@@ -56,6 +56,9 @@ type topSample struct {
 	// notes are for every caller and hostNotes for a global one. Neither carries the text of an error, which can name
 	// another project's jail or a host path: that goes to the daemon log, and a note says what could not be read.
 	notes, hostNotes []string
+	// netFailed: the network counters could not be read. It is said only to a caller who sees a running jail: to one who
+	// sees none it would tell that another project runs one.
+	netFailed bool
 	// running is the number of running jails, in every project.
 	running int
 	pool    *topPool
@@ -76,6 +79,32 @@ type topState struct {
 	diskAt   time.Time
 	disk     map[string]int64
 	pool     *topPool
+	// warned is when each kind of failure was last logged: a watched host is sampled every second, and a failure
+	// that lasts is logged once a minute
+	warnMu sync.Mutex
+	warned map[string]time.Time
+}
+
+// topWarnEvery is how often one kind of failed reading is logged.
+const topWarnEvery = time.Minute
+
+// topWarn logs a failed reading at warn level, at most once per topWarnEvery for each kind: the note of a frame points
+// operators at the daemon log.
+func (s *Service) topWarn(kind, msg string, args ...any) {
+	st := &s.topSt
+	st.warnMu.Lock()
+	now := s.now()
+	last, seen := st.warned[kind]
+	if seen && now.Sub(last) < topWarnEvery {
+		st.warnMu.Unlock()
+		return
+	}
+	if st.warned == nil {
+		st.warned = map[string]time.Time{}
+	}
+	st.warned[kind] = now
+	st.warnMu.Unlock()
+	s.log.Warn(msg, args...)
 }
 
 // Top answers the live usage of the running jails the caller may see (the selected project, or every project the
@@ -224,7 +253,7 @@ func (s *Service) takeTopSample(ctx context.Context) *topSample {
 			}
 			if err != nil {
 				raw.unread = true
-				s.log.Debug("top: the usage of a jail could not be read", "jail", en.key, "err", err)
+				s.topWarn("jail", "top: the usage of a jail could not be read", "jail", en.key, "err", err)
 			}
 		}()
 	}
@@ -243,8 +272,8 @@ func (s *Service) takeTopSample(ctx context.Context) *topSample {
 		out, err := s.d.HostExec(nctx, "netstat", "-ibnW", "-f", "link")
 		cancel()
 		if err != nil {
-			s.log.Debug("top: netstat failed", "err", err)
-			smp.notes = append(smp.notes, "network counters could not be read (netstat failed; the daemon log has the error)")
+			s.topWarn("netstat", "top: netstat failed", "err", err)
+			smp.netFailed = true
 		} else {
 			ifs := top.ParseNetstat(string(out))
 			for _, en := range list {
@@ -305,7 +334,7 @@ func (s *Service) takeTopSample(ctx context.Context) *topSample {
 		if h, perr := top.ParseSysctl(string(out), smp.at); perr == nil {
 			smp.host, smp.haveH = h, true
 		} else if err != nil {
-			s.log.Debug("top: sysctl failed", "err", err)
+			s.topWarn("sysctl", "top: sysctl failed", "err", err)
 			smp.hostNotes = append(smp.hostNotes, "the host numbers could not be read (sysctl failed; the daemon log has the error)")
 		}
 	}
@@ -359,6 +388,9 @@ func (s *Service) topFrame(cur, prev *topSample, host bool, visible func(project
 		f.Jails = append(f.Jails, j)
 	}
 	f.Notes = append(f.Notes, cur.notes...)
+	if cur.netFailed && len(f.Jails) > 0 {
+		f.Notes = append(f.Notes, "network counters could not be read (netstat failed; the daemon log has the error)")
+	}
 	if len(unread) > 0 {
 		f.Notes = append(f.Notes, fmt.Sprintf("cpu and memory could not be read for %d jail(s): %s", len(unread), strings.Join(unread, ", ")))
 	}

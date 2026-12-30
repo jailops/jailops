@@ -2,6 +2,7 @@ package service_test
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -60,5 +61,42 @@ func TestDoctorSharesOneIntegrityCheck(t *testing.T) {
 	}
 	if n := runs.Load(); n != 1 {
 		t.Fatalf("%d integrity checks for six doctor calls", n)
+	}
+}
+
+// A check that failed to run (a busy database, a timeout, a panic) answers the calls that waited for it and is not kept:
+// the next doctor call runs a new one.
+func TestDoctorDoesNotKeepAFailedIntegrityRun(t *testing.T) {
+	e := dtest.New(t, dtest.Options{})
+	e.Seed()
+	s := e.D.Service()
+	var runs atomic.Int32
+	defer service.SetDBIntegrityCheck(func(ctx context.Context) ([]string, error) {
+		switch runs.Add(1) {
+		case 1:
+			return nil, errors.New("database is locked")
+		case 2:
+			panic("the check broke")
+		}
+		return nil, nil
+	})()
+	reader := service.Actor{Name: "mon", Kind: "token", Perm: api.PermReadonly, Global: true}
+	integrity := func() api.DoctorStatus {
+		ctx, cancel := context.WithTimeout(as(reader, ""), 5*time.Second)
+		defer cancel()
+		for _, c := range s.Doctor(ctx).Checks {
+			if c.Name == "db.integrity" {
+				return c.Status
+			}
+		}
+		return ""
+	}
+	for i, want := range []api.DoctorStatus{api.DoctorFail, api.DoctorFail, api.DoctorOK, api.DoctorOK} {
+		if got := integrity(); got != want {
+			t.Fatalf("call %d: db.integrity %q, want %q", i+1, got, want)
+		}
+	}
+	if n := runs.Load(); n != 3 {
+		t.Fatalf("%d runs, want 3 (the success is kept)", n)
 	}
 }
