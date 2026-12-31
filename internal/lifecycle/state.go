@@ -96,6 +96,20 @@ func (s *Service) RecoverRun(ctx context.Context, op, jail string, p *plan.Plan)
 	return s.executor().Recover(ctx, op+"/"+jail, p)
 }
 
+// JailExists says whether the datasets of a jail are there.
+func (s *Service) JailExists(ctx context.Context, name string) (bool, error) {
+	if err := validName("jail", name); err != nil {
+		return false, err
+	}
+	return s.ZFS.Exists(ctx, s.Cfg.at(name).containerDS())
+}
+
+// FinishRun completes an interrupted run of op on jail whose plan only goes forward; p must be rebuilt with the same
+// inputs (including the Stamp and the Resume state) as the interrupted run.
+func (s *Service) FinishRun(ctx context.Context, op, jail string, p *plan.Plan) (bool, error) {
+	return s.executor().Finish(ctx, op+"/"+jail, p)
+}
+
 func validName(kind, n string) error {
 	if !nameRe.MatchString(n) {
 		return api.Errorf(api.CodeInvalid, "%s name %q must match %s", kind, n, nameRe)

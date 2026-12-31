@@ -43,6 +43,11 @@ type Input struct {
 	Vulns VulnAudit
 	// BaseUpdates is what the last update check of the jail said of its base packages.
 	BaseUpdates BaseUpdates
+	// BaseReleases are the releases (major.minor) the installed base packages are of, sorted.
+	BaseReleases []string
+	// UpgradeInterrupted is the release an upgrade of the jail went to that stopped half-way through the base packages
+	// ("" for none).
+	UpgradeInterrupted string
 	// Params are the jail parameters of the jail.conf JailOps renders for the jail (ParseJailConf).
 	Params JailParams
 	// DevfsOwn is the devfs ruleset JailOps makes for the jail's devices (0 when the jail names none: the stock
@@ -114,6 +119,7 @@ func Evaluate(in Input, suggest bool) []api.JailAuditCheck {
 		checkKmodsRepo(in),
 		checkVulns(in),
 		checkBaseUpdates(in),
+		checkBaseRelease(in),
 		checkChecksums(in),
 		checkSSHD(in),
 		checkEnforceStatfs(in),
@@ -600,6 +606,24 @@ func checkBaseUpdates(in Input) api.JailAuditCheck {
 		return notChecked(id, "the update check of "+when+" did not look at the base: "+b.Err, "jailops jail upgrade "+in.Jail+" --dry-run")
 	}
 	return pass(id, GroupSecurity, "the update check of "+when+" found no newer base packages")
+}
+
+// checkBaseRelease: the base of a jail is one release. Packages of two are what an upgrade that stopped half-way
+// leaves (a failure, a kill, a power loss while pkg ran): binaries of one release on libraries of another.
+func checkBaseRelease(in Input) api.JailAuditCheck {
+	const id = "base.release"
+	back := "jailops jail rollback " + in.Jail + " --confirm-data-loss returns the root to the snapshot taken before the upgrade (the jail stopped)"
+	switch {
+	case in.UpgradeInterrupted != "":
+		return found(id, GroupSecurity, api.AuditWarn, "the upgrade to "+in.UpgradeInterrupted+" stopped half-way through the base packages: the root may hold packages of two releases",
+			"finish it with jailops jail upgrade "+in.Jail+" --release "+in.UpgradeInterrupted+" (the jail running), or "+back)
+	case !in.HasPkgDB || len(in.BaseReleases) == 0:
+		return notChecked(id, "the versions of the base packages could not be read (no package database, or pkg gave none)", "")
+	case len(in.BaseReleases) > 1:
+		return found(id, GroupSecurity, api.AuditWarn, "the base packages are of more than one release ("+strings.Join(in.BaseReleases, ", ")+"): an upgrade did not finish",
+			"finish it with jailops jail upgrade "+in.Jail+" --release <the newer release>, or "+back)
+	}
+	return pass(id, GroupSecurity, "the base packages are of one release")
 }
 
 func checkEnforceStatfs(in Input) api.JailAuditCheck {

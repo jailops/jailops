@@ -39,7 +39,7 @@ var Conditions = []ConditionSpec{
 	{"Jail", "Limits", []string{"NotEnforced"}},
 	{"Jail", "Ready", []string{"Invalid", "Running", "Stopped"}},
 	{"Jail", "ShellSetup", []string{"Failed", ShellInstalling}},
-	{"Jail", "UpgradeIncomplete", []string{"RollbackFailed"}},
+	{"Jail", "UpgradeIncomplete", []string{"Interrupted", "RollbackFailed"}},
 	{"Jail", "SuspectedCompromised", []string{"PreflightFinding"}},
 	{"Jail", ConditionUnsupportedLayout, []string{"EarlierRelease"}},
 	{"Network", "NDPFlood", []string{"Flooded"}},

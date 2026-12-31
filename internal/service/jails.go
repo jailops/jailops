@@ -51,7 +51,8 @@ func (s *Service) RefreshJails(ctx context.Context) error {
 		if j.Spec.Storage == "" {
 			j.Spec.Storage = f.Storage.Name
 		}
-		m[f.Key] = &jailEntry{jail: j, problems: r.Problems, locked: r.Locked, incomplete: s.life.UpgradeIncomplete(ctx, f.Key), suspected: s.life.Suspected(ctx, f.Key), unsupported: r.UnsupportedLayout}
+		m[f.Key] = &jailEntry{jail: j, problems: r.Problems, locked: r.Locked, incomplete: s.life.UpgradeIncomplete(ctx, f.Key), interrupted: s.life.UpgradeInterrupted(ctx, f.Key),
+			suspected: s.life.Suspected(ctx, f.Key), unsupported: r.UnsupportedLayout}
 		if r.UnsupportedLayout {
 			s.log.Warn("jail has a root layout this release does not support: it does not start; a running one can be stopped, and it can be deleted", "jail", f.Key)
 		}
@@ -74,9 +75,9 @@ func (s *Service) refreshJail(ctx context.Context, key string) error {
 			j.Spec.Storage = si.Name
 		}
 	}
-	inc, sus := s.life.UpgradeIncomplete(ctx, key), s.life.Suspected(ctx, key)
+	inc, intr, sus := s.life.UpgradeIncomplete(ctx, key), s.life.UpgradeInterrupted(ctx, key), s.life.Suspected(ctx, key)
 	s.mu.Lock()
-	s.jails[key] = &jailEntry{jail: j, problems: r.Problems, locked: r.Locked, incomplete: inc, suspected: sus, unsupported: r.UnsupportedLayout}
+	s.jails[key] = &jailEntry{jail: j, problems: r.Problems, locked: r.Locked, incomplete: inc, interrupted: intr, suspected: sus, unsupported: r.UnsupportedLayout}
 	s.mu.Unlock()
 	s.unplace(key)
 	return nil
@@ -180,6 +181,10 @@ func (s *Service) view(ctx context.Context, e *jailEntry, running map[string]int
 	if e.incomplete != "" {
 		st.Conditions = append(st.Conditions, api.Condition{Type: "UpgradeIncomplete", Status: api.ConditionTrue, Reason: "RollbackFailed", Since: s.now().UTC(),
 			Message: e.incomplete + "; recover it with `jailops jail rollback " + j.Metadata.Name + " --project " + j.Metadata.Project + " --confirm-data-loss`"})
+	}
+	if e.interrupted != "" {
+		st.Conditions = append(st.Conditions, api.Condition{Type: "UpgradeIncomplete", Status: api.ConditionTrue, Reason: "Interrupted", Since: s.now().UTC(),
+			Message: interruptedMessage(j.Metadata.Name, j.Metadata.Project, e.interrupted)})
 	}
 	if e.suspected != "" {
 		st.Conditions = append(st.Conditions, api.Condition{Type: "SuspectedCompromised", Status: api.ConditionTrue, Reason: "PreflightFinding", Since: s.now().UTC(),
@@ -886,6 +891,7 @@ func (s *Service) JailAction(ctx context.Context, name string, a api.JailAction)
 
 // StartJail starts a jail synchronously the way an operator's start does. The
 // reconciler uses it for autostart; key is the project-qualified jail key.
+// A jail whose upgrade was cut off in its base packages is not started: its root may hold packages of two releases.
 func (s *Service) StartJail(ctx context.Context, key string) error {
 	unlock, err := s.locks.lockPatient(ctx, "autostart "+key, jailLock(key), anchorLock(key))
 	if err != nil {
@@ -893,6 +899,9 @@ func (s *Service) StartJail(ctx context.Context, key string) error {
 	}
 	defer unlock()
 	project, name := validate.SplitQualified(key)
+	if to := s.life.UpgradeInterrupted(ctx, key); to != "" {
+		return api.Errorf(api.CodePreconditionFailed, "jail %s: %s", name, interruptedMessage(name, project, to))
+	}
 	err = s.life.StartJail(ctx, key)
 	if api.IsCode(err, api.CodeLocked) {
 		// Skipped, not failed: the unlock starts it (volkeys.go).
@@ -918,7 +927,7 @@ func (s *Service) StartJail(ctx context.Context, key string) error {
 }
 
 // Housekeeping does the periodic chores: it destroys root.old datasets whose
-// retention has passed. Jails with a running operation are skipped.
+// retention has passed, and the snapshots of exports that a crash cut off. Jails with a running operation are skipped.
 func (s *Service) Housekeeping(ctx context.Context) {
 	if s.life == nil {
 		return
@@ -938,7 +947,37 @@ func (s *Service) Housekeeping(ctx context.Context) {
 		}
 		unlock()
 	}
+	// an export holds the lock of its jail, but a volume shared with another jail is not under that lock: a day is
+	// longer than an export takes
+	s.sweepExportSnapshots(ctx, exportSnapshotAge)
 	s.PruneTrust(ctx)
+}
+
+// exportSnapshotAge is the age from which the housekeeping takes an export snapshot for one a crash left.
+const exportSnapshotAge = 24 * time.Hour
+
+// sweepExportSnapshots removes the export snapshots older than age of every jail that no operation holds
+// (lifecycle.SweepExportSnapshots).
+func (s *Service) sweepExportSnapshots(ctx context.Context, age time.Duration) {
+	if s.life == nil {
+		return
+	}
+	s.mu.RLock()
+	names := sortedKeys(s.jails)
+	s.mu.RUnlock()
+	for _, n := range names {
+		unlock, err := s.locks.tryLock("housekeeping export snapshots "+n, jailLock(n)) // daemon work: an operation waits for it (lockPatient)
+		if err != nil {
+			continue
+		}
+		gone, err := s.life.SweepExportSnapshots(ctx, n, age)
+		unlock()
+		if err != nil {
+			s.log.Warn("removing the snapshots of a cut off export failed", "jail", n, "err", err)
+		} else if len(gone) > 0 {
+			s.log.Info("removed the snapshots of a cut off export", "jail", n, "snapshots", strings.Join(gone, " "))
+		}
+	}
 }
 
 // TryLock and IsLocked let the reconciler share the lock set.
@@ -1318,6 +1357,9 @@ func (s *Service) upgradeRecorded(ctx context.Context, h *OpHandle, project, nam
 // upgradeRun plans, journals and runs an in-place upgrade, and returns what the plan was for, also when the run fails.
 // The caller holds the jail and anchor locks.
 func (s *Service) upgradeRun(ctx context.Context, h *OpHandle, project, name, key string, up api.JailUpgrade, req lifecycle.UpgradeRequest) (any, *lifecycle.UpgradeResult, error) {
+	// the run sets and clears the marks of the jail on its datasets (an upgrade in progress, a failed rollback, a
+	// suspected root) on every path, a failure in any step and nothing to do included: the status says what they say
+	defer s.syncUpgradeMarks(context.WithoutCancel(ctx), key)
 	if cur, err := s.getByKey(ctx, key); err == nil {
 		if err := s.requireUpgradeRights(ctx, cur); err != nil {
 			return nil, nil, err
@@ -1343,13 +1385,7 @@ func (s *Service) upgradeRun(ctx context.Context, h *OpHandle, project, name, ke
 		return nil, res, err
 	}
 	// the check of the root passed: a finding of an earlier run no longer holds (the lifecycle cleared it)
-	if sus := s.life.Suspected(ctx, key); sus == "" {
-		s.mu.Lock()
-		if e := s.jails[key]; e != nil {
-			e.suspected = ""
-		}
-		s.mu.Unlock()
-	}
+	s.syncUpgradeMarks(ctx, key)
 	if portsWarn != "" && res != nil {
 		res.Warnings = append(res.Warnings, portsWarn)
 	}
@@ -1385,6 +1421,16 @@ func (s *Service) upgradeRun(ctx context.Context, h *OpHandle, project, name, ke
 	s.kick()
 	j, _ = s.getByKey(ctx, key)
 	return ActionResult{Jail: j, Plan: res.Plan, Warnings: res.Warnings, Upgrade: upgradeInfo(res)}, res, nil
+}
+
+// syncUpgradeMarks reads the marks an upgrade keeps on a jail's datasets into the jail's status.
+func (s *Service) syncUpgradeMarks(ctx context.Context, key string) {
+	inc, intr, sus := s.life.UpgradeIncomplete(ctx, key), s.life.UpgradeInterrupted(ctx, key), s.life.Suspected(ctx, key)
+	s.mu.Lock()
+	if e := s.jails[key]; e != nil {
+		e.incomplete, e.interrupted, e.suspected = inc, intr, sus
+	}
+	s.mu.Unlock()
 }
 
 // upgradesInPlace says whether a jail is a FreeBSD jail: the one an in-place upgrade applies to.
@@ -1646,6 +1692,14 @@ func (s *Service) noteSuspected(ctx context.Context, project, name, key string, 
 func unsupportedLayoutMessage(name string) string {
 	return lifecycle.UnsupportedLayoutMessage(name) + "; it was made by an earlier release: create a new jail and move its data over, " +
 		"or convert it with `jailops jail convert " + name + " --layout thick` on that earlier release before upgrading the host"
+}
+
+// interruptedMessage says what an upgrade cut off in the base packages of a jail left, and the ways back: the rollback
+// to the snapshot the upgrade took (the jail stopped), or the same upgrade again (the jail running).
+func interruptedMessage(name, project, to string) string {
+	return "the upgrade to " + to + " was cut off while pkg changed the base packages, so the root may hold packages of two releases, and the jail is not started at boot; " +
+		"return it to the snapshot taken before the upgrade with `jailops jail rollback " + name + " --project " + project + " --confirm-data-loss` (the jail stopped), " +
+		"or finish the upgrade with `jailops jail upgrade " + name + " --project " + project + " --release " + to + "` (the jail running)"
 }
 
 // hasUnsupportedLayout says whether the jail of key has the root layout of JailOps 0.9.2 and before.

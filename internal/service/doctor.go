@@ -130,28 +130,50 @@ func (s *Service) doctorState(ctx context.Context, c *checkSet) {
 		}
 		// a run that the recovery at the start could not resolve keeps its record: it is not "in flight", it waits for
 		// the operator
-		stuck := map[string]string{}
+		stuck := map[string]RecoveryOutcome{}
 		for _, o := range s.Recovered() {
 			if o.Action == api.RecoveryNeedsAttention {
-				stuck[o.Run] = "see the daemon log, \"recovered an interrupted run\" for this run" // the detail holds host paths and command text: it stays in the log
+				stuck[o.Run] = o
 			}
 		}
-		var attention []string
+		var attention []RecoveryOutcome
 		inflight := 0
 		for _, r := range recs {
-			if d, ok := stuck[r.ID]; ok {
-				attention = append(attention, r.ID+" ("+d+")")
-			} else if r.State != plan.StateFailed {
+			if r.State == plan.StateFailed {
+				continue // named below as a rollback that did not complete
+			}
+			if o, ok := stuck[r.ID]; ok {
+				attention = append(attention, o)
+			} else {
 				inflight++
 			}
 		}
+		// each finding is a line of its own: none hides another
+		found := false
 		if len(bad) > 0 {
+			found = true
 			c.add("operations.journal", api.DoctorFail, "a rollback did not complete for: "+strings.Join(bad, ", "), "inspect the datasets of these jails, then remove the journal record")
-		} else if len(attention) > 0 {
-			c.add("operations.journal", api.DoctorFail, "the recovery after the last start could not resolve: "+strings.Join(attention, "; "), "a run of JailOps 0.9.2 (a convert, upgrade or rollback of a jail of its old root layout) is finished or rolled back by 0.9.2 only: reinstall 0.9.2, start it once so it recovers the run, check jailops doctor there, then upgrade again; do not destroy datasets of the jail meanwhile (its data may be in root.old or root.new)")
-		} else if inflight > 0 {
+		}
+		// the detail holds host paths and command text: it stays in the log
+		for _, o := range attention {
+			found = true
+			msg := "the recovery after the last start could not resolve " + o.Run + " (the daemon log has why, \"recovered an interrupted run\" for this run)"
+			if o.earlier {
+				c.add("operations.journal", api.DoctorFail, msg, "a run of JailOps 0.9.2 (a convert, upgrade or rollback of a jail of its old root layout) is finished or rolled back by 0.9.2 only: reinstall 0.9.2, start it once so it recovers the run, check jailops doctor there, then upgrade again; do not destroy datasets of the jail meanwhile (its data may be in root.old or root.new)")
+				continue
+			}
+			c.add("operations.journal", api.DoctorFail, msg, "the record refuses every new run of "+o.Run+" until it goes: put the object of the run in order by hand as the log line says, then remove "+s.journal.path(o.Run, ".json"))
+		}
+		if corrupt := s.journal.corruptFiles(); len(corrupt) > 0 {
+			found = true
+			c.add("operations.journal", api.DoctorWarn, "journal records that could not be read were moved aside, and the runs they were for were not recovered: "+strings.Join(corrupt, ", "),
+				"read them in "+s.journal.dir+" (each names a run and its steps), put the jail or object of the run in order by hand, then remove the file")
+		}
+		switch {
+		case found:
+		case inflight > 0:
 			c.add("operations.journal", api.DoctorOK, "operations are in flight", "")
-		} else {
+		default:
 			c.add("operations.journal", api.DoctorOK, "no interrupted operations", "")
 		}
 	}
@@ -1056,14 +1078,20 @@ func (s *Service) doctorOldRuns(ctx context.Context, c *checkSet) {
 	}
 }
 
-// doctorUpgradeState reports the jails whose upgrade failed and whose plan could not undo one of its steps: the root
-// may be between the old and the new state until someone rolls it back (the next successful upgrade or rollback clears it).
+// doctorUpgradeState reports the jails whose upgrade stopped half-way through the base packages, and those whose upgrade
+// failed and whose plan could not undo one of its steps: the root may be between the old and the new state until someone
+// rolls it back or finishes the upgrade.
 func (s *Service) doctorUpgradeState(c *checkSet) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	bad := 0
 	for _, k := range sortedKeys(s.jails) {
 		e := s.jails[k]
+		if e.interrupted != "" {
+			bad++
+			c.add("jail.upgrade_state", api.DoctorFail, fmt.Sprintf("jail %s/%s: %s", e.jail.Metadata.Project, e.jail.Metadata.Name, interruptedMessage(e.jail.Metadata.Name, e.jail.Metadata.Project, e.interrupted)),
+				fmt.Sprintf("jailops stop %s --project %s, then jailops jail rollback %s --project %s --confirm-data-loss", e.jail.Metadata.Name, e.jail.Metadata.Project, e.jail.Metadata.Name, e.jail.Metadata.Project))
+		}
 		if e.incomplete == "" {
 			continue
 		}
@@ -1072,7 +1100,7 @@ func (s *Service) doctorUpgradeState(c *checkSet) {
 			fmt.Sprintf("jailops stop %s --project %s, then jailops jail rollback %s --project %s --confirm-data-loss", e.jail.Metadata.Name, e.jail.Metadata.Project, e.jail.Metadata.Name, e.jail.Metadata.Project))
 	}
 	if bad == 0 {
-		c.add("jail.upgrade_state", api.DoctorOK, "no jail has an upgrade whose undo did not finish", "")
+		c.add("jail.upgrade_state", api.DoctorOK, "no jail has an upgrade that did not finish", "")
 	}
 	// the preflight detection of an upgrade: a root prepared against host-side pkg is an indicator of a compromised jail
 	for _, k := range sortedKeys(s.jails) {

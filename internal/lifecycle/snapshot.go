@@ -54,6 +54,10 @@ func (s *Service) snapshotSet(ctx context.Context, st *jailState, snapName, comm
 		names[i] = d + "@" + snapName
 	}
 	props := map[string]string{PropGen: fmt.Sprint(st.Gen), PropImage: st.Image}
+	// the release the root is at: a rollback to the snapshot records it again (recordReleaseStep)
+	if v := s.prop(ctx, st.Root, PropFreeBSDVersion); v != "" {
+		props[PropFreeBSDVersion] = v
+	}
 	if comment != "" {
 		props[PropComment] = comment
 	}

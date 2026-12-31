@@ -3,6 +3,7 @@ package lifecycle
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -158,6 +159,14 @@ func (s *Service) rollbackData(ctx context.Context, st *jailState, req RollbackO
 		pl.Add(plan.Step{Name: "rollback-" + d[strings.LastIndex(d, "/")+1:], Describe: fmt.Sprintf("zfs rollback -r %s@%s", d, snap),
 			Do: func(ctx context.Context) error { return z.Rollback(ctx, d+"@"+snap, req.DestroyNewer) }})
 	}
+	// the root went back: its release is the snapshot's, as with the root scope
+	if slices.Contains(rolled, st.Root) {
+		release, err := z.Get(ctx, st.Root+"@"+snap, PropFreeBSDVersion)
+		if err != nil {
+			return res, err
+		}
+		pl.Add(s.recordReleaseStep(st, release))
+	}
 	res.Plan = pl.Describe()
 	if dryRun {
 		return res, nil
@@ -166,6 +175,36 @@ func (s *Service) rollbackData(ctx context.Context, st *jailState, req RollbackO
 		return res, err
 	}
 	return res, nil
+}
+
+// recordReleaseStep is the step of every rollback that returns a jail's root to a snapshot: the release recorded on the
+// root decides every later upgrade (planThickUpgrade), so it must be the one the snapshot holds (release, read before
+// the rollback; a snapshot that records none leaves no record, and the next upgrade reads the root), or a patch upgrade
+// is refused and --release compares with a release the root does not have. The root is the snapshot's again, so the
+// marks of an upgrade that did not finish go with it.
+func (s *Service) recordReleaseStep(st *jailState, release string) plan.Step {
+	z := s.ZFS
+	desc := "zfs set " + PropFreeBSDVersion + "=" + release + " " + st.Root + "  (the release in the snapshot)"
+	if release == "" {
+		desc = "zfs inherit " + PropFreeBSDVersion + " " + st.Root + "  (the snapshot records no release: the next upgrade reads the root)"
+	}
+	desc += "; zfs inherit " + PropUpgradeInterrupted + " and " + PropUpgradeIncomplete + " " + st.Container
+	return plan.Step{Name: "record-release", Describe: desc,
+		Do: func(ctx context.Context) error {
+			var err error
+			if release == "" {
+				err = z.Inherit(ctx, st.Root, PropFreeBSDVersion)
+			} else {
+				err = z.Set(ctx, st.Root, map[string]string{PropFreeBSDVersion: release})
+			}
+			if err != nil {
+				return err
+			}
+			if err := z.Inherit(ctx, st.Container, PropUpgradeInterrupted); err != nil {
+				return err
+			}
+			return z.Inherit(ctx, st.Container, PropUpgradeIncomplete)
+		}}
 }
 
 func rootIf(c bool, root string) []string {
@@ -206,19 +245,8 @@ func (s *Service) rollbackThick(ctx context.Context, st *jailState, req Rollback
 	if dryRun {
 		return res, nil
 	}
-	// the release is the one of the snapshot again: recorded on the snapshot by the upgrade (the snapshot is used up by
-	// the rollback, so it is read first); a snapshot of an older version does not say, and the root is read
-	was := ""
-	if info.Snapshot != "" {
-		was = s.prop(ctx, st.Root+"@"+info.Snapshot, PropFreeBSDVersion)
-	}
 	if err := s.run(ctx, "rollback", st.Name, p); err != nil {
 		return res, err
-	}
-	if was != "" {
-		_ = s.ZFS.Set(context.WithoutCancel(ctx), st.Root, map[string]string{PropFreeBSDVersion: was})
-	} else {
-		s.recordInstalledRelease(ctx, st.Name)
 	}
 	s.FinishSwitch(ctx, st.Name, ur)
 	return res, nil
@@ -282,6 +310,18 @@ func (s *Service) planThickRollback(ctx context.Context, st *jailState, req Roll
 	}
 	info.Snapshot, ur.Snapshot = snap, snap
 	rootSnap := st.Root + "@" + snap
+	// the release the root is at in the snapshot, as the upgrade recorded it there: the root holds it again after the
+	// rollback. Read before anything changes, because the snapshot is used up; a resumed run whose snapshot is gone
+	// recorded it already (the snapshot goes last, and record-release is not run again). Any other failure to read it
+	// fails the plan: a guess would record the wrong release.
+	release := ""
+	if have, err := z.Exists(ctx, rootSnap); err != nil {
+		return nil, ur, info, err
+	} else if have || resume == nil {
+		if release, err = z.Get(ctx, rootSnap, PropFreeBSDVersion); err != nil {
+			return nil, ur, info, err
+		}
+	}
 	wasRunning := false
 	if info.Later, err = s.laterSnapshots(ctx, st.Root, snap); err != nil {
 		return nil, ur, info, err
@@ -338,6 +378,7 @@ func (s *Service) planThickRollback(ctx context.Context, st *jailState, req Roll
 	pl := plan.New("rollback-jail " + name)
 	pl.Add(plan.Step{Name: "rollback-root", Describe: fmt.Sprintf("zfs rollback %s%s  (what was written to the root since is lost%s)", map[bool]string{true: "-r ", false: ""}[len(later) > 0], rootSnap, laterNote(later)),
 		Do: func(ctx context.Context) error { return z.Rollback(ctx, rootSnap, len(later) > 0) }})
+	pl.Add(s.recordReleaseStep(st, release))
 	all := st.all()
 	// best effort: the root is restored, so a snapshot that stays is no reason to fail (the retention removes the used
 	// one, it keeps its cleanup mark). The used snapshot goes from every dataset of the jail (it is one name across

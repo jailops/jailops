@@ -14,8 +14,9 @@ import (
 // jail.conf is the one JailOps renders.
 func freshJail() Input {
 	return Input{
-		Jail:   "web",
-		Prompt: api.PromptDefault,
+		Jail:         "web",
+		BaseReleases: []string{"15.1"},
+		Prompt:       api.PromptDefault,
 		Facts: Facts{
 			Accounts:   Accounts{Read: true, Root: PassLocked, Toor: PassLocked, RootShell: "/bin/sh"},
 			ShrcPrompt: true,
@@ -134,7 +135,7 @@ func worstJail() Input {
 			"/etc/pkg/FreeBSD.conf":                 "FreeBSD-ports: { url: \"pkg+https://pkg.FreeBSD.org/${ABI}/quarterly\" }\nFreeBSD-base: { url: \"pkg+https://pkg.FreeBSD.org/x\", enabled: yes }\nFreeBSD-ports-kmods: { url: \"pkg+https://pkg.FreeBSD.org/x\", enabled: yes }\n",
 			"/usr/local/etc/pkg/repos/FreeBSD.conf": "FreeBSD-ports: { url: \"http://mirror.example.org/x\" }\n",
 		}},
-		HasPkgDB: true, Running: true, Hostname: "web", Addresses: []string{"10.0.0.5"}, Shell: "/bin/sh",
+		HasPkgDB: true, Running: true, Hostname: "web", Addresses: []string{"10.0.0.5"}, Shell: "/bin/sh", BaseReleases: []string{"15.1", "15.2"},
 		Vulns:       VulnAudit{DBDays: 2, Packages: []VulnPackage{{Name: "sudo", Version: "1.9.1", IDs: []string{"CVE-1", "CVE-2", "CVE-3", "CVE-4", "CVE-5", "CVE-6"}}}},
 		BaseUpdates: BaseUpdates{Checked: true, At: time.Now(), Pending: "3 newer base packages"},
 		Params:      JailParams{Read: true, EnforceStatfs: 1, SecureLevel: &sl, Allow: []string{"mount", "mount.zfs"}, DevfsRuleset: 7},
@@ -147,7 +148,7 @@ func TestEveryFindingHasAFixAndOnlySecurityIsCritical(t *testing.T) {
 	want := map[string]api.JailAuditResult{"root.links": api.AuditCritical, "accounts.uid0": api.AuditCritical, "accounts.passwords": api.AuditWarn,
 		"files.setid": api.AuditWarn, "files.sticky_bit": api.AuditWarn, "files.world_writable": api.AuditWarn, "files.unowned": api.AuditWarn,
 		"pkg.repositories": api.AuditWarn, "pkg.base_repository": api.AuditWarn, "pkg.kmods_repository": api.AuditWarn, "pkg.vulnerabilities": api.AuditWarn, "base.updates": api.AuditWarn,
-		"base.checksums": api.AuditWarn, "sshd.config": api.AuditWarn, "jail.enforce_statfs": api.AuditWarn, "processes.root": api.AuditWarn,
+		"base.release": api.AuditWarn, "base.checksums": api.AuditWarn, "sshd.config": api.AuditWarn, "jail.enforce_statfs": api.AuditWarn, "processes.root": api.AuditWarn,
 		"accounts.root_locked": api.AuditInfo, "periodic.world_kernel": api.AuditInfo, "periodic.output": api.AuditInfo, "cron.jitter": api.AuditInfo,
 		"rc.conf": api.AuditInfo, "shell.prompt": api.AuditInfo, "hosts.block": api.AuditInfo, "volumes.nosuid": api.AuditInfo,
 		"disk.limit": api.AuditInfo, "jail.securelevel": api.AuditInfo, "jail.allow": api.AuditInfo, "jail.devfs_ruleset": api.AuditInfo}
@@ -433,5 +434,35 @@ func TestShellPromptOfAnUnmanagedJail(t *testing.T) {
 	in.Facts.ShrcPrompt = false
 	if c := results(in, true)["shell.prompt"]; c.Result != api.AuditPass || strings.Contains(c.Detail, "with the JailOps prompt") {
 		t.Fatalf("%+v", c)
+	}
+}
+
+// A base of two releases is what an upgrade that stopped half-way through the packages leaves: the audit names it, and
+// so it does for the jail JailOps knows such an upgrade of, whatever the packages say.
+func TestBaseRelease(t *testing.T) {
+	in := freshJail()
+	in.BaseReleases = []string{"15.1"}
+	if c := results(in, false)["base.release"]; c.Result != api.AuditPass {
+		t.Fatalf("one release: %+v", c)
+	}
+	// nothing read is no pass: a root without a package database, or a query that gave nothing
+	for _, tc := range []struct {
+		db   bool
+		rels []string
+	}{{false, []string{"15.1"}}, {true, nil}} {
+		in.HasPkgDB, in.BaseReleases = tc.db, tc.rels
+		if c := results(in, false)["base.release"]; c.Result != api.AuditInfo || !strings.HasPrefix(c.Detail, "not checked") {
+			t.Fatalf("db %v, releases %v: %+v", tc.db, tc.rels, c)
+		}
+	}
+	in.HasPkgDB = true
+	in.BaseReleases = []string{"15.1", "15.2"}
+	if c := results(in, false)["base.release"]; c.Result != api.AuditWarn || !strings.Contains(c.Detail, "15.1, 15.2") || !strings.Contains(c.Fix, "jailops jail rollback web") {
+		t.Fatalf("two releases: %+v", c)
+	}
+	in.BaseReleases = []string{"15.1"}
+	in.UpgradeInterrupted = "15.2-RELEASE"
+	if c := results(in, false)["base.release"]; c.Result != api.AuditWarn || !strings.Contains(c.Detail, "15.2-RELEASE") || !strings.Contains(c.Fix, "--release 15.2-RELEASE") {
+		t.Fatalf("an interrupted upgrade: %+v", c)
 	}
 }

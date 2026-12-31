@@ -389,9 +389,10 @@ console's volume dialog has the same field, "Copy files from a directory of the 
   A volume is data, not a place for programs that run with another user's rights.
 - **Plain volumes only.** Not with `--path` (the directory itself) and not with `--encrypted`; to fill an encrypted volume,
   attach it and the data to one jail and copy inside.
-- **It ends whole or not at all.** The directory is checked first, before the volume exists. When the copy fails (disk
-  full, the daemon stops), the volume is removed again, so a half-filled one is never left. If the daemon itself dies in the
-  middle, the volume may stay; delete it and run the copy again.
+- **It ends whole or not at all.** A half-filled volume looks like a complete one, so none is ever left. The directory is
+  checked first, before the volume exists. When the copy fails (disk full, the daemon stops), the volume is removed again.
+  The copy is a journalled run: when the daemon dies or the host loses power in the middle, the next start removes the
+  volume (the interrupted operation says `rolled_back`). Run the copy again.
 
 ## What is backed up
 

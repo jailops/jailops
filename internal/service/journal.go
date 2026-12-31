@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
@@ -22,7 +23,11 @@ import (
 type fileJournal struct {
 	dir string
 	mu  sync.Mutex
+	log *slog.Logger
 }
+
+// corruptExt is what an unreadable record file is renamed to: out of the journal, kept for a person to read.
+const corruptExt = ".corrupt"
 
 func newFileJournal(dir string) (*fileJournal, error) {
 	if dir == "" {
@@ -93,7 +98,11 @@ func (j *fileJournal) Get(_ context.Context, id string) (plan.Record, bool, erro
 		return r, false, err
 	}
 	if err := json.Unmarshal(b, &r); err != nil {
-		return r, false, fmt.Errorf("journal %s: %w", id, err)
+		// moved aside, and still an error: a run of this id is refused, not started as if no run were open
+		if qerr := j.quarantine(j.path(id, ".json"), err); qerr != nil {
+			return r, false, qerr
+		}
+		return r, false, fmt.Errorf("journal record %s could not be read and was moved aside: %w", id, err)
 	}
 	return r, true, nil
 }
@@ -119,18 +128,58 @@ func (j *fileJournal) List(_ context.Context) ([]plan.Record, error) {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
 			continue
 		}
-		b, err := os.ReadFile(filepath.Join(j.dir, e.Name()))
+		p := filepath.Join(j.dir, e.Name())
+		b, err := os.ReadFile(p)
 		if err != nil {
 			return nil, err
 		}
 		var r plan.Record
 		if err := json.Unmarshal(b, &r); err != nil {
-			return nil, fmt.Errorf("journal %s: %w", e.Name(), err)
+			// one damaged file does not hide the others: the recovery of every other run and the checks of a rename
+			// read the list
+			if qerr := j.quarantine(p, err); qerr != nil {
+				return nil, qerr
+			}
+			continue
 		}
 		out = append(out, r)
 	}
 	sort.Slice(out, func(a, b int) bool { return out[a].ID < out[b].ID })
 	return out, nil
+}
+
+// quarantine moves a record file that does not parse (file system damage, a hand edit) out of the journal, keeping it
+// next to it for a person, and logs it; the doctor names it (corruptFiles). The caller holds j.mu.
+func (j *fileJournal) quarantine(p string, cause error) error {
+	// a name no earlier file of the same run took: none is overwritten
+	to := p + corruptExt
+	for n := 1; ; n++ {
+		if _, err := os.Lstat(to); errors.Is(err, os.ErrNotExist) {
+			break
+		}
+		to = fmt.Sprintf("%s%s.%d", p, corruptExt, n)
+	}
+	if err := os.Rename(p, to); err != nil {
+		return fmt.Errorf("journal %s: %v; moving it aside: %w", filepath.Base(p), cause, err)
+	}
+	if j.log != nil {
+		j.log.Error("a journal record cannot be read and was moved aside: the run it was for is not recovered", "file", to, "err", cause)
+	}
+	return nil
+}
+
+// corruptFiles lists the record files quarantine moved aside.
+func (j *fileJournal) corruptFiles() []string {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	ents, _ := os.ReadDir(j.dir)
+	var out []string
+	for _, e := range ents {
+		if strings.HasSuffix(e.Name(), corruptExt) || strings.Contains(e.Name(), corruptExt+".") {
+			out = append(out, e.Name())
+		}
+	}
+	return out
 }
 
 // opRequest is what must survive a crash to rebuild a plan: the inputs that

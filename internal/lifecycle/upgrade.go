@@ -46,6 +46,8 @@ type SwitchState struct {
 	// steps.
 	BaseChange bool `json:"base_change,omitempty"`
 	PortsStep  bool `json:"ports_step,omitempty"`
+	// Finishing: the plan finishes an interrupted upgrade whose packages pkg had installed (the steps after pkg).
+	Finishing bool `json:"finishing,omitempty"`
 }
 
 // UpgradeResult is the outcome of an upgrade (or a root rollback).
@@ -115,9 +117,9 @@ func (s *Service) UpgradeJail(ctx context.Context, name string, req UpgradeReque
 	return *res, nil
 }
 
-// FinishSwitch is the best-effort work after a successful upgrade or root rollback: the incomplete mark is cleared
-// and the release the upgrade installed is recorded. A caller that runs the plan itself must call it after the plan
-// succeeds.
+// FinishSwitch is the best-effort work after a successful upgrade or root rollback: the note of a failed rollback is
+// cleared. The release is recorded inside the plans (record-release). A caller that runs the plan itself must call it
+// after the plan succeeds.
 func (s *Service) FinishSwitch(ctx context.Context, name string, res *UpgradeResult) {
 	st, err := s.observe(ctx, name)
 	if err != nil {
@@ -125,10 +127,6 @@ func (s *Service) FinishSwitch(ctx context.Context, name string, res *UpgradeRes
 		return
 	}
 	s.clearUpgradeIncomplete(ctx, st.Container)
-	if res.InstalledAfter != "" {
-		// the release a jail is at is the one its upgrade installed, read before the jail ran again
-		_ = s.ZFS.Set(context.WithoutCancel(ctx), st.Root, map[string]string{PropFreeBSDVersion: res.InstalledAfter})
-	}
 }
 
 // PlanUpgrade runs the pre-flight checks and builds the plan of an in-place upgrade (upgrade_thick.go). The plan is
