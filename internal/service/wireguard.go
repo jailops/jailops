@@ -456,8 +456,8 @@ func (s *Service) DeleteWireGuard(ctx context.Context, name string, expect int64
 	if err != nil {
 		return err
 	}
-	if expect != AnyGeneration && expect != o.Meta.Generation {
-		return api.Errorf(api.CodePreconditionFailed, "wireguard %q changed: current generation is %d", name, o.Meta.Generation)
+	if err := checkPrecondition(ctx, "wireguard", name, o.Meta, expect); err != nil {
+		return err
 	}
 	if s.d.WG != nil {
 		if err := s.d.WG.WGRemove(ctx, wireguard.RemoveReq{Name: name, Iface: o.Spec.Interface, Purge: true}); err != nil {

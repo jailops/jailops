@@ -574,6 +574,9 @@ func (s *Service) UpdateStorage(ctx context.Context, name string, in api.Storage
 		return api.Storage{}, err
 	}
 	defer unlock()
+	if err := checkPrecondition(ctx, "storage", name, old.Meta, expect); err != nil {
+		return api.Storage{}, err
+	}
 	if in.Spec.Compression != old.Spec.Compression && s.d.ZClient != nil {
 		if in.Spec.Compression == "" {
 			err = s.d.ZClient.Inherit(ctx, in.Spec.Dataset, "compression")

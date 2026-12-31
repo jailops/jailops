@@ -148,7 +148,15 @@ func TestJailRollbackConfirmation(t *testing.T) {
 	h := newHarness(t)
 	h.seed()
 	tr := h.transcript()
-	tr.ok("jail", "create", "web", "--image", "freebsd-15", "--network", "lan", "--storage", "default")
+	// a jail without a delegated dataset has nothing a data rollback could roll back: refused before any question
+	tr.ok("jail", "create", "plain", "--image", "freebsd-15", "--network", "lan", "--storage", "default")
+	tr.ok("jail", "snapshot", "create", "plain", "s1")
+	sent := len(h.mutations())
+	_, errs, code := tr.do("plain\n", "jail", "rollback", "plain", "--scope", "data", "--snapshot", "s1")
+	if code != 2 || !strings.Contains(errs, "no delegated dataset") || strings.Contains(errs, "Type the name") || len(h.mutations()) != sent {
+		t.Fatalf("data rollback without a delegated dataset: %d %q", code, errs)
+	}
+	tr.ok("jail", "create", "web", "--image", "freebsd-15", "--network", "lan", "--storage", "default", "--zfs-delegation")
 	tr.ok("jail", "snapshot", "create", "web", "good")
 	tr.ok("jail", "snapshot", "create", "web", "newer")
 	h.srv.SetSnapshotWritten("main", "web", "good", 1536*1024)
@@ -164,7 +172,7 @@ func TestJailRollbackConfirmation(t *testing.T) {
 	}
 
 	// No answer available: refuses and exits with the usage code.
-	_, errs, code := tr.do("", "jail", "rollback", "web", "--scope", "data", "--snapshot", "good")
+	_, errs, code = tr.do("", "jail", "rollback", "web", "--scope", "data", "--snapshot", "good")
 	if code != 2 || rolled() || !strings.Contains(errs, "--confirm-data-loss") {
 		t.Fatalf("no answer: code %d rolled %v: %s", code, rolled(), errs)
 	}

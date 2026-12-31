@@ -458,6 +458,9 @@ func (s *Service) UpdateVolume(ctx context.Context, name string, in api.Volume, 
 	if err != nil {
 		return api.Volume{}, err
 	}
+	if err := checkPrecondition(ctx, "volume", name, old.Meta, expect); err != nil {
+		return api.Volume{}, err
+	}
 	spec, si, _, err := s.checkVolumeSpec(p, name, in.Spec)
 	if err != nil {
 		return api.Volume{}, err
@@ -540,8 +543,8 @@ func (s *Service) DeleteVolume(ctx context.Context, name string, expect int64) (
 	if err != nil {
 		return api.Operation{}, err
 	}
-	if expect != AnyGeneration && expect != o.Meta.Generation {
-		return api.Operation{}, api.Errorf(api.CodePreconditionFailed, "volume %q changed: current generation is %d", name, o.Meta.Generation)
+	if err := checkPrecondition(ctx, "volume", name, o.Meta, expect); err != nil {
+		return api.Operation{}, err
 	}
 	if err := s.refuseAttached(proj, name, "detach it before it is deleted"); err != nil {
 		return api.Operation{}, err

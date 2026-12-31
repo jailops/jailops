@@ -250,15 +250,18 @@ func TestSnapshotsRollbackUpgrade(t *testing.T) {
 	if len(names) != 2 {
 		t.Fatalf("%v", names)
 	}
-	// Data rollback without confirmation is refused before an operation exists.
+	// A data rollback of a jail without a delegated dataset has nothing to roll back: refused before the question.
 	_, err = e.Admin.Jails().Rollback(c, "web", api.JailRollback{Scope: api.RollbackData, Snapshot: as.Metadata.Name})
+	wantCode(t, err, api.CodeInvalid)
+	// A rollback that loses data, unconfirmed, is refused before an operation exists.
+	_, err = e.Admin.Jails().Rollback(c, "web", api.JailRollback{Scope: api.RollbackAll, Snapshot: as.Metadata.Name})
 	wantCode(t, err, api.CodeDataLoss)
-	rb, err := e.Admin.Jails().Rollback(c, "web", api.JailRollback{Scope: api.RollbackData, Snapshot: as.Metadata.Name, ConfirmDataLoss: true})
+	rb, err := e.Admin.Jails().Rollback(c, "web", api.JailRollback{Scope: api.RollbackAll, Snapshot: as.Metadata.Name, ConfirmDataLoss: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := rb.Wait(c); err != nil {
-		t.Fatalf("data rollback: %v\n%s", err, e.Log())
+		t.Fatalf("rollback: %v\n%s", err, e.Log())
 	}
 	// Root rollback has no upgrade to return to.
 	rb, _ = e.Admin.Jails().Rollback(c, "web", api.JailRollback{})

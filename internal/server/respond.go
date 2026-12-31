@@ -77,7 +77,7 @@ func (c *rc) fail(err error) {
 	writeJSON(c.w, st, api.Response{Type: api.ResponseError, Status: "Failure", StatusCode: st, Error: ae})
 }
 
-// decode reads one JSON value from the body, strictly (strictjson.go).
+// decode reads one JSON value from the body, strictly (api.CheckStrict).
 func (c *rc) decode(v any) error {
 	if err := c.jsonBody(); err != nil {
 		return err
@@ -105,7 +105,7 @@ func (c *rc) decodeBody(v any, optional bool) error {
 	if optional && len(bytes.TrimSpace(data)) == 0 {
 		return nil
 	}
-	if err := checkStrict(data, v); err != nil {
+	if err := api.CheckStrict(data, v); err != nil {
 		return api.Errorf(api.CodeInvalid, "invalid request body: %v", err)
 	}
 	if err := json.Unmarshal(data, v); err != nil {
@@ -127,7 +127,7 @@ func (c *rc) decodePatch(typ any) (map[string]any, error) {
 		}
 		return nil, api.Errorf(api.CodeInvalid, "invalid request body: %v", err)
 	}
-	if err := checkStrict(data, typ); err != nil {
+	if err := api.CheckStrict(data, typ); err != nil {
 		return nil, api.Errorf(api.CodeInvalid, "invalid request body: %v", err)
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))

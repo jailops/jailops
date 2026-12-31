@@ -1,4 +1,4 @@
-package server
+package api
 
 import (
 	"bytes"
@@ -18,9 +18,12 @@ import (
 // it back) is ignored. Maps (labels, configuration keys, merge patches)
 // take any key, and values with their own decoding (json.RawMessage, custom unmarshalers) are not looked into.
 
-// checkStrict walks the JSON in data along the type of v and reports the first member that would be dropped or
+// The daemon reads every request body with CheckStrict, and sdk/fake does the same, so a program tested against the fake
+// is refused there for the same body a host refuses.
+
+// CheckStrict walks the JSON in data along the type of v and reports the first member that would be dropped or
 // guessed.
-func checkStrict(data []byte, v any) error {
+func CheckStrict(data []byte, v any) error {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
 	if err := walkValue(dec, reflect.TypeOf(v), "", 0); err != nil {

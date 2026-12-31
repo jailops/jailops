@@ -2,6 +2,9 @@ package server_test
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"sort"
 	"strings"
@@ -116,6 +119,76 @@ func TestFakeAndDaemonKeepAMandatoryPolicy(t *testing.T) {
 		setMandatory()
 		if err := pols.Delete(ctx, "base"); err != nil {
 			t.Errorf("%s: a policy that is no longer mandatory stays: %v", side, err)
+		}
+	}
+}
+
+// A program tested against the fake must not be refused by a host for a request the fake took: the fake reads bodies
+// with the daemon's strict decoder (api.CheckStrict) and runs the daemon's checks of every object (the name rule, the
+// labels, the comment), so the same raw request gets the same error code from both.
+func TestFakeRefusesTheRequestsTheDaemonRefuses(t *testing.T) {
+	daemon := dtest.New(t, dtest.Options{})
+	srv := fake.New(fake.WithToken("admin"))
+	ts := httptest.NewServer(srv)
+	t.Cleanup(func() { ts.Close(); srv.Close() })
+	sides := []struct{ name, url, token string }{
+		{"daemon", daemon.HTTP.URL, daemon.Token(api.PermAdmin)},
+		{"fake", ts.URL, "admin"},
+	}
+	send := func(t *testing.T, url, token, method, path, body string) (int, api.Code) {
+		t.Helper()
+		req, err := http.NewRequest(method, url+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var r api.Response
+		_ = json.NewDecoder(resp.Body).Decode(&r)
+		if r.Error != nil {
+			return resp.StatusCode, r.Error.Code
+		}
+		return resp.StatusCode, ""
+	}
+	labels := make([]string, api.MaxLabels+1)
+	for i := range labels {
+		labels[i] = fmt.Sprintf(`"k%d":"v"`, i)
+	}
+	cases := []struct{ what, method, path, body string }{
+		{"a valid project", "POST", "/api/v1/projects", `{"metadata":{"name":"good"},"spec":{}}`},
+		{"an unknown member", "POST", "/api/v1/projects", `{"metadata":{"name":"p1"},"spec":{"bogus":1}}`},
+		{"a member with other cases", "POST", "/api/v1/projects", `{"Metadata":{"name":"p2"},"spec":{}}`},
+		{"a member twice", "POST", "/api/v1/projects", `{"metadata":{"name":"p3","name":"p3"},"spec":{}}`},
+		{"data after the value", "POST", "/api/v1/projects", `{"metadata":{"name":"p4"},"spec":{}} {}`},
+		{"an underscore in a name", "POST", "/api/v1/projects", `{"metadata":{"name":"my_proj"},"spec":{}}`},
+		{"a name that starts with a digit", "POST", "/api/v1/projects", `{"metadata":{"name":"1proj"},"spec":{}}`},
+		{"a name of 100 characters", "POST", "/api/v1/projects", `{"metadata":{"name":"` + strings.Repeat("a", 100) + `"},"spec":{}}`},
+		{"too many labels", "POST", "/api/v1/projects", `{"metadata":{"name":"p5","labels":{` + strings.Join(labels, ",") + `}},"spec":{}}`},
+		{"ESC in a label value", "POST", "/api/v1/projects", `{"metadata":{"name":"p6","labels":{"k":"a\u001bb"}},"spec":{}}`},
+		{"ESC in a comment", "POST", "/api/v1/projects", `{"metadata":{"name":"p7"},"spec":{"comment":"a\u001bb"}}`},
+		{"an unknown member in a patch", "PATCH", "/api/v1/projects/good", `{"spec":{"bogus":1}}`},
+		{"ESC in a patched comment", "PATCH", "/api/v1/projects/good", `{"spec":{"comment":"a\u001bb"}}`},
+		{"a valid patch", "PATCH", "/api/v1/projects/good", `{"spec":{"comment":"the shop"}}`},
+	}
+	for _, c := range cases {
+		var got [2]api.Code
+		var status [2]int
+		for i, sd := range sides {
+			status[i], got[i] = send(t, sd.url, sd.token, c.method, c.path, c.body)
+		}
+		if got[0] != got[1] {
+			t.Errorf("%s: the daemon answers %d %q, the fake %d %q", c.what, status[0], got[0], status[1], got[1])
+		}
+		if strings.HasPrefix(c.what, "a valid") && got[0] != "" {
+			t.Errorf("%s: refused: %q", c.what, got[0])
+		}
+		if !strings.HasPrefix(c.what, "a valid") && got[0] == "" {
+			t.Errorf("%s: the daemon took it", c.what)
 		}
 	}
 }

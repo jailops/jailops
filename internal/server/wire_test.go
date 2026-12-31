@@ -273,4 +273,5 @@ func compactJSON(s string) string {
 func (w *wire) check(name string) {
 	w.t.Helper()
 	wireCheck(w.t, name, w.out.String())
+	wireShapeCheck(w.t, name, w.out.String())
 }

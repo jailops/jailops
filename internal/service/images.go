@@ -295,8 +295,12 @@ func (s *Service) DeleteImage(ctx context.Context, name string, expect int64) er
 		return err
 	}
 	defer unlock()
-	if !s.imgKind.exists(name) {
-		return notFound("image", name)
+	o, err := s.imgKind.get(name)
+	if err != nil {
+		return err
+	}
+	if err := checkPrecondition(ctx, "image", name, o.Meta, expect); err != nil {
+		return err
 	}
 	for _, m := range s.imageManagers() {
 		o, err := m.Observe(ctx, name)

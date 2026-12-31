@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -152,11 +153,19 @@ func (a *app) runExec(ctx context.Context, jail string, argv []string, o execOpt
 	if err != nil {
 		return err
 	}
+	if code < 0 {
+		return errSessionCut
+	}
 	if code != 0 {
 		return &exitError{code: code}
 	}
 	return nil
 }
+
+// errSessionCut is a session the daemon ended before the command finished (limits.exec_max, limits.exec_idle, a revoked
+// credential): the wire says -1. The command did not run to its end, so it is a failure of JailOps (ExitNotRun), not a
+// status of the command.
+var errSessionCut = errors.New("the daemon ended the session before the command finished")
 
 // runConsole opens a console session (the HTTP protocol of the web console)
 // and attaches the local terminal to it.
@@ -213,6 +222,9 @@ func (a *app) runConsole(ctx context.Context, jail string, o execOpts) error {
 	if err != nil {
 		return err
 	}
+	if code < 0 {
+		return errSessionCut
+	}
 	if code != 0 {
 		return &exitError{code: code}
 	}
@@ -261,8 +273,9 @@ each jail is printed line by line with [jail] in front, standard output on
 standard output and standard error on standard error, with control characters
 replaced; standard input is not forwarded and there is no pseudo-terminal. A summary
 line says how many jails are ok, failed or skipped. The exit status is 0 when
-every command exited 0; otherwise the highest exit status of a command, or 1 when
-a jail could not run it (it does not exist, it is not running, the session failed).
+every command exited 0; otherwise the highest status of the jails that failed: the
+command's own, or 125 when JailOps could not run it to its end there (the jail does
+not exist or is not running, the session failed or the daemon ended it).
 A stopped jail that a selector matched is skipped with a note; a stopped jail that is
 named is a failure.`,
 		Example: `jailops exec nginx -- ls -l /var/log

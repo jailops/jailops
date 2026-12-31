@@ -35,6 +35,8 @@ var allowedImports = map[string]bool{
 var allowedInTests = map[string]bool{
 	modulePath + "/sdk/fake":     true,
 	modulePath + "/internal/cli": true,
+	// the shape of the machine output for the freeze (pure: paths and types of a decoded document)
+	modulePath + "/internal/jsonshape": true,
 }
 
 func isStd(path string) bool {

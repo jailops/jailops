@@ -1182,7 +1182,8 @@ func (s *Service) RollbackJail(ctx context.Context, name string, rb api.JailRoll
 	if err != nil {
 		return api.Operation{}, err
 	}
-	if _, err := s.getByKey(ctx, key); err != nil {
+	j, err := s.getByKey(ctx, key)
+	if err != nil {
 		return api.Operation{}, err
 	}
 	switch rb.Scope {
@@ -1195,6 +1196,9 @@ func (s *Service) RollbackJail(ctx context.Context, name string, rb api.JailRoll
 	if rb.Scope == api.RollbackRoot && rb.Snapshot != "" {
 		return api.Operation{}, invalid("scope root goes back to the snapshot of the latest upgrade and takes no snapshot name").
 			WithHint("name a snapshot with scope data or all")
+	}
+	if rb.Scope == api.RollbackData && !j.Spec.Delegate {
+		return api.Operation{}, lifecycle.NoDelegatedDataset(name)
 	}
 	if rb.Scope != api.RollbackRoot && !rb.ConfirmDataLoss {
 		return api.Operation{}, api.Errorf(api.CodeDataLoss, "scope %q discards data written since the snapshot", rb.Scope).

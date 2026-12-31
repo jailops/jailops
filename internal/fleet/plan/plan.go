@@ -166,9 +166,40 @@ func Compute(ctx context.Context, s *Session, opt Options) *Plan {
 		p.Items = append(p.Items, items...)
 		p.Recipes = append(p.Recipes, recipes...)
 	}
+	p.Errors = append(p.Errors, sameMachine(ctx, s, p)...)
 	p.ProjectHosts = projectHosts(s.Fleet, p)
 	_ = s.Checks.Save() // only a memory: a plan that cannot write it looks again next time
 	return p
+}
+
+// sameMachine fails every planned host that answers with the host identity of another host entry of the repository. The
+// objects this fleet owns on a machine are pruned against what the repository declares for one host name: one machine
+// under two names (a copied host directory, an alias) would lose, on a prune for one name, everything declared for the
+// other. The hosts outside the plan are asked too, since a plan for one host prunes that one machine.
+func sameMachine(ctx context.Context, s *Session, p *Plan) []HostError {
+	if len(p.HostUUIDs) == 0 {
+		return nil
+	}
+	byID := map[string][]string{}
+	for _, h := range s.Fleet.HostNames() {
+		id, ok := p.HostUUIDs[h]
+		if !ok && !slices.Contains(p.Hosts, h) {
+			id, _ = s.HostUUID(ctx, h) // a host that cannot be asked cannot be told apart, and is not planned either
+		}
+		if id != "" {
+			byID[id] = append(byID[id], h)
+		}
+	}
+	var out []HostError
+	for _, h := range p.Hosts {
+		names := byID[p.HostUUIDs[h]]
+		if len(names) < 2 {
+			continue
+		}
+		out = append(out, HostError{h, fmt.Errorf("hosts %s are one machine (host identity %s): a prune for one would delete what the repository declares for the other; keep one host entry for the machine",
+			strings.Join(names, " and "), p.HostUUIDs[h])})
+	}
+	return out
 }
 
 func projectHosts(f *config.Fleet, p *Plan) []ProjectHost {

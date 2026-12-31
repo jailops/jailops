@@ -41,10 +41,9 @@ func TestRollbackRefusesARunningJail(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := w.state()
-	for _, scope := range []api.RollbackScope{api.RollbackData, api.RollbackAll} {
-		_, err := rollback(w, RollbackOptions{JailRollback: api.JailRollback{Scope: scope, Snapshot: "s1", ConfirmDataLoss: true}})
-		wantCode(t, err, api.CodePreconditionFailed)
-	}
+	// the jail has no delegated dataset, so scope data is refused as invalid (TestRollbackDataLeavesTheRoot)
+	_, err := rollback(w, RollbackOptions{JailRollback: api.JailRollback{Scope: api.RollbackAll, Snapshot: "s1", ConfirmDataLoss: true}})
+	wantCode(t, err, api.CodePreconditionFailed)
 	if w.state() != before || !w.Jails.IsUp("alpha_web") {
 		t.Fatal("a refused rollback changed the jail")
 	}
@@ -106,12 +105,15 @@ func TestRollbackAllReturnsTheRootToASnapshot(t *testing.T) {
 	}
 }
 
-// Scope data restores the dataset the jail manages itself: a jail without one has nothing to roll back, and its root
-// is not touched.
+// Scope data restores the dataset the jail manages itself: a jail without one has nothing to roll back, so it is refused
+// (a success would say something was rolled back), and its root is not touched.
 func TestRollbackDataLeavesTheRoot(t *testing.T) {
 	w := snapWorld(t)
-	if _, err := rollback(w, RollbackOptions{JailRollback: api.JailRollback{Scope: api.RollbackData, Snapshot: "s1", ConfirmDataLoss: true}}); err != nil {
-		t.Fatal(err)
+	before := w.state()
+	_, err := rollback(w, RollbackOptions{JailRollback: api.JailRollback{Scope: api.RollbackData, Snapshot: "s1", ConfirmDataLoss: true}})
+	wantCode(t, err, api.CodeInvalid)
+	if w.state() != before {
+		t.Fatal("a refused data rollback changed the pool")
 	}
 	if v, _ := w.Z.ReadFile(jc+"/root", "/home/a"); v != "version-two" {
 		t.Fatalf("a data rollback touched the root: %q", v)

@@ -6,7 +6,9 @@ example without FreeBSD), with a hint on the next line when there is one. `jailo
 3 auth, 4 not found, 5 conflict, 6 unsupported, 7 internal. `jailops firewall test` adds two: 0 the connection would pass, 9 it would be
 blocked, 8 the test cannot say. `jailops jail audit` adds one: 10 the audit found something critical. `jailops exec`
 returns the status of the command that ran in the jail, and 125 when
-JailOps itself failed before or while running it (a wrong invocation stays 2). With `-o json` or `-o yaml` an error is written to standard error as
+JailOps itself failed before or while running it, including a session the daemon ended (`limits.exec_max`,
+`limits.exec_idle`, a revoked credential): the command did not run to its end. On several jails the status is the
+highest of the jails that failed, never 0 after a failure (a wrong invocation stays 2). With `-o json` or `-o yaml` an error is written to standard error as
 `{"error": {"code", "message", "hint", "detail"}}`: the code is an API error code, or `usage`, `aborted`, `cancelled`, `unavailable` or `error` for a failure of the CLI itself.
 
 ## `jailops doctor` checks

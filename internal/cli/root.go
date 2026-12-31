@@ -80,7 +80,7 @@ const exitStatus = `0	success
 8	jailops firewall test: the test cannot say
 9	jailops firewall test: the connection would be blocked
 10	jailops jail audit: a critical finding
-125	jailops exec: JailOps failed, the command did not run
+125	jailops exec: JailOps failed or the daemon ended the session, the command did not run to its end
 N	jailops exec: the exit status of the command it ran`
 
 // section renders an annotation of name-tab-text lines as an indented two-column list.

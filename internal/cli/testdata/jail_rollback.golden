@@ -1,4 +1,15 @@
-$ jailops jail create web --image freebsd-15 --network lan --storage default
+$ jailops jail create plain --image freebsd-15 --network lan --storage default
+jail/plain created
+
+$ jailops jail snapshot create plain s1
+snapshot/s1 created
+
+$ jailops jail rollback plain --scope data --snapshot s1
+! invalid: jail plain has no delegated dataset: a data rollback has nothing to roll back
+! hint: its data is in its root: roll back the root and the data together with --scope all
+[exit 2]
+
+$ jailops jail create web --image freebsd-15 --network lan --storage default --zfs-delegation
 jail/web created
 
 $ jailops jail snapshot create web good

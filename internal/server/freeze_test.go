@@ -1,6 +1,7 @@
 package server_test
 
 import (
+	"encoding/json"
 	"flag"
 	"fmt"
 	"go/ast"
@@ -16,6 +17,7 @@ import (
 	"testing"
 
 	"jailops.net/jailops/internal/daemon/dtest"
+	"jailops.net/jailops/internal/jsonshape"
 	"jailops.net/jailops/sdk/api"
 )
 
@@ -202,6 +204,69 @@ func wireCheck(t *testing.T, name, got string) {
 	if string(want) != got {
 		t.Errorf("the wire transcript %q changed (just freeze accepts it):\n%s", name, diffLines(string(want), got))
 	}
+}
+
+// wireShapeCheck freezes the shape of a wire transcript in testdata/freeze/wire_NAME.golden: for every request, the status
+// of its answer, the names of the headers and the path and type of every JSON member, without the values. The transcript
+// itself changes with any value; these lines change only when a status, a header or a member goes or changes its type,
+// so the check that the frozen surface only grows (scripts/check-golden-removals.sh) sees exactly the breaks.
+func wireShapeCheck(t *testing.T, name, transcript string) {
+	t.Helper()
+	freezeCheck(t, "wire_"+name, wireShape(t, transcript))
+}
+
+// wireShape turns a transcript ("> METHOD URL", request headers and body, "< STATUS", "< Header: value", the JSON of the
+// answer, a blank line) into sorted lines "METHOD URL STATUS", "METHOD URL STATUS header NAME" and
+// "METHOD URL STATUS PATH TYPE".
+func wireShape(t *testing.T, transcript string) string {
+	t.Helper()
+	seen := map[string]bool{}
+	var req, key string
+	var body []string
+	flush := func() {
+		if key != "" && len(body) > 0 {
+			var v any
+			d := json.NewDecoder(strings.NewReader(strings.Join(body, "\n")))
+			d.UseNumber()
+			if err := d.Decode(&v); err != nil {
+				t.Fatalf("the answer to %s in the wire transcript is not JSON: %v", key, err)
+			}
+			for _, l := range jsonshape.Lines(v) {
+				seen[key+" "+l] = true
+			}
+		}
+		body = nil
+	}
+	for _, l := range strings.Split(transcript, "\n") {
+		switch {
+		case l == "" || strings.HasPrefix(l, "#"):
+			flush()
+			key = ""
+		case strings.HasPrefix(l, "> "):
+			if f := strings.Fields(l[2:]); len(f) == 2 && strings.HasPrefix(f[1], "/") && strings.ToUpper(f[0]) == f[0] {
+				flush()
+				req, key = f[0]+" "+f[1], ""
+			}
+		case strings.HasPrefix(l, "< "):
+			if code, _, ok := strings.Cut(l[2:], " "); ok && key == "" && len(code) == 3 && code[0] >= '1' && code[0] <= '5' {
+				key = req + " " + code
+				seen[key] = true
+			} else if h, _, ok := strings.Cut(l[2:], ":"); ok && key != "" {
+				seen[key+" header "+h] = true
+			}
+		default:
+			if key != "" {
+				body = append(body, l)
+			}
+		}
+	}
+	flush()
+	lines := make([]string, 0, len(seen))
+	for l := range seen {
+		lines = append(lines, l)
+	}
+	sort.Strings(lines)
+	return strings.Join(lines, "\n") + "\n"
 }
 
 // Every extension is in exactly one of the two lists of docs/api.md ("Which extensions carry the 1.x promise"), and

@@ -141,3 +141,24 @@ func TestCopyKeepsDelegation(t *testing.T) {
 		t.Errorf("copy: jailed %q id %q", w.Z.PropOrEmpty(ds, "jailed"), w.Z.PropOrEmpty(ds, PropID))
 	}
 }
+
+// A data rollback of a jail with a delegated dataset returns that dataset to the snapshot and leaves the root.
+func TestDataRollbackOfTheDelegatedDataset(t *testing.T) {
+	w := delegatedWorld(t)
+	w.Z.WriteFile(dc+"/delegated", "/x", "v1")
+	w.Z.WriteFile(dc+"/root", "/home/a", "v1")
+	if _, err := w.S.SnapshotJail(bg, "alpha_web", "s1", ""); err != nil {
+		t.Fatal(err)
+	}
+	w.Z.WriteFile(dc+"/delegated", "/x", "v2")
+	w.Z.WriteFile(dc+"/root", "/home/a", "v2")
+	if _, err := w.S.RollbackJail(bg, "alpha_web", RollbackOptions{Stamp: "300", JailRollback: api.JailRollback{Scope: api.RollbackData, Snapshot: "s1", ConfirmDataLoss: true}}, false); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := w.Z.ReadFile(dc+"/delegated", "/x"); v != "v1" {
+		t.Fatalf("the delegated dataset was not rolled back: %q", v)
+	}
+	if v, _ := w.Z.ReadFile(dc+"/root", "/home/a"); v != "v2" {
+		t.Fatalf("a data rollback touched the root: %q", v)
+	}
+}

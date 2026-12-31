@@ -14,10 +14,12 @@ import (
 	"github.com/spf13/pflag"
 
 	"jailops.net/jailops/internal/cli"
+	"jailops.net/jailops/sdk/api"
 )
 
 // TestFreezeCLITree freezes the command tree: every command path with its aliases and every flag (name, shorthand, type,
-// default). A command or flag that is added, renamed or removed shows up as a diff of testdata/freeze/cli_tree.golden.
+// default), the exit codes and the exit status of each error code. A command or flag that is added, renamed or removed,
+// and an exit status that changes, shows up as a diff of testdata/freeze/cli_tree.golden.
 // A change that is meant is accepted with `just freeze`.
 func TestFreezeCLITree(t *testing.T) {
 	root := cli.NewRootCommand(&cli.Env{Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}, Stdin: strings.NewReader("")})
@@ -69,6 +71,13 @@ func TestFreezeCLITree(t *testing.T) {
 		fmt.Sprintf("    %d firewall test: undecided", cli.ExitUndecided), fmt.Sprintf("    %d firewall test: blocked", cli.ExitBlocked),
 		fmt.Sprintf("    %d jail audit: critical finding", cli.ExitCritical),
 		fmt.Sprintf("    %d exec: jailops failed, the command did not run", cli.ExitNotRun))
+	// the exit status of each error code is frozen with the codes: a script tells "not found" from "conflict" by it
+	codes := cli.CodesInSource(t)
+	sort.Slice(codes, func(i, j int) bool { return codes[i] < codes[j] })
+	lines = append(lines, "", "exit status of each error code")
+	for _, c := range codes {
+		lines = append(lines, fmt.Sprintf("    %s %d", c, cli.ExitCode(api.Errorf(c, "x"))))
+	}
 	got := strings.Join(lines, "\n") + "\n"
 	file := filepath.Join("testdata", "freeze", "cli_tree.golden")
 	if *update {

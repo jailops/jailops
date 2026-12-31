@@ -6,6 +6,12 @@
 // and can be delayed or failed on purpose; events are served as Server-Sent
 // Events with Last-Event-ID replay; ETag and If-Match behave as specified;
 // "auto" addresses are allocated from the network range.
+//
+// A request a host refuses must not pass here: bodies are read with the
+// daemon's strict decoder (api.CheckStrict), and every stored object gets the
+// daemon's checks of its name (api.IsName), labels and comment. The checks of
+// one kind's specification (ports, endpoints, addresses, overlapping networks)
+// are the daemon's alone: a test of those belongs against a host.
 package fake
 
 import (

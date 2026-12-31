@@ -324,9 +324,10 @@ them apart:
     [web2] 10:42AM  up 12 days
     exec: 2 ok, 1 skipped (build: not running)
 
-There is no terminal and no standard input when more than one jail is addressed; `-t` is refused. The exit status is 0
-when every command exited 0, otherwise the highest status of a command, or 1 when a jail could not run it (a named jail
-does not exist or is not running, the session failed). A stopped jail that a selector matched is skipped and named in
+There is no terminal and no standard input when more than one jail is addressed; `-t` is refused. A script needs one
+status that never says success after a failure: it is 0 when every command exited 0, otherwise the highest status of the
+jails that failed, which is the command's own status or 125 when JailOps could not run it to its end there (a named jail
+does not exist or is not running, the session failed, or the daemon ended it). A stopped jail that a selector matched is skipped and named in
 the summary; a stopped jail you named yourself is a failure. `--parallel N` bounds how many run at once.
 
 `jailops pkg install|upgrade|remove|info [NAME...] [-l KEY=VALUE | --all] -- PACKAGE...` is exec of the jail's own

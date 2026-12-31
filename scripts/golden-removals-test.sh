@@ -9,6 +9,7 @@ g() { git -C "$t" -c user.name=t -c user.email=t@example.invalid "$@"; }
 mkdir -p "$t/scripts" "$t/internal/server/testdata/freeze" "$t/internal/cli/testdata/freeze"
 cp "$here/check-golden-removals.sh" "$t/scripts/"
 printf 'GET /a\nGET /b\n' > "$t/internal/server/testdata/freeze/routes.golden"
+printf 'jailops jail info web -o json: .status.power string\n' > "$t/internal/cli/testdata/freeze/machine_output.golden"
 printf '1.0.0\n' > "$t/version.txt"
 g init -q
 g add -A
@@ -25,6 +26,9 @@ printf 'GET /a\n' > "$t/internal/server/testdata/freeze/routes.golden"
 expect 1 "a removed route fails in 1.x"
 printf 'GET /a\nPOST /b\n' > "$t/internal/server/testdata/freeze/routes.golden"
 expect 1 "a rewritten route fails in 1.x"
+git -C "$t" checkout -q -- internal
+printf 'jailops jail info web -o json: .status.state string\n' > "$t/internal/cli/testdata/freeze/machine_output.golden"
+expect 1 "a renamed member of the machine output fails in 1.x"
 printf '2.0.0\n' > "$t/version.txt"
 expect 0 "a raised major version allows it"
 printf '1.0.0\n' > "$t/version.txt"

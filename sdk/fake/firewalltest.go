@@ -1,7 +1,6 @@
 package fake
 
 import (
-	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -19,8 +18,8 @@ import (
 func (s *Server) handleFirewallTest(w http.ResponseWriter, r *http.Request) {
 	rc := s.info(r)
 	var req api.FirewallTestRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, api.Errorf(api.CodeInvalid, "bad request body: %v", err))
+	if e := decodeInto(r, &req, false); e != nil {
+		writeErr(w, e)
 		return
 	}
 	if req.Proto == "" {

@@ -287,6 +287,9 @@ func (s *Service) updateNetwork(ctx context.Context, name string, n api.Network,
 	}
 	// the helper removes a reject route only while a stored network has its subnet: before the new spec is stored (a
 	// route that is removed for a failed update is put back by the reconcile loop)
+	if err := checkPrecondition(ctx, "network", name, old.Meta, expect); err != nil {
+		return api.Network{}, api.NetworkDNS{}, err
+	}
 	s.dropRejectRoutes(ctx, old.Meta.UUID, name, old.Spec, n.Spec)
 	o, err := s.netKind.update(ctx, name, expect, n.Metadata.Labels, &n.Metadata.ManagedBy, n.Spec)
 	if err != nil {
@@ -387,6 +390,9 @@ func (s *Service) DeleteNetwork(ctx context.Context, name string, expect int64) 
 				}
 			}
 		}
+	}
+	if err := checkPrecondition(ctx, "network", name, o.Meta, expect); err != nil {
+		return err
 	}
 	s.dropRejectRoutes(ctx, o.Meta.UUID, o.Meta.Name, o.Spec, api.NetworkSpec{}) // while the helper still finds the network stored
 	if err := s.netKind.delete(ctx, name, expect); err != nil {

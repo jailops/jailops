@@ -3,6 +3,8 @@ package cli_test
 import (
 	"strings"
 	"testing"
+
+	"jailops.net/jailops/internal/cli"
 )
 
 func manyHarness(t *testing.T) *harness {
@@ -90,10 +92,37 @@ func TestExecManyExitStatus(t *testing.T) {
 	if code != 3 || !strings.Contains(errs, "2 failed") || !strings.Contains(errs, "web1: exit 3") {
 		t.Fatalf("%d %q", code, errs)
 	}
-	// a jail that cannot run it at all is 1; a named stopped jail is a failure
+	// a jail that cannot run it at all is a failure of JailOps, 125; a named stopped jail is one
 	_, errs, code = h.run("", "exec", "web1", "cold", "ghost", "--", "echo", "x")
-	if code != 1 || !strings.Contains(errs, "1 ok") || !strings.Contains(errs, "cold: not running") || !strings.Contains(errs, "ghost:") {
+	if code != cli.ExitNotRun || !strings.Contains(errs, "1 ok") || !strings.Contains(errs, "cold: not running") || !strings.Contains(errs, "ghost:") {
 		t.Fatalf("%d %q", code, errs)
+	}
+}
+
+// A session the daemon ends (limits.exec_max, limits.exec_idle, a revoked credential) answers exit status -1 on the
+// wire. The command did not finish, so that is a failure of JailOps: 125 on one jail and on many, never 0 and never
+// the 255 of os.Exit(-1).
+func TestExecSessionCutByTheDaemonIs125(t *testing.T) {
+	h := manyHarness(t)
+	for _, args := range [][]string{
+		{"exec", "web1", "--", "exit", "-1"},
+		{"exec", "web1", "--parallel", "1", "--", "exit", "-1"},
+		{"exec", "web1", "db", "--", "exit", "-1"},
+		{"exec", "-l", "role=web", "--", "exit", "-1"},
+	} {
+		_, errs, code := h.run("", args...)
+		if code != cli.ExitNotRun {
+			t.Errorf("%v: exit %d, want %d: %q", args, code, cli.ExitNotRun, errs)
+		}
+	}
+	// the summary of several jails names the cut session
+	_, errs, _ := h.run("", "exec", "web1", "db", "--", "exit", "-1")
+	if !strings.Contains(errs, "2 failed") || !strings.Contains(errs, "web1: the daemon ended the session") {
+		t.Fatalf("summary: %q", errs)
+	}
+	// a command's own status still wins when it is higher
+	if _, _, code := h.run("", "exec", "web1", "db", "ghost", "--", "exit", "130"); code != 130 {
+		t.Fatalf("own status: %d", code)
 	}
 }
 
