@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"jailops.net/jailops/internal/state"
@@ -22,7 +23,11 @@ func SetPolicyRaw(s *Service, project, name string, spec api.FirewallPolicySpec)
 // SetProfileRaw stores the spec of a profile as it is, without the checks of the API: a profile that an earlier release
 // stored with a policy that does not exist.
 func SetProfileRaw(s *Service, project, name string, spec api.ProfileSpec) error {
-	_, err := s.profKind.p(project).update(context.Background(), name, AnyGeneration, nil, nil, spec)
+	o, err := s.profKind.p(project).get(name)
+	if err != nil {
+		return err
+	}
+	_, err = s.profKind.p(project).update(context.Background(), name, AnyGeneration, o.Meta.Labels, nil, spec)
 	return err
 }
 
@@ -143,4 +148,32 @@ func DoctorPrompt(s *Service, ctx context.Context) []api.DoctorCheck {
 	c := &checkSet{}
 	s.doctorPrompt(ctx, c)
 	return c.list
+}
+
+// SetDBIntegrityCheck replaces the database integrity check of doctor and returns what restores it.
+func SetDBIntegrityCheck(f func(ctx context.Context) ([]string, error)) (restore func()) {
+	old := dbIntegrityCheck
+	dbIntegrityCheck = func(ctx context.Context, _ *Service) ([]string, error) { return f(ctx) }
+	return func() { dbIntegrityCheck = old }
+}
+
+// WriteJailRecord stores the record of a jail as it is, without admission: what an earlier release stored.
+func WriteJailRecord(s *Service, j api.Jail) error { return s.writeJailRecord(context.Background(), j) }
+
+// ForgetSealedBound makes the next start bind the stored sealed values, as the first start of this release does.
+func ForgetSealedBound(s *Service) error {
+	return s.d.DB.Meta.Delete(context.Background(), sealedBoundKey)
+}
+
+// FailProfileListing makes the listing of profiles at the binding of sealed values fail; restore undoes it.
+func FailProfileListing() (restore func()) {
+	old := profilesToBind
+	profilesToBind = func(*Service) ([]object[api.ProfileSpec], error) { return nil, errors.New("state unreadable") }
+	return func() { profilesToBind = old }
+}
+
+// SealedBound reports whether the binding of the stored sealed values is recorded as done.
+func SealedBound(s *Service) bool {
+	_, err := s.d.DB.Meta.Get(context.Background(), sealedBoundKey)
+	return err == nil
 }

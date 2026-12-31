@@ -227,13 +227,23 @@ func (s *Store) write(ctx context.Context, fn func(tx *sql.Tx) error) error {
 	return tx.Commit()
 }
 
-// IntegrityCheck runs PRAGMA integrity_check and foreign_key_check and returns
-// the problems found; an empty slice means the database is healthy.
+// IntegrityCheck runs PRAGMA integrity_check and foreign_key_check and returns the problems found; an empty slice means
+// the database is healthy. It reads the whole database, seconds on a large audit log, so it runs on a connection of its
+// own that only reads: a reader of the pool is what the token lookup of every authenticated request waits for.
 func (s *Store) IntegrityCheck(ctx context.Context) ([]string, error) {
-	var problems []string
-	rows, err := s.r.QueryContext(ctx, "PRAGMA integrity_check")
+	db, err := sql.Open("sqlite", dsn(s.path, "&_pragma=query_only(1)"))
 	if err != nil {
 		return nil, err
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	var problems []string
+	rows, err := db.QueryContext(ctx, "PRAGMA integrity_check")
+	if err != nil {
+		return nil, err
+	}
+	if integrityHook != nil {
+		integrityHook()
 	}
 	for rows.Next() {
 		var line string
@@ -250,7 +260,7 @@ func (s *Store) IntegrityCheck(ctx context.Context) ([]string, error) {
 		return nil, err
 	}
 	rows.Close()
-	fk, err := s.r.QueryContext(ctx, "PRAGMA foreign_key_check")
+	fk, err := db.QueryContext(ctx, "PRAGMA foreign_key_check")
 	if err != nil {
 		return nil, err
 	}
@@ -265,6 +275,9 @@ func (s *Store) IntegrityCheck(ctx context.Context) ([]string, error) {
 	}
 	return problems, fk.Err()
 }
+
+// integrityHook runs while the integrity check holds its connection (tests).
+var integrityHook func()
 
 // VacuumInto writes a consistent compacted copy of the database to path,
 // which must not exist. The copy has mode 0600.

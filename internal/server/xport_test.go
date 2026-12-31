@@ -5,9 +5,12 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"jailops.net/jailops/internal/daemon/dtest"
@@ -231,5 +234,63 @@ func TestJailImportIntoAnotherProject(t *testing.T) {
 	}
 	if _, err := e.Admin.Jails().Get(ctx, "web"); err != nil {
 		t.Error(err)
+	}
+}
+
+// jsonFill is a JSON string of n bytes that is never held: '"' and then 'a' until n, without the closing quote. sent
+// counts what was read from it (the transport reads it on a goroutine of its own).
+type jsonFill struct {
+	n    int64
+	sent atomic.Int64
+}
+
+func (z *jsonFill) Read(p []byte) (int, error) {
+	i := z.sent.Load()
+	if i >= z.n {
+		return 0, io.EOF
+	}
+	k := 0
+	for ; k < len(p) && i < z.n; k, i = k+1, i+1 {
+		p[k] = 'a'
+		if i == 0 {
+			p[k] = '"'
+		}
+	}
+	z.sent.Store(i)
+	return k, nil
+}
+
+// The import route streams the export file, but the JSON of a dry run is cut at max_body_bytes like every JSON body: a
+// project admin who sends 256 MiB gets the size error, and the daemon neither reads nor holds the rest.
+func TestImportDryRunBodyIsBounded(t *testing.T) {
+	e := dtest.New(t, dtest.Options{})
+	e.Seed()
+	tok := e.IdentityToken(api.PermAdmin, false, "alpha")
+	const size = 256 << 20
+	body := &jsonFill{n: size}
+	req, _ := http.NewRequest("POST", e.HTTP.URL+"/api/v1/jail-imports?project=alpha&dry_run=true", body)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Content-Type", "application/json")
+	req.ContentLength = size
+	var ms runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&ms)
+	before := ms.TotalAlloc
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	runtime.ReadMemStats(&ms)
+	alloc := ms.TotalAlloc - before
+	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(b), "larger than") {
+		t.Fatalf("status %d: %.300s", resp.StatusCode, b)
+	}
+	if alloc > 64<<20 {
+		t.Fatalf("the request allocated %d MiB for a body cut at 4 MiB", alloc>>20)
+	}
+	if n := body.sent.Load(); n > 64<<20 {
+		t.Fatalf("the daemon took %d MiB of the body before it answered", n>>20)
 	}
 }

@@ -1155,17 +1155,16 @@ scheduler: a jail is declared on a named host.
 **Secrets.** Two mechanisms, which can be mixed:
 
 - `secrets/<name>.age`: one age-encrypted secret per file, for the API tokens of hosts and the hub
-  (`token_secret`) and for jail environment values `secret:<name>`. The ciphertext is sent to the host
-  as it is stored (`sealed:age:...`), so the host that holds the key opens it.
+  (`token_secret`) and for jail environment values `secret:<name>`.
 - SOPS: `shared/secrets.sops.yaml` (any YAML; every value encrypted, the keys stay readable) and
   `hosts/<host>/remote.sops.yaml`, both governed by `.sops.yaml` at the repository root, which lists
   the age public keys that can decrypt (the recipients) and which fields each rule encrypts. A jail
   environment value `secret:app.db_password` (a dotted path; an age secret name never has a dot) is a
-  value of the SOPS file. Sync decrypts it in memory only when it applies and sends it sealed to the
-  age recipients of `secrets/recipients.txt` (the host's key), never in clear; the host must advertise
-  `sealed_secrets`. Planning needs no key: a declaration is hashed with a digest of the stored
-  ciphertext of that value, so a plan sees a changed secret and an unchanged one without decrypting
-  (sealing is randomised and could not be compared).
+  value of the SOPS file. For both, sync decrypts the value in memory only when it applies and sends
+  it sealed to the key of that host alone, for the project of the jail (18.8), never in clear; the
+  host must advertise `sealed_secrets_project`. Planning needs no key: a declaration is hashed with a
+  digest of the stored ciphertext of that value, so a plan sees a changed secret and an unchanged one
+  without decrypting (sealing is randomised and could not be compared).
 
 The key for SOPS files is found through SOPS's own variables only: `SOPS_AGE_KEY` (key text),
 `SOPS_AGE_KEY_FILE` (an identity file, which may hold an age plugin identity so that a hardware token,
@@ -1576,11 +1575,18 @@ A jail's `env` is stored in the spec and, until now, nothing used it. It now rea
 the jail (`jailops exec`, `shell`, console sessions); a value the caller names on the command line wins over the jail's.
 A value that starts with `sealed:age:` is an age ciphertext (base64) sealed to the host: the daemon creates an age
 identity in `<data_dir>/secrets.key` (mode 0600) on first start and publishes the public half as `secrets_recipient` in
-`GET /api/v1`, with the API extension `sealed_secrets`. Admission refuses a sealed value this host cannot open (another
-host's key, bad base64). The API returns the ciphertext, never the plaintext; the daemon opens it only when it starts a
-process, and the plaintext lives in the argument list of that call only. `jailops-sync secrets add-hosts` reads the
-recipients from the hosts and lists them in `secrets/recipients.txt`. Services started by the jail's own rc scripts do
-not get the environment (there is no agent in the jail); for those, put the value in a file with a recipe (`jailops jail apply`).
+`GET /api/v1`, with the API extension `sealed_secrets_project`. The key opens every value sealed to it, whoever it was
+meant for, so the plaintext names the project the value is for (first line `jailops-project: <project>`), and the daemon
+opens a value only for a jail of that project (`host` names the value of a host profile and opens in any project, as the
+profile serves every project). Within a project the value may move between jails (a copy, a rename): a project's
+operators can read the environment of its jails anyway. Admission refuses a sealed value this host cannot open for the
+jail (another host's key, bad base64, another project or none), and the start of a process checks it again. A project
+rename seals the values of the project's jails and profiles again for the new name. Values that
+an earlier release stored without the line are bound once, at the first start of this release, to the project they are
+stored in (they were readable in their jails before); a value without the line that is stored later is refused. The API
+returns the ciphertext, never the plaintext; the daemon opens it only when it starts a process, and the plaintext lives in
+the argument list of that call only. Services started by the jail's own rc scripts do not get the environment (there is
+no agent in the jail); for those, put the value in a file with a recipe (`jailops jail apply`).
 
 ### 18.9 Where pf sees a jail's traffic
 

@@ -2,10 +2,17 @@ package secrets
 
 import (
 	"bytes"
+	"encoding/base64"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"filippo.io/age"
+	"filippo.io/age/armor"
+
+	"jailops.net/jailops/sdk/api"
 )
 
 func newStore(t *testing.T) (*Store, string, *Redactor) {
@@ -57,15 +64,15 @@ func TestRoundTripAndRedaction(t *testing.T) {
 	}
 }
 
-func TestSealedNeedsNoIdentity(t *testing.T) {
+func TestStableNeedsNoIdentity(t *testing.T) {
 	st, _, _ := newStore(t)
 	rs, _ := st.Recipients()
 	if err := st.Set("k", []byte("value-value"), rs); err != nil {
 		t.Fatal(err)
 	}
 	anon := NewStore(st.dir, Source{Getenv: func(string) string { return "" }}, nil)
-	s, err := anon.Sealed("k")
-	if err != nil || !strings.HasPrefix(s, SealedPrefix) {
+	s, err := anon.Stable("k")
+	if err != nil || len(s) != 16 {
 		t.Fatalf("%q %v", s, err)
 	}
 	if _, err := anon.Decrypt("k"); err == nil || !strings.Contains(err.Error(), "no age identity") {
@@ -74,7 +81,7 @@ func TestSealedNeedsNoIdentity(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(st.dir, "plain.age"), []byte("not encrypted"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := anon.Sealed("plain"); err == nil {
+	if _, err := anon.Stable("plain"); err == nil {
 		t.Fatal("a plaintext file was accepted as sealed")
 	}
 }
@@ -117,5 +124,27 @@ func TestShortValuesAreNotRedacted(t *testing.T) {
 	r.Add([]byte("ab"))
 	if r.String("abab") != "abab" {
 		t.Fatal("a 2 byte value must not mask unrelated text")
+	}
+}
+
+// A sealed value opens with the host's key only, to the value behind the line that names the project.
+func TestSealNamesTheProject(t *testing.T) {
+	host, _ := age.GenerateX25519Identity()
+	v, err := Seal(host.Recipient().String(), "main", []byte("value-value"))
+	if err != nil || !strings.HasPrefix(v, SealedPrefix) {
+		t.Fatalf("%q %v", v, err)
+	}
+	raw, _ := base64.StdEncoding.DecodeString(strings.TrimPrefix(v, SealedPrefix))
+	r, err := age.Decrypt(armor.NewReader(bytes.NewReader(raw)), host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(r)
+	if p, val, ok := api.ParseSealedPlaintext(b); !ok || p != "main" || val != "value-value" {
+		t.Fatalf("%q", b)
+	}
+	other, _ := age.GenerateX25519Identity()
+	if _, err := age.Decrypt(armor.NewReader(bytes.NewReader(raw)), other); err == nil {
+		t.Fatal("another key opened it")
 	}
 }

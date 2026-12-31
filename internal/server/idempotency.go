@@ -8,12 +8,14 @@ import (
 	"sync"
 	"time"
 
+	"jailops.net/jailops/internal/service"
 	"jailops.net/jailops/sdk/api"
 )
 
 // An Idempotency-Key makes a creating request safe to repeat: a client that got no answer (a lost reply, a timeout)
 // sends the same request with the same key and receives the operation the first one started, not a second jail. The
-// key is scoped to the caller and the route, the body must be the same (a key reused for another body is refused), and
+// key is scoped to the caller, the project of the request and the route (one key in two projects is two creates), the
+// body must be the same (a key reused for another body is refused), and
 // it is remembered for idempotencyTTL. The table is in memory: a daemon that restarted between the two requests has
 // forgotten the key, and the repeat then meets the object the first request created (a conflict that names it) or
 // starts the operation anew. `X-Request-ID` is a trace id and has no part in this.
@@ -91,7 +93,7 @@ func (c *rc) idempotent(body any, start func() (api.Operation, error)) (api.Oper
 	raw, _ := json.Marshal(body)
 	sum := sha256.Sum256(raw)
 	hash := hex.EncodeToString(sum[:])
-	scope := c.actor.Kind + "/" + c.actor.Name + "|" + c.r.Method + " " + c.rt.pattern + "|" + key
+	scope := c.actor.Kind + "/" + c.actor.Name + "|" + service.ProjectFrom(c.r.Context()) + "|" + c.r.Method + " " + c.rt.pattern + "|" + key
 	if op, found, mismatch := c.s.idem.lookup(scope, hash); mismatch {
 		return api.Operation{}, api.Errorf(api.CodePreconditionFailed, "the Idempotency-Key was used for another request body").
 			WithHint("use a new key for a different request")

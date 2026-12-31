@@ -31,11 +31,28 @@ type route struct {
 	long bool
 	// local routes answer for this daemon only: ?host= is never forwarded (GET /readyz).
 	local bool
-	// stream routes read a request body that is not JSON and not small (the import of a jail): it is not bounded by MaxBody.
+	// stream routes read a body that is not JSON and not small (the import of a jail, a file upload): the middleware does
+	// not cut it, the handler bounds it, and the read and write deadlines of the connection are the handler's to lift. A
+	// JSON body on such a route is still cut (jsonLimit).
 	stream bool
-	// bulk routes stream a body of any size (file transfers): the request body is not cut at MaxBody, the handler
-	// bounds it, and the read and write deadlines of the connection are the handler's to lift.
-	bulk bool
+	// maxBody replaces MaxBody for a route whose JSON is larger (a recipe carries its files).
+	maxBody int64
+}
+
+// bodyLimit is where the middleware cuts the request body of a route: 0 for a stream, whose handler bounds it.
+func (s *Server) bodyLimit(rt route) int64 {
+	if rt.stream && rt.maxBody == 0 {
+		return 0
+	}
+	return s.jsonLimit(rt)
+}
+
+// jsonLimit bounds a JSON body on every route, a stream route's too: a body is never read into memory unbounded.
+func (s *Server) jsonLimit(rt route) int64 {
+	if rt.maxBody > 0 {
+		return rt.maxBody
+	}
+	return s.cfg.MaxBody
 }
 
 // rc is the per-request context handed to handlers.
@@ -234,8 +251,8 @@ func (s *Server) wrap(rt route) http.HandlerFunc {
 			info.route = rt.method + " " + rt.pattern
 			defer func() { info.actor = c.actor.Name }()
 		}
-		if r.Body != nil && !rt.stream && !rt.bulk {
-			r.Body = http.MaxBytesReader(w, r.Body, s.cfg.MaxBody)
+		if lim := s.bodyLimit(rt); r.Body != nil && lim > 0 {
+			r.Body = http.MaxBytesReader(w, r.Body, lim)
 		}
 		ar, aerr := s.authenticate(r)
 		if aerr != nil && !ent.Public {

@@ -3,9 +3,10 @@
 //
 // The repository holds ciphertext only. Plaintext is produced in memory,
 // registered with a Redactor so that logs and terminal output can never carry
-// it, and is never written to disk. Most secrets are never decrypted by sync
-// at all: a jail environment value "secret:<name>" is sent to the API as the
-// sealed ciphertext (see Sealed), so the host that holds the key opens it.
+// it, and is never written to disk. A jail environment value "secret:<name>"
+// is decrypted only when sync applies it and is sent to the API sealed to the
+// key of that host, for the project of the jail (see Seal): a host opens it for
+// the jails of that project only.
 package secrets
 
 import (
@@ -27,6 +28,7 @@ import (
 	"filippo.io/age/armor"
 
 	"jailops.net/jailops/internal/fleet/vault"
+	"jailops.net/jailops/sdk/api"
 )
 
 // Environment variables that locate the decryption identity.
@@ -40,11 +42,12 @@ const (
 )
 
 // SealedPrefix starts a sealed value sent to the API.
-const SealedPrefix = "sealed:age:"
+const SealedPrefix = api.SealedPrefix
 
 // ExtSealedSecrets is the api_extensions name a server advertises when it
-// accepts sealed values. Sealed values are sent only to servers that do.
-const ExtSealedSecrets = "sealed_secrets"
+// accepts sealed values that name their project. Sealed values are sent only to
+// servers that do.
+const ExtSealedSecrets = "sealed_secrets_project"
 
 const maxSecretSize = 1 << 20
 
@@ -124,7 +127,7 @@ type Store struct {
 	mu  sync.Mutex
 	ids []age.Identity
 
-	// sops serves values of shared/secrets.sops.yaml (see SopsSealed).
+	// sops serves values of shared/secrets.sops.yaml (see SopsValue).
 	sopsPath   string
 	sopsEnv    func(string) string
 	sopsOnce   sync.Once
@@ -241,10 +244,9 @@ func (s *Store) Token(name string) (string, error) {
 	return tok, nil
 }
 
-// Sealed returns the value to send to the API for a secret: the ciphertext
-// as stored, base64 encoded, behind SealedPrefix. It needs no identity and
-// reveals nothing the repository does not already hold.
-func (s *Store) Sealed(name string) (string, error) {
+// Stable returns a digest of the stored ciphertext of a secret, so a plan sees
+// a changed secret without a key. It needs no identity.
+func (s *Store) Stable(name string) (string, error) {
 	data, err := s.raw(name)
 	if err != nil {
 		return "", err
@@ -253,7 +255,8 @@ func (s *Store) Sealed(name string) (string, error) {
 	if !bytes.HasPrefix(t, []byte(armor.Header)) && !bytes.HasPrefix(t, []byte("age-encryption.org/")) {
 		return "", fmt.Errorf("secret %q is not an age file", name)
 	}
-	return SealedPrefix + base64.StdEncoding.EncodeToString(data), nil
+	sum := sha256.Sum256([]byte(SealedPrefix + base64.StdEncoding.EncodeToString(data)))
+	return hex.EncodeToString(sum[:8]), nil
 }
 
 // RecipientsFile is the file with the public keys secrets are encrypted to.
@@ -450,27 +453,23 @@ func (s *Store) SopsValue(path string) (string, error) {
 	return v, nil
 }
 
-// SopsSealed returns the value to send to the API for a SOPS secret: the
-// plaintext, in memory only, encrypted to the age recipients of
-// secrets/recipients.txt (the keys the hosts hold) behind SealedPrefix. It is
-// different on every call, because age encryption is randomised; use SopsStable
-// to compare.
-func (s *Store) SopsSealed(path string) (string, error) {
-	v, err := s.SopsValue(path)
+// Seal returns the value to send to a host for a jail of project: the value,
+// in memory only, encrypted to the host's recipient (its secrets_recipient)
+// behind SealedPrefix, with the line that names the project, so the host opens
+// it for the jails of that project only. It is different on every call, because
+// age encryption is randomised; compare with Stable or SopsStable.
+func Seal(recipient, project string, value []byte) (string, error) {
+	r, err := age.ParseX25519Recipient(recipient)
 	if err != nil {
-		return "", err
-	}
-	rs, err := s.Recipients()
-	if err != nil {
-		return "", fmt.Errorf("secret %q: %w (the sealed value is encrypted to them)", path, err)
+		return "", fmt.Errorf("the host's secrets key %q: %w", recipient, err)
 	}
 	var buf bytes.Buffer
 	aw := armor.NewWriter(&buf)
-	w, err := age.Encrypt(aw, rs...)
+	w, err := age.Encrypt(aw, r)
 	if err != nil {
 		return "", err
 	}
-	if _, err := w.Write([]byte(v)); err != nil {
+	if _, err := w.Write(api.SealedPlaintext(project, string(value))); err != nil {
 		return "", err
 	}
 	if err := w.Close(); err != nil {

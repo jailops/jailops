@@ -319,6 +319,70 @@ func TestTopVisibility(t *testing.T) {
 	}
 }
 
+// A note tells a caller nothing of a project it does not see, and no note carries the text of a failed command: a jail
+// whose numbers could not be read is named to the callers that see it, and a tool that failed is named with a fixed
+// text (the error itself goes to the daemon log).
+func TestTopNotesStayInTheirProject(t *testing.T) {
+	e, s, tools, _ := topEnv(t)
+	startJail(t, e, s, dtest.SeedProject, dtest.WebJail("web"))
+	makeProject(t, e, "beta")
+	startJail(t, e, s, "beta", dtest.WebJailOn("mail", "lan-beta"))
+	e.Run.On("rctl", []string{"-u", "jail:alpha_web"}, "maxproc=1\nmemoryuse=1\npcpu=1\n")
+	// rctl has no answer for beta_mail, so its reading fails; netstat and sysctl fail with text of their own
+	tools.mu.Lock()
+	tools.err["netstat"] = fmt.Errorf("netstat: /var/private/thing")
+	tools.err["sysctl"] = fmt.Errorf("sysctl: /var/private/thing")
+	tools.mu.Unlock()
+
+	f, err := s.Top(as(alphaOnly, ""), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range f.Notes {
+		if strings.Contains(n, "mail") || strings.Contains(n, "beta") || strings.Contains(n, "rctl") || strings.Contains(n, "private") ||
+			strings.Contains(n, "cpu and memory") || strings.Contains(n, "host numbers") {
+			t.Fatalf("a project identity of alpha: %q", n)
+		}
+	}
+	if !slices.ContainsFunc(f.Notes, func(n string) bool { return strings.HasPrefix(n, "network counters could not be read") }) {
+		t.Fatalf("notes: %q", f.Notes)
+	}
+	f, err = s.Top(as(globalAdmin, ""), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(f.Notes, "cpu and memory could not be read for 1 jail(s): beta/mail") ||
+		slices.ContainsFunc(f.Notes, func(n string) bool { return strings.Contains(n, "private") || strings.Contains(n, "rctl") }) {
+		t.Fatalf("a global identity: %q", f.Notes)
+	}
+}
+
+// A failed tool says nothing to a caller who sees no running jail (it would tell that another project runs one), and the
+// error the note points at is in the daemon log at the default level.
+func TestTopToolNoteNeedsAVisibleJail(t *testing.T) {
+	e, s, tools, _ := topEnv(t)
+	makeProject(t, e, "beta")
+	startJail(t, e, s, "beta", dtest.WebJailOn("mail", "lan-beta"))
+	e.Run.On("rctl", []string{"-u", "jail:beta_mail"}, "maxproc=1\nmemoryuse=1\npcpu=1\n")
+	tools.mu.Lock()
+	tools.err["netstat"] = fmt.Errorf("netstat: exit 1")
+	tools.mu.Unlock()
+	f, err := s.Top(as(alphaOnly, ""), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.Jails) != 0 || len(f.Notes) != 0 {
+		t.Fatalf("a caller who sees no jail: %+v", f)
+	}
+	f, err = s.Top(as(globalAdmin, ""), nil)
+	if err != nil || !slices.ContainsFunc(f.Notes, func(n string) bool { return strings.HasPrefix(n, "network counters could not be read") }) {
+		t.Fatalf("a global caller: %q %v", f.Notes, err)
+	}
+	if !strings.Contains(e.Log(), "netstat: exit 1") {
+		t.Fatalf("the error is not in the daemon log:\n%s", e.Log())
+	}
+}
+
 // One sample serves every caller: callers that arrive together wait for the one being taken, and a frame younger
 // than a second is reused; an older one is measured again. Nothing runs between frames.
 func TestTopSharesTheSample(t *testing.T) {

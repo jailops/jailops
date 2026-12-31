@@ -23,7 +23,7 @@ declare and never deletes, and there is no scheduler: a jail is declared on a na
     shared/images|networks|backup-targets/*.yaml     host-level objects applied to the hosts that need them
     profiles/*.yaml                 kind Profile: a fragment merged into the jails that list it (repository only)
     shared/secrets.sops.yaml        values for jail environment `secret:<dotted.path>`
-    secrets/<name>.age, recipients.txt   one age secret per file; the recipients are the hosts' keys
+    secrets/<name>.age, recipients.txt   one age secret per file; the recipients are the keys of the people who run sync
     projects/<project>.yaml         kind Project: hosts, networks (one project each), storage with quotas, quotas, firewall, images
     projects/<project>/jails/*.yaml, profiles/*.yaml, firewall-policies/*.yaml   everything a project owns
     rollouts/*.yaml                 kind Rollout: staged upgrades
@@ -286,8 +286,10 @@ Two mechanisms, which can be mixed:
   `secret:app.db_password` is a value of the SOPS file.
 
 Either way, sync decrypts a value **in memory only when it applies it**, and sends it **sealed** (`sealed:age:...`) to the age key
-of the host (`secrets_recipient` in the host's server info, extension `sealed_secrets`), so the host that holds the key opens it,
-and only when it starts a process in the jail. The API never returns the plaintext.
+of that host alone (`secrets_recipient` in the host's server info, extension `sealed_secrets_project`), for the project of the
+jail: the host opens it only for a jail of that project, and only when it starts a process in the jail. A ciphertext of the
+repository opens on no host, and a value sent for one project does not open in a jail of another. The API never returns the
+plaintext. The hosts' keys do not belong in `secrets/recipients.txt`: list there the people (or the CI) that run sync.
 
 The key for SOPS files comes only from SOPS's own variables: `SOPS_AGE_KEY` (the key text), `SOPS_AGE_KEY_FILE` (an identity
 file, which may hold an age plugin identity so that a hardware token or an agent supplies the key) or `SOPS_AGE_KEY_CMD` (a command

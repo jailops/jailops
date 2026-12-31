@@ -785,7 +785,11 @@ is the key domain ([backup-restore.md](backup-restore.md)).
 
 - A jail's `env` value `sealed:age:<ciphertext>` is sealed to the host's age key (`<data_dir>/secrets.key`, public half
   published as `secrets_recipient`). The API returns the ciphertext, never the plaintext; the daemon opens it only when it
-  starts a process in the jail.
+  starts a process in the jail. The key opens every value sealed to it, so a ciphertext alone would open in any jail of
+  the host: the plaintext names the project the value is for, and the daemon opens it only for a jail of that project
+  (or of any project for a host profile's value, which names `host`). A ciphertext meant for one project, copied into a
+  jail of another, is refused when the spec is written and when a process starts. `jailops-sync` seals each value to the
+  key of the one host it applies to, so a ciphertext of the fleet repository opens on no host.
 - The backup key is a file on the host; the recovery key is shown once and kept nowhere. The backup node never holds a key.
   See [backup-restore.md](backup-restore.md).
 - A backup node holds one key domain, so all hosts using it share the backup key: each can read and damage the others'

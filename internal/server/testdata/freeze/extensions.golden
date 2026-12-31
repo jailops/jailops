@@ -63,3 +63,4 @@ jail_audit
 jail_base
 recipe_validate
 backup_state
+sealed_secrets_project

@@ -71,8 +71,8 @@ func (s *Server) jailRoutes() []route {
 		route{method: "GET", pattern: "/api/v1/jails/{name}/export", long: true, h: s.handleExport},
 		route{method: "POST", pattern: "/api/v1/jail-imports", long: true, stream: true, h: s.handleImport},
 		// the files below the jail's root, for `jailops cp` and the console (files.go)
-		route{method: "GET", pattern: "/api/v1/jails/{name}/files/{path...}", long: true, bulk: true, h: s.handleFileGet},
-		route{method: "PUT", pattern: "/api/v1/jails/{name}/files/{path...}", long: true, bulk: true, h: s.handleFilePut},
+		route{method: "GET", pattern: "/api/v1/jails/{name}/files/{path...}", long: true, h: s.handleFileGet},
+		route{method: "PUT", pattern: "/api/v1/jails/{name}/files/{path...}", long: true, stream: true, h: s.handleFilePut},
 		// the browser console: a session instead of an HTTP upgrade (console.go)
 		route{method: "POST", pattern: "/api/v1/jails/{name}/console", h: s.handleConsoleOpen},
 		route{method: "GET", pattern: "/api/v1/jails/{name}/console/{id}/output", long: true, h: s.handleConsoleOutput},

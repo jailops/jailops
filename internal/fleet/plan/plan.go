@@ -79,8 +79,8 @@ type Item struct {
 
 	// Desired is the declaration (nil for delete and unmanaged).
 	Desired *config.Object
-	// Spec is the spec to send: Desired's spec with secret references sealed. A
-	// SOPS secret is still a stand-in here; apply calls SealSops just before sending.
+	// Spec is the spec to send: Desired's spec, a secret reference still a stand-in
+	// here; apply calls SealSecrets just before sending.
 	Spec any
 	// Meta is the metadata to send (name, labels, managed_by, hash label).
 	Meta api.ObjectMeta
@@ -486,7 +486,7 @@ func decide(s *Session, c *sdk.Client, it Item, o *config.Object, l Live, found 
 		it.Details = []string{ownerReason(l.Meta.ManagedBy, me)}
 		return it
 	}
-	diffs, err := diffSpec(liveSops(spec, l.Spec), l.Spec)
+	diffs, err := diffSpec(liveSecrets(spec, l.Spec), l.Spec)
 	if err != nil {
 		return fail(err)
 	}
@@ -584,17 +584,18 @@ func sortedNames(m map[string]*config.Object) []string {
 	return out
 }
 
-// sopsRefPrefix starts the stand-in of a SOPS secret in a resolved spec: it
-// holds the path and a digest of the stored value, and is replaced by a fresh
-// sealed value only in the spec that is sent (see sealSops).
-const sopsRefPrefix = "sopsref:"
+// secretRefPrefix starts the stand-in of a secret in a resolved spec: it holds
+// the reference and a digest of the stored ciphertext, and is replaced by a
+// fresh sealed value only in the spec that is sent (see SealSecrets). A literal
+// value that starts with it is refused when the repository is checked
+// (config.SecretRefPrefix), so every such value is a stand-in.
+const secretRefPrefix = config.SecretRefPrefix
 
 // resolveSpec returns the spec used to hash and compare. For jails, env values
-// "secret:<name>" become sealed values of secrets/<name>.age, which only a
-// server that advertises sealed_secrets accepts; "secret:<dotted.path>" (a
-// value of the SOPS secrets file) becomes a stable stand-in, because sealing it
-// is randomised and could neither be hashed nor compared. Nothing is decrypted
-// here.
+// "secret:<name>" (secrets/<name>.age) and "secret:<dotted.path>" (a value of
+// the SOPS secrets file) become stable stand-ins, because sealing is randomised
+// and could neither be hashed nor compared; only a server that advertises
+// sealed_secrets_project takes them. Nothing is decrypted here.
 func resolveSpec(s *Session, c *sdk.Client, o *config.Object) (any, error) {
 	js, ok := o.Spec.(api.JailSpec)
 	if !ok || len(o.SecretRefs) == 0 {
@@ -607,19 +608,11 @@ func resolveSpec(s *Session, c *sdk.Client, o *config.Object) (any, error) {
 	env := make(map[string]string, len(js.Env))
 	for k, v := range js.Env {
 		if name, ok := strings.CutPrefix(v, config.SecretPrefix); ok {
-			if config.IsSopsRef(name) {
-				d, err := s.Store.SopsStable(name)
-				if err != nil {
-					return nil, err
-				}
-				v = sopsRefPrefix + name + ":" + d
-			} else {
-				sealed, err := s.Store.Sealed(name)
-				if err != nil {
-					return nil, err
-				}
-				v = sealed
+			d, err := StoreResolver{s.Store}.Stamp(name)
+			if err != nil {
+				return nil, err
 			}
+			v = secretRefPrefix + name + ":" + d
 		}
 		env[k] = v
 	}
@@ -627,10 +620,11 @@ func resolveSpec(s *Session, c *sdk.Client, o *config.Object) (any, error) {
 	return js, nil
 }
 
-// liveSops returns want with every SOPS stand-in replaced by the value the host
-// holds for that variable. A stand-in says "the stored secret is unchanged",
-// which the hash label decides; the sealed value on the host cannot be compared.
-func liveSops(want, have any) any {
+// liveSecrets returns want with every secret stand-in replaced by the value the
+// host holds for that variable. A stand-in says "the stored secret is
+// unchanged", which the hash label decides; the sealed value on the host cannot
+// be compared.
+func liveSecrets(want, have any) any {
 	w, ok := want.(api.JailSpec)
 	if !ok {
 		return want
@@ -638,7 +632,7 @@ func liveSops(want, have any) any {
 	h, _ := have.(api.JailSpec)
 	env := make(map[string]string, len(w.Env))
 	for k, v := range w.Env {
-		if strings.HasPrefix(v, sopsRefPrefix) {
+		if strings.HasPrefix(v, secretRefPrefix) {
 			v = h.Env[k]
 		}
 		env[k] = v
@@ -647,19 +641,49 @@ func liveSops(want, have any) any {
 	return w
 }
 
-// SealSops replaces the SOPS stand-ins of a spec that is about to be sent by
-// freshly sealed values. The plaintext exists only in memory, and only a real
-// apply gets here: planning never needs the key.
-func SealSops(s *Session, spec any) (any, error) {
+// SealSecrets replaces the secret stand-ins of a jail spec that is about to be
+// sent to a host by values sealed to that host's key for the jail's project: the
+// host opens them for the jails of that project only, and no other host can. The
+// plaintext exists only in memory, and only a real apply gets here: planning
+// never needs the key.
+func SealSecrets(ctx context.Context, s *Session, c *sdk.Client, project string, spec any) (any, error) {
 	js, ok := spec.(api.JailSpec)
 	if !ok {
 		return spec, nil
 	}
+	recipient := ""
 	env := make(map[string]string, len(js.Env))
 	for k, v := range js.Env {
-		if rest, ok := strings.CutPrefix(v, sopsRefPrefix); ok {
-			path, _, _ := strings.Cut(rest, ":")
-			sealed, err := s.Store.SopsSealed(path)
+		if rest, ok := strings.CutPrefix(v, secretRefPrefix); ok {
+			i := strings.LastIndex(rest, ":")
+			if i <= 0 {
+				return nil, fmt.Errorf("env %s: %q is not a secret stand-in", k, v)
+			}
+			ref := rest[:i]
+			if recipient == "" {
+				info, err := c.Info(ctx)
+				if err != nil {
+					return nil, err
+				}
+				if recipient = info.SecretsRecipient; recipient == "" {
+					return nil, fmt.Errorf("the host publishes no secrets key (secrets_recipient), so it cannot take sealed values")
+				}
+			}
+			var plain []byte
+			if config.IsSopsRef(ref) {
+				val, err := s.Store.SopsValue(ref)
+				if err != nil {
+					return nil, err
+				}
+				plain = []byte(val)
+			} else {
+				b, err := s.Store.Decrypt(ref)
+				if err != nil {
+					return nil, err
+				}
+				plain = b
+			}
+			sealed, err := secrets.Seal(recipient, project, plain)
 			if err != nil {
 				return nil, err
 			}

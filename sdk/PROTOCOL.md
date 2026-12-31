@@ -361,7 +361,8 @@ lists the name, and otherwise reports `unsupported`.
 | `jail_shell` | the `shell` key | the shell `jailops shell` starts; no fallback when it is missing |
 | `jail_apply` | `POST /api/v1/jails/<n>/apply` | `jailops jail apply` |
 | `jail_console` | `POST /api/v1/jails/<n>/console` and the session routes | see Console |
-| `sealed_secrets` | `secrets_recipient` in `ServerInfo` | the age public key of the host; a jail `env` value `sealed:age:<base64>` is opened by the daemon only when it starts a process in the jail (design 18.8) |
+| `sealed_secrets_project` | `secrets_recipient` in `ServerInfo` | the age public key of the host; a jail `env` value `sealed:age:<base64>` whose plaintext starts with `jailops-project: <project>` (`api.SealedPlaintext`) is opened by the daemon only when it starts a process in a jail of that project (`host`: any project, for a host profile) (design 18.8) |
+| `sealed_secrets` | none | sealed values that named no project; never offered: `sealed_secrets_project` replaced it |
 | `audit_log`, `doctor`, `resources` | `GET /api/v1/audit`, `/api/v1/doctor`, `/api/v1/resources` | see Routes |
 | `jail_copy` | `POST /api/v1/jails/<n>/copy` | copy |
 | `rename` | `POST /api/v1/<kind>/<n>/rename` | renames with every reference; `jailops <kind> rename OLD NEW`, `jailops rename` for a jail; see Routes and docs/design.md 8.8 |

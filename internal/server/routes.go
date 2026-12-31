@@ -12,6 +12,10 @@ import (
 	"jailops.net/jailops/sdk/api"
 )
 
+// recipeBody bounds the JSON of a recipe, which carries its files: up to validate.RecipeTotalMax of text, a little more
+// as JSON.
+const recipeBody = 2*validate.RecipeTotalMax + 1<<20
+
 // resource describes one plain CRUD collection.
 type resource[T any] struct {
 	base   string
@@ -506,8 +510,7 @@ func (s *Server) routeTable() []route {
 			c.sync(200, api.ConfigKeys(), "")
 			return nil
 		}},
-		route{method: "POST", pattern: "/api/v1/recipes/validate", h: func(c *rc) error {
-			c.r.Body = http.MaxBytesReader(c.w, c.r.Body, 2*validate.RecipeTotalMax+1<<20)
+		route{method: "POST", pattern: "/api/v1/recipes/validate", maxBody: recipeBody, h: func(c *rc) error {
 			var in api.RecipeValidateRequest
 			if err := c.decode(&in); err != nil {
 				return err
@@ -592,9 +595,7 @@ func (s *Server) routeTable() []route {
 			c.sync(200, v, "")
 			return nil
 		}},
-		route{method: "POST", pattern: "/api/v1/jails/{name}/apply", bulk: true, h: func(c *rc) error {
-			// a recipe carries its files: up to validate.RecipeTotalMax of text, a little more as JSON
-			c.r.Body = http.MaxBytesReader(c.w, c.r.Body, 2*validate.RecipeTotalMax+1<<20)
+		route{method: "POST", pattern: "/api/v1/jails/{name}/apply", maxBody: recipeBody, h: func(c *rc) error {
 			var in api.ApplyRequest
 			if err := c.decode(&in); err != nil {
 				return err

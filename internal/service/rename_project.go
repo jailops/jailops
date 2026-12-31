@@ -12,6 +12,7 @@ import (
 
 	"jailops.net/jailops/internal/lifecycle"
 	"jailops.net/jailops/internal/render"
+	"jailops.net/jailops/internal/state"
 	"jailops.net/jailops/internal/store"
 	"jailops.net/jailops/internal/validate"
 	"jailops.net/jailops/sdk/api"
@@ -19,7 +20,8 @@ import (
 
 // RenameProject renames a project whose jails are stopped: the project and every object of it (firewall policies,
 // address sets, backup policies, profiles), its datasets on every storage with the mountpoints of its
-// jails, the records and state files of its jails, its PF anchor, its provisioning files, the project lists of
+// jails, the records and state files of its jails (the sealed values of its jails and profiles sealed again for the new
+// name), its PF anchor, its provisioning files, the project lists of
 // users, tokens, trust tokens and certificates, and the log sinks that select it.
 func (s *Service) RenameProject(ctx context.Context, name string, o RenameOptions) (api.Operation, *api.RenameResult, error) {
 	if err := requireGlobal(ctx, "renaming a project"); err != nil {
@@ -127,6 +129,11 @@ func (s *Service) RenameProject(ctx context.Context, name string, o RenameOption
 			_, toMP := lifecycle.ContainerOn(ls, to, jl.Metadata.Name)
 			nj := cloneJail(jl)
 			nj.Metadata.Project = to
+			for k, v := range nj.Spec.Env {
+				if nj.Spec.Env[k], err = s.resealFor(v, name, to); err != nil {
+					return nil, err
+				}
+			}
 			recs, err := s.jailRecordStepsAt(ctx, fromMP, toMP, jl, nj,
 				api.RenameChange{Kind: api.RenameReference, Object: jailObject(name, jl.Metadata.Name), Detail: "metadata.project: " + name + " -> " + to}, nil)
 			if err != nil {
@@ -195,7 +202,14 @@ func (s *Service) projectObjectSteps(p *renamePlan, from, to string) error {
 			if err := refuseManagedRef(k.noun, o.Metadata.Name, o.Metadata.ManagedBy); err != nil {
 				return err
 			}
-			st, err := stateStep(k.kind, o, o.Metadata.Name, to, nil,
+			var spec any
+			if k.kind == api.KindProfile {
+				// the sealed values of the profile name the project: they are sealed again for the new name
+				if spec, err = s.resealedProfile(o, from, to); err != nil {
+					return err
+				}
+			}
+			st, err := stateStep(k.kind, o, o.Metadata.Name, to, spec,
 				api.RenameChange{Kind: api.RenameReference, Object: k.noun + " " + o.Metadata.Name, Detail: "moved to project " + to})
 			if err != nil {
 				return err
@@ -204,6 +218,32 @@ func (s *Service) projectObjectSteps(p *renamePlan, from, to string) error {
 		}
 	}
 	return nil
+}
+
+// resealedProfile is the spec of a profile with its sealed env values sealed again for project to, or nil when it has
+// none for project from.
+func (s *Service) resealedProfile(o *state.Object, from, to string) (any, error) {
+	pr, err := decodeObject[api.ProfileSpec](o)
+	if err != nil {
+		return nil, err
+	}
+	changed := false
+	for k, v := range pr.Spec.Config {
+		if !strings.HasPrefix(k, "env.") {
+			continue
+		}
+		nv, err := s.resealFor(v, from, to)
+		if err != nil {
+			return nil, err
+		}
+		if nv != v {
+			pr.Spec.Config[k], changed = nv, true
+		}
+	}
+	if !changed {
+		return nil, nil
+	}
+	return pr.Spec, nil
 }
 
 // projectRefSteps rewrite the host-level objects that name the project: certificates, the stored log sinks and the

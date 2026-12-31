@@ -85,10 +85,16 @@ func (c *rc) decode(v any) error {
 	return c.decodeBody(v, false)
 }
 
-// decodeBody reads the body (bounded by the request's MaxBytesReader) and decodes it into v after the strict check.
-// An empty body is io.EOF when optional is set.
+// readJSON reads the whole body for a JSON decode, never more than the route's JSON limit: a stream route's body is not
+// cut by the middleware, its JSON is cut here.
+func (c *rc) readJSON() ([]byte, error) {
+	return io.ReadAll(http.MaxBytesReader(c.w, c.r.Body, c.s.jsonLimit(c.rt)))
+}
+
+// decodeBody reads the body, cut at the route's JSON limit, and decodes it into v after the strict check. An empty body
+// is io.EOF when optional is set.
 func (c *rc) decodeBody(v any, optional bool) error {
-	data, err := io.ReadAll(c.r.Body)
+	data, err := c.readJSON()
 	if err != nil {
 		var mb *http.MaxBytesError
 		if errors.As(err, &mb) {
@@ -113,7 +119,7 @@ func (c *rc) decodeBody(v any, optional bool) error {
 // answer 200 and change nothing), and numbers keep their text, so an integer beyond 2^53 reaches the object as it was
 // sent.
 func (c *rc) decodePatch(typ any) (map[string]any, error) {
-	data, err := io.ReadAll(c.r.Body)
+	data, err := c.readJSON()
 	if err != nil {
 		var mb *http.MaxBytesError
 		if errors.As(err, &mb) {
