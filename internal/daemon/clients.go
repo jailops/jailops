@@ -9,6 +9,7 @@ import (
 
 	"jailops.net/jailops/internal/lifecycle"
 	"jailops.net/jailops/internal/priv"
+	"jailops.net/jailops/internal/reconcile"
 	"jailops.net/jailops/internal/service"
 	"jailops.net/jailops/internal/service/zfsadapt"
 	"jailops.net/jailops/internal/sys/ifconfig"
@@ -37,8 +38,10 @@ type Clients struct {
 	// JailFiles reads and writes the files below jail roots (the helper in production, see service.JailFiles).
 	JailFiles service.JailFiles
 	Sysctl    func(ctx context.Context, name string) (string, error)
-	Mount     func(ctx context.Context, dataset string) error
-	Unmount   func(ctx context.Context, dataset string) error
+	// BootID reads the identity of the host's current boot (reconcile.ReadBootID; nil in tests: kern.boottime decides).
+	BootID  func(ctx context.Context) (string, error)
+	Mount   func(ctx context.Context, dataset string) error
+	Unmount func(ctx context.Context, dataset string) error
 	// Dial connects from the host to a jail (the health checks of an app
 	// installation); nil uses the network.
 	Dial func(ctx context.Context, network, address string) (net.Conn, error)
@@ -65,7 +68,7 @@ type ClientFactory func(ctx context.Context, cfg *Config, dev bool) (*Clients, e
 
 func fromHost(h priv.Host, files service.FS) *Clients {
 	return &Clients{ZFS: h.ZFS(), Jails: h.Jails(), PF: h.PF(), Net: h.Net(), Runner: h.Runner(), Files: files, Logs: h, JailFiles: h,
-		Sysctl: h.Sysctl, Mount: h.Mount, Unmount: h.Unmount, Host: h, HostSystem: h, WG: h, Keys: &zfsadapt.Keys{H: h, C: h.ZFS()},
+		Sysctl: h.Sysctl, BootID: reconcile.ReadBootID, Mount: h.Mount, Unmount: h.Unmount, Host: h, HostSystem: h, WG: h, Keys: &zfsadapt.Keys{H: h, C: h.ZFS()},
 		HostExec: top.ExecDirect}
 }
 

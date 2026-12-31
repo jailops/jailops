@@ -22,6 +22,7 @@ jail-snapshot-created
 jail-snapshot-deleted
 jail-stale-mounts-cleaned
 jail-started
+jail-stopped-outside
 jail-suspected-compromised
 jail-unexposed
 jail-updated

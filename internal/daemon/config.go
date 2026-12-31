@@ -352,6 +352,9 @@ type Limits struct {
 	// FileCopyBytes is the most bytes one file transfer into or out of a jail carries (`jailops cp`, the file routes
 	// of the API; default 2 GiB).
 	FileCopyBytes int64 `yaml:"file_copy_bytes"`
+	// ExportMax is the longest a `jailops jail export` may take (default 24h): the export holds its jail for the whole
+	// stream, so even a reader that keeps taking a few bytes does not hold it for good.
+	ExportMax Duration `yaml:"export_max"`
 }
 
 // Duration is a time.Duration that reads "30s" in YAML.
@@ -452,6 +455,9 @@ func (c Config) finish() (Config, error) {
 	}
 	if c.Limits.ExecIdle < 0 || c.Limits.ExecMax < 0 {
 		return c, fmt.Errorf("config: limits.exec_idle and limits.exec_max must not be negative (0 or unset: no limit)")
+	}
+	if c.Limits.ExportMax < 0 {
+		return c, fmt.Errorf("config: limits.export_max must not be negative (0 or unset: 24h)")
 	}
 	switch c.Log.Level {
 	case "debug", "info", "warn", "error":

@@ -117,6 +117,10 @@ type Daemon struct {
 	wg     sync.WaitGroup
 	once   sync.Once
 	failed chan error
+
+	// jumpSeen is when (on the monotonic clock of this process) housekeeping first found the clock far ahead of its
+	// last pass (housekeep.go); zero while it is not.
+	jumpSeen time.Time
 }
 
 // Run starts the daemon, waits for ctx to end and shuts down gracefully.
@@ -213,7 +217,13 @@ func Start(ctx context.Context, opts Options) (*Daemon, error) {
 	if err := priv.CheckHelperVersion(clients.HelperVersion, opts.Version); err != nil {
 		return nil, err
 	}
-	if err := ensureLayout(ctx, clients.ZFS, cfg); err != nil {
+	var verify func(context.Context, string) error
+	if r, ok := any(clients.Host).(service.StorageRegistrar); ok && clients.Host != nil {
+		verify = func(ctx context.Context, ds string) error {
+			return r.RegisterStorage(priv.WithAdmin(ctx, systemActor), ds)
+		}
+	}
+	if err := waitForLayout(ctx, clients.ZFS, cfg, verify, log, time.Now, sleepCtx); err != nil {
 		return nil, err
 	}
 	// 2. State, with the single-writer flock.
@@ -361,14 +371,14 @@ func Start(ctx context.Context, opts Options) (*Daemon, error) {
 		BootStateFile: filepath.Join(cfg.StateDir, "boot-id"), PendingKillsFile: filepath.Join(cfg.StateDir, "pending-pf-kills.json")}
 	trigger := make(chan struct{}, 1)
 	d.rec = reconcile.New(rcfg, reconcile.Env{Source: svc, Sink: svc, Actions: svc, Net: clients.Net, PF: clients.PF, Jails: clients.Jails,
-		Run: clients.Runner, Sysctl: clients.Sysctl, Routes: func(context.Context) ([]ifconfig.RouteEntry, error) { return priv.ReadRoutes() },
+		Run: clients.Runner, Sysctl: clients.Sysctl, BootID: clients.BootID, Routes: func(context.Context) ([]ifconfig.RouteEntry, error) { return priv.ReadRoutes() },
 		Mounts: func(context.Context) ([]string, error) { return priv.ReadMounts() },
 		Log:    log, Trigger: trigger, WG: clients.WG, AfterPass: func(ctx context.Context) { svc.SyncDNS(ctx) }})
 	svc.SetReconciler(d.rec)
 	// 6. Routes are verified against the permission table here.
 	srv, err := server.New(server.Config{
 		Svc: svc, Log: log, ClientCert: &d.cert, NoUI: !cfg.UI(),
-		MaxBody: cfg.Limits.MaxBodyBytes, RequestTimeout: cfg.Limits.RequestTimeout.Std(), KeepAlive: opts.KeepAlive, ConsoleGrace: opts.ConsoleGrace, ConsoleHangupWait: opts.ConsoleHangupWait,
+		MaxBody: cfg.Limits.MaxBodyBytes, RequestTimeout: cfg.Limits.RequestTimeout.Std(), ExportMax: cfg.Limits.ExportMax.Std(), KeepAlive: opts.KeepAlive, ConsoleGrace: opts.ConsoleGrace, ConsoleHangupWait: opts.ConsoleHangupWait,
 		Lockout: auth.LockoutConfig{Threshold: cfg.Limits.AuthFailureThreshold, Now: opts.Now},
 		HSTS:    d.certMgr.HSTS,
 	})
@@ -392,6 +402,7 @@ func Start(ctx context.Context, opts Options) (*Daemon, error) {
 	d.loop(bg, "reconcile", func(context.Context) { _ = d.rec.Run(admin) })
 	d.loop(bg, "state-events", func(ctx context.Context) { d.stateEvents(ctx, trigger) })
 	d.loop(bg, "housekeeping", d.housekeeping)
+	d.loop(bg, "storages", func(context.Context) { svc.RunStorageRetries(admin) }) // a pool imported after the start
 	if cfg.Devd.On() {
 		d.loop(bg, "devd", func(ctx context.Context) { svc.RunDevd(ctx, cfg.Devd.Pipe) })
 	}
@@ -617,21 +628,7 @@ func (d *Daemon) probeLoop(ctx context.Context) {
 // are the only rows that cannot be rebuilt).
 func (d *Daemon) housekeeping(ctx context.Context) {
 	var audited time.Time
-	run := func() {
-		_, _ = d.db.Sessions.PurgeExpired(ctx)
-		_, _ = d.db.Tokens.DeleteExpired(ctx)
-		_, _ = d.db.Operations.Prune(ctx, d.opts.Now().Add(-30*24*time.Hour))
-		if now := d.opts.Now(); now.Sub(audited) >= 24*time.Hour {
-			audited = now
-			if n, err := d.PruneAudit(ctx); err != nil {
-				d.log.Warn("audit log: pruning failed", "err", err)
-			} else if n > 0 {
-				d.log.Info("audit log: old entries deleted", "entries", n, "retention", d.cfg.Audit.Retention.Std().String(), "max_entries", d.cfg.Audit.MaxEntries)
-			}
-		}
-		d.backupDB(ctx)
-		d.svc.Housekeeping(ctx)
-	}
+	run := func() { d.housekeepingPass(ctx, &audited) }
 	run()
 	t := time.NewTicker(time.Hour)
 	defer t.Stop()
@@ -642,6 +639,35 @@ func (d *Daemon) housekeeping(ctx context.Context) {
 		case <-t.C:
 			run()
 		}
+	}
+}
+
+// housekeepingPass is one pass of housekeeping; audited is when the audit log was last pruned. Every step deletes by
+// the clock: on a clock far ahead of the last pass (clockAhead) the pass does nothing.
+func (d *Daemon) housekeepingPass(ctx context.Context, audited *time.Time) {
+	now := d.opts.Now()
+	if why := d.clockAhead(ctx, now); why != "" {
+		d.log.Warn("housekeeping: nothing is pruned: "+why, "now", now.UTC().Format(time.RFC3339))
+		return
+	}
+	_, _ = d.db.Sessions.PurgeExpired(ctx)
+	_, _ = d.db.Tokens.DeleteExpired(ctx)
+	_, _ = d.db.Operations.Prune(ctx, d.opts.Now().Add(-30*24*time.Hour))
+	if now := d.opts.Now(); now.Sub(*audited) >= 24*time.Hour {
+		*audited = now
+		if n, err := d.PruneAudit(ctx); err != nil {
+			d.log.Warn("audit log: pruning failed", "err", err)
+		} else if n > 0 {
+			d.log.Info("audit log: old entries deleted", "entries", n, "retention", d.cfg.Audit.Retention.Std().String(), "max_entries", d.cfg.Audit.MaxEntries)
+		}
+	}
+	d.backupDB(ctx)
+	d.prunePreDelete(ctx, now)
+	if d.svc != nil {
+		d.svc.Housekeeping(ctx)
+	}
+	if err := d.db.Meta.Set(ctx, housekeptKey, now.UTC().Format(time.RFC3339Nano)); err != nil {
+		d.log.Warn("housekeeping: the time of the pass could not be recorded", "err", err)
 	}
 }
 
@@ -671,10 +697,17 @@ func (d *Daemon) backupDB(ctx context.Context) {
 		d.log.Warn("database backup failed", "err", err)
 		return
 	}
-	// Keep the newest seven.
+	// Keep the newest seven. A copy named by a date after today (made while the clock was ahead) is not counted and
+	// not removed: counted, it would stay "newest" and each real copy would go as soon as it is made.
+	var copies []string
 	ents, _ := os.ReadDir(dir)
-	for i := 0; i < len(ents)-7; i++ {
-		_ = os.Remove(filepath.Join(dir, ents[i].Name()))
+	for _, e := range ents {
+		if n := e.Name(); strings.HasPrefix(n, "jailops-") && strings.HasSuffix(n, ".db") && n <= filepath.Base(name) {
+			copies = append(copies, n)
+		}
+	}
+	for i := 0; i < len(copies)-7; i++ {
+		_ = os.Remove(filepath.Join(dir, copies[i]))
 	}
 }
 

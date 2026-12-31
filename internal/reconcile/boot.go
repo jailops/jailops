@@ -25,6 +25,11 @@ func StartOrder(jails []JailDesired, running map[string]bool) (order []string, s
 
 // hostBooted says whether the host booted since the boot pass last ran (and records the boot it ran for): a daemon that
 // starts again on a host that stayed up leaves the jails as they are.
+//
+// The boot is told by kern.boot_id, which the kernel draws at random on every boot: a reboot a few seconds after the
+// previous boot is a new boot, and a clock set by hours is not. The record is the reading of kern.boottime on its first
+// line and "boot_id HEX" on the second. Without a boot identity (a record of an earlier release, a host that has none)
+// the two readings of kern.boottime decide (sameBoot, rebootedSince).
 func (r *Reconciler) hostBooted(ctx context.Context) bool {
 	f := r.cfg.BootStateFile
 	if f == "" {
@@ -32,26 +37,55 @@ func (r *Reconciler) hostBooted(ctx context.Context) bool {
 	}
 	prev, err := os.ReadFile(f)
 	known := err == nil
-	id := ""
+	prevTime, prevID := parseBootRecord(string(prev))
+	bt, id := "", ""
 	if r.env.Sysctl != nil {
-		id, _ = r.env.Sysctl(ctx, "kern.boottime")
+		bt, _ = r.env.Sysctl(ctx, "kern.boottime")
 	}
-	id = strings.TrimSpace(id)
-	if id == "" {
+	if r.env.BootID != nil {
+		id, _ = r.env.BootID(ctx)
+	}
+	bt, id = strings.TrimSpace(bt), strings.TrimSpace(id)
+	if bt == "" && id == "" {
 		// the boot of the host cannot be read: a first start still boots the jails, a later one does not
 		return !known
 	}
-	if known && sameBoot(strings.TrimSpace(string(prev)), id) && !r.rebootedSince(f, id) {
+	record := bt + "\n"
+	if id != "" {
+		record += "boot_id " + id + "\n"
+	}
+	var same bool
+	switch {
+	case !known:
+	case id != "" && prevID != "":
+		same = id == prevID
+	default:
+		same = bt != "" && sameBoot(prevTime, bt) && !r.rebootedSince(f, bt)
+	}
+	if same {
 		r.log.Info("the daemon started again on a host that stayed up: no jail is started at boot")
-		if strings.TrimSpace(string(prev)) != id { // the clock was set: keep the new reading
-			_ = os.WriteFile(f, []byte(id+"\n"), 0o600)
+		if string(prev) != record { // the clock was set, or the record had no boot identity yet: keep the new reading
+			_ = os.WriteFile(f, []byte(record), 0o600)
 		}
 		return false
 	}
-	if err := os.WriteFile(f, []byte(id+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(f, []byte(record), 0o600); err != nil {
 		r.log.Warn("the boot of the host could not be recorded", "err", err)
 	}
 	return true
+}
+
+// parseBootRecord reads the record hostBooted writes: the reading of kern.boottime and the boot identity ("" when the
+// record has none).
+func parseBootRecord(s string) (boottime, id string) {
+	lines := strings.Split(strings.TrimSpace(s), "\n")
+	boottime = strings.TrimSpace(lines[0])
+	for _, l := range lines[1:] {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(l), "boot_id "); ok {
+			id = strings.TrimSpace(v)
+		}
+	}
+	return boottime, id
 }
 
 func (r *Reconciler) bootPass(ctx context.Context, des Desired, obs *Observed, rep *Report, now time.Time) {
@@ -99,6 +133,26 @@ func (r *Reconciler) bootPass(ctx context.Context, des Desired, obs *Observed, r
 		}
 		rep.Started = append(rep.Started, name)
 		r.setBootCond(name, cond(CondBoot, true, "Started", "started at boot", now))
+	}
+}
+
+// BootLate is told the jails that became known after the boot pass ran (their storage could not be read then and can
+// now): the jails with boot.autostart among them start as they would have at boot, through the retries of the boot
+// pass. When this daemon ran no boot pass for a boot of the host (it started again on a host that stayed up), nothing
+// is started.
+func (r *Reconciler) BootLate(names []string) {
+	r.mu.Lock()
+	booted := r.booted
+	if booted {
+		for _, n := range names {
+			if _, ok := r.bootRetry[n]; !ok {
+				r.bootRetry[n] = bootTry{}
+			}
+		}
+	}
+	r.mu.Unlock()
+	if booted && len(names) > 0 {
+		r.Kick()
 	}
 }
 
@@ -171,6 +225,62 @@ func (r *Reconciler) bootRetryPass(ctx context.Context, des Desired, obs *Observ
 		drop(n)
 		rep.Started = append(rep.Started, n)
 		r.setBootCond(n, cond(CondBoot, true, "Started", fmt.Sprintf("started at boot (try %d)", t.n+1), now))
+	}
+}
+
+const (
+	// outsideRestarts is how many times within outsideWindow a jail with boot.autostart is started again after it was
+	// stopped outside JailOps; one that goes away more often is left stopped (a crash loop, or an operator who means it).
+	outsideRestarts = 3
+	outsideWindow   = time.Hour
+)
+
+// outsidePass asks about every jail the pass did not find running whether it was stopped outside JailOps
+// (StopWatcher), and starts a jail with boot.autostart again: what the host started at boot comes back after a stop
+// nobody asked JailOps for. A start that fails is tried again by the retries of the boot pass.
+func (r *Reconciler) outsidePass(ctx context.Context, des Desired, obs *Observed, rep *Report, now time.Time) {
+	sw, ok := r.env.Actions.(StopWatcher)
+	if !ok {
+		return
+	}
+	for _, j := range des.Jails {
+		if _, up := obs.Running[j.Name]; up || j.Problem != "" || !sw.StoppedOutside(ctx, j.Name) {
+			continue
+		}
+		if !j.Boot.Autostart {
+			continue
+		}
+		r.mu.Lock()
+		var recent []time.Time
+		for _, t := range r.outside[j.Name] {
+			if now.Sub(t) < outsideWindow {
+				recent = append(recent, t)
+			}
+		}
+		again := len(recent) < outsideRestarts
+		if again {
+			recent = append(recent, now)
+		}
+		r.outside[j.Name] = recent
+		r.mu.Unlock()
+		if !again {
+			why := fmt.Sprintf("stopped outside JailOps %d times within %s: not started again (start it by hand once the cause is fixed)", outsideRestarts+1, outsideWindow)
+			r.setBootCond(j.Name, cond(CondBoot, false, "NotStarted", why, now))
+			rep.Failures["jail/"+j.Name] = why
+			continue
+		}
+		if err := r.env.Actions.StartJail(ctx, j.Name); err != nil {
+			r.setBootCond(j.Name, cond(CondBoot, false, "StartFailed", "stopped outside JailOps; starting it again failed: "+err.Error(), now))
+			rep.Failures["jail/"+j.Name] = err.Error()
+			if !api.IsCode(err, api.CodeLocked) {
+				r.mu.Lock()
+				r.bootRetry[j.Name] = bootTry{n: 1, at: now}
+				r.mu.Unlock()
+			}
+			continue
+		}
+		rep.Started = append(rep.Started, j.Name)
+		r.setBootCond(j.Name, cond(CondBoot, true, "Started", "started again: it was stopped outside JailOps", now))
 	}
 }
 

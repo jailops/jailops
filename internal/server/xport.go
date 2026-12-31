@@ -19,6 +19,10 @@ import (
 // importIdle is how long an import waits for the next bytes of the file before it gives up.
 var importIdle = 2 * time.Minute
 
+// exportIdle is how long an export waits for the client to take more of the file before it gives up: the export holds
+// the jail (no start, stop, upgrade or delete meanwhile), so a reader that stalls must not hold it for good.
+var exportIdle = 2 * time.Minute
+
 // deadlineReader renews the read deadline of the connection before every read: the server's read timeout bounds a whole
 // request, and an upload of gigabytes is longer than that, but a client that stops sending is still cut off.
 type deadlineReader struct {
@@ -30,6 +34,28 @@ type deadlineReader struct {
 func (d *deadlineReader) Read(p []byte) (int, error) {
 	_ = d.ctl.SetReadDeadline(time.Now().Add(d.idle))
 	return d.r.Read(p)
+}
+
+// deadlineWriter renews the write deadline of the connection before every write: an export may take hours while the
+// client takes the file, but one that takes nothing for exportIdle, or that is still not done at the end of the
+// export's time, is cut off, and the export ends with its jail and snapshots given back.
+type deadlineWriter struct {
+	w    io.Writer
+	ctl  *http.ResponseController
+	idle time.Duration
+	end  time.Time
+}
+
+func (d *deadlineWriter) Write(p []byte) (int, error) {
+	_ = d.ctl.SetWriteDeadline(earlier(time.Now().Add(d.idle), d.end))
+	return d.w.Write(p)
+}
+
+func earlier(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
 }
 
 // countWriter counts what an export wrote.
@@ -55,8 +81,12 @@ func (s *Server) handleExport(c *rc) error {
 	name := c.pathArg("name")
 	c.object = "/api/v1/jails/" + name
 	ctl := http.NewResponseController(c.w)
-	// the file is written for as long as it takes, as long as the client takes it
-	_ = ctl.SetWriteDeadline(time.Time{})
+	// the file is written for as long as it takes while the client takes it, up to limits.export_max: the export holds
+	// the jail, and a client that stalls must not hold it for good
+	end := time.Now().Add(s.cfg.ExportMax)
+	_ = ctl.SetWriteDeadline(earlier(time.Now().Add(exportIdle), end))
+	ctx, cancel := context.WithDeadline(c.r.Context(), end)
+	defer cancel()
 	// the headers go out with the first byte of the file: an error before that is an ordinary error reply, one after it
 	// is the trailer of the reply (and, the footer missing, a file that no reader accepts)
 	fw := &firstWrite{w: c.w, set: func() {
@@ -68,8 +98,8 @@ func (s *Server) handleExport(c *rc) error {
 		c.status = http.StatusOK
 		c.w.WriteHeader(http.StatusOK)
 	}}
-	cw := &countWriter{w: fw}
-	sum, err := s.svc.ExportJail(c.r.Context(), name, req, cw)
+	cw := &countWriter{w: &deadlineWriter{w: fw, ctl: ctl, idle: exportIdle, end: end}}
+	sum, err := s.svc.ExportJail(ctx, name, req, cw)
 	detail := "export " + sum + fmt.Sprintf(" bytes=%d", cw.n)
 	if err != nil {
 		detail = fmt.Sprintf("export failed after %d bytes: %v", cw.n, err)

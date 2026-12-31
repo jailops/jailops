@@ -32,10 +32,9 @@ func (s *Service) RefreshJails(ctx context.Context) error {
 	if s.life == nil {
 		return nil
 	}
-	found, err := s.life.Discover(ctx)
-	if err != nil {
-		return err
-	}
+	looked := s.lifecycleStorages()
+	found, bad := s.life.DiscoverOn(ctx, looked) // a storage that cannot be read hides its own jails, no others
+	s.noteStorages(looked, bad)
 	m := map[string]*jailEntry{}
 	for _, f := range found {
 		project, name := validate.SplitQualified(f.Key)
@@ -56,9 +55,10 @@ func (s *Service) RefreshJails(ctx context.Context) error {
 			s.log.Warn("jail has a root layout this release does not support: it does not start; a running one can be stopped, and it can be deleted", "jail", f.Key)
 		}
 	}
-	s.mu.Lock()
-	s.jails = m
-	s.mu.Unlock()
+	s.installRegistry(m, bad)
+	if len(bad) > 0 {
+		s.RetryStorages(ctx) // the root helper names the cause (a pool that is not imported)
+	}
 	return nil
 }
 
@@ -120,6 +120,7 @@ func (s *Service) markStarted(name string) {
 	rt.startedAt = s.now().UTC()
 	s.status[name] = rt
 	s.mu.Unlock()
+	s.outside.setUp(name, true)
 }
 
 func (s *Service) markStopped(name string) {
@@ -128,6 +129,7 @@ func (s *Service) markStopped(name string) {
 	rt.startedAt = time.Time{}
 	s.status[name] = rt
 	s.mu.Unlock()
+	s.outside.setUp(name, false)
 }
 
 // view builds the API form of a jail with its observed status. running is
@@ -170,6 +172,9 @@ func (s *Service) view(ctx context.Context, e *jailEntry, running map[string]int
 	}
 	st.Drift = rt.drift
 	st.Conditions = append(st.Conditions, rt.conditions...)
+	if at := s.outside.since(name); !at.IsZero() && !up {
+		st.Conditions = outsideCondition(st.Conditions, at)
+	}
 	shellConds, shellSetup := s.shellCondition(name)
 	st.Conditions = append(st.Conditions, shellConds...)
 	st.ShellSetup = shellSetup

@@ -293,6 +293,8 @@ type Service struct {
 	stMu     sync.RWMutex
 	storages map[string]*storageInfo
 	placed   map[string]string
+	// unavail maps each storage that could not be read when its jails were looked for to why (storageavail.go).
+	unavail map[string]string
 	// pending are the jails being created: their share of the project
 	// quotas is reserved from admission until they are in the registry.
 	quotaMu sync.Mutex
@@ -318,6 +320,8 @@ type Service struct {
 	keys keyState
 	// ready is what GET /readyz answers (ready.go).
 	ready readyState
+	// outside is what JailOps knows of the power of its jails, to tell a stop outside it (stoppedoutside.go).
+	outside outsideState
 
 	mu sync.RWMutex
 	// linuxBuilds counts Linux image builds in progress; the host keeps the Linux kernel state while one runs.

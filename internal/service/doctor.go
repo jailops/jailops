@@ -79,6 +79,8 @@ func (s *Service) Doctor(ctx context.Context) api.DoctorReport {
 	s.doctorJailRefs(c)
 	s.doctorLogForward(c)
 	s.doctorDevd(c)
+	s.doctorStorages(c)
+	s.doctorStoppedOutside(c)
 	rep := api.DoctorReport{Time: s.now().UTC(), Host: s.d.Hostname, Checks: c.list, Status: api.DoctorOK}
 	rank := map[api.DoctorStatus]int{api.DoctorOK: 0, api.DoctorInfo: 0, api.DoctorUnknown: 1, api.DoctorWarn: 2, api.DoctorFail: 3}
 	for _, ch := range c.list {
@@ -342,11 +344,14 @@ func (s *Service) doctorLeftovers(ctx context.Context, c *checkSet) {
 	for _, o := range vols {
 		known[o.Meta.Project+"/"+o.Meta.Name] = true
 	}
-	var parked, orphans []string
+	var parked, orphans, unread []string
 	for _, si := range s.storageList() {
 		root := si.lifecycle().Root + "/projects/"
 		list, err := z.List(ctx, zfs.ListOpts{Root: strings.TrimSuffix(root, "/"), Recursive: true, Props: []string{"used"}})
 		if err != nil {
+			if !api.IsCode(err, api.CodeNotFound) {
+				unread = append(unread, si.Name)
+			}
 			continue
 		}
 		for _, d := range list {
@@ -367,6 +372,8 @@ func (s *Service) doctorLeftovers(ctx context.Context, c *checkSet) {
 	case len(parked) > 0:
 		c.add("storage.leftovers", api.DoctorInfo, "datasets of jails that a restore replaced are kept: "+strings.Join(parked, ", "),
 			"keep them until the restored jail is checked, then destroy each with 'zfs destroy -r NAME'; they count against the project's storage quota")
+	case len(unread) > 0:
+		c.add("storage.leftovers", api.DoctorUnknown, "what is left on the storages that cannot be read is not known: "+strings.Join(unread, ", "), "see storage.available")
 	default:
 		c.add("storage.leftovers", api.DoctorOK, "no dataset is left that no object of a project accounts for", "")
 	}

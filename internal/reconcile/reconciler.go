@@ -60,6 +60,9 @@ type Env struct {
 	Run     run.Runner
 	// Sysctl reads sysctl values (optional; the runner is used otherwise).
 	Sysctl func(ctx context.Context, name string) (string, error)
+	// BootID reads the identity of the current boot of the host (kern.boot_id: random, new on every boot). Optional:
+	// without it, or when it gives nothing, a boot is told by kern.boottime.
+	BootID func(ctx context.Context) (string, error)
 	Clock  Clock
 	Log    *slog.Logger
 	// Routes reads the routing table. Optional: without it the loop does not look at routes, and a route that went
@@ -101,7 +104,12 @@ type Reconciler struct {
 	mu       sync.Mutex
 	last     Report
 	bootDone bool
+	// booted is set when this daemon ran the boot pass for a boot of the host (not for a restart of the daemon).
+	booted   bool
 	bootCond map[string]api.Condition
+	// outside holds, per jail, the times in the last hour a jail with boot.autostart was started again after it was
+	// stopped outside JailOps (outsidePass): a jail that keeps going away is not started again forever.
+	outside map[string][]time.Time
 	// bootRetry holds the jails whose start at boot failed for a reason that can pass (a refused anchor, a slow pfctl, an
 	// interface list that failed once): each pass tries them again, a few times, instead of leaving them down.
 	bootRetry map[string]bootTry
@@ -163,7 +171,7 @@ func New(cfg Config, env Env) *Reconciler {
 		env.Log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
 	return &Reconciler{cfg: cfg, env: env, log: env.Log, kick: make(chan struct{}, 1),
-		bootCond: map[string]api.Condition{}, bootRetry: map[string]bootTry{}, proxies: map[string]*proxyHandle{}, setSysctl: map[string]bool{},
+		bootCond: map[string]api.Condition{}, bootRetry: map[string]bootTry{}, outside: map[string][]time.Time{}, proxies: map[string]*proxyHandle{}, setSysctl: map[string]bool{},
 		jailSideOK: map[string]int{}, pendingKills: map[string]map[string]bool{}, fwSince: map[string]fwState{}}
 }
 
@@ -377,6 +385,7 @@ func (r *Reconciler) Pass(ctx context.Context) Report {
 		}
 	}
 	r.sweepKills(ctx, handled)
+	r.outsidePass(ctx, des, obs, &rep, now)
 	r.staleAnchorPass(ctx, des, obs, &rep)
 	for _, j := range des.Jails {
 		if _, up := obs.Running[j.Name]; !up {
@@ -399,6 +408,9 @@ func (r *Reconciler) Pass(ctx context.Context) Report {
 	r.orphanPass(ctx, des, obs, ex, netStatus, &rep)
 	if r.cfg.Autostart && !r.bootDone {
 		if r.hostBooted(ctx) {
+			r.mu.Lock()
+			r.booted = true
+			r.mu.Unlock()
 			r.bootPass(ctx, des, obs, &rep, now)
 		}
 		r.bootDone = true

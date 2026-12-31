@@ -422,6 +422,9 @@ first and starts the helper before it:
 .Bl -tag -width SIGTERM
 .It Dv SIGHUP
 Reread the storage file and verify every storage root again.
+The daemon also asks for an inactive root to be verified again (it registers
+it once more) every minute while the root stays inactive, so a pool imported
+after the helper started is used without a signal.
 .It Dv SIGTERM , Dv SIGINT
 Stop: the server shuts down and the socket and pidfile are removed.
 .It Dv SIGPIPE

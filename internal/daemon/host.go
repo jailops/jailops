@@ -8,8 +8,11 @@ import (
 	"filippo.io/age"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"runtime"
+	"strings"
+	"time"
 
 	"jailops.net/jailops/internal/auth"
 	"jailops.net/jailops/internal/state"
@@ -102,6 +105,56 @@ func trimNL(b []byte) []byte {
 		b = b[:len(b)-1]
 	}
 	return b
+}
+
+// waitForLayout runs ensureLayout, and waits while the root helper cannot use the JailOps dataset (its pool was not
+// imported at boot: the helper keeps the root inactive and answers forbidden for every name below it). Exiting would
+// make daemon(8) start the daemon again every ten seconds with a message that names no cause; waiting, the daemon asks
+// the helper to verify the root again (verify: a pool imported since makes it usable, and the answer names the cause),
+// logs the cause and the fix at most once a minute, backs off to a try a minute, and goes on by itself once the pool is
+// imported. It ends when ctx ends (the daemon is stopped).
+func waitForLayout(ctx context.Context, z zfs.Client, cfg Config, verify func(context.Context, string) error, log *slog.Logger,
+	now func() time.Time, wait func(context.Context, time.Duration) error) error {
+	delay := 5 * time.Second
+	var said time.Time
+	for {
+		err := ensureLayout(ctx, z, cfg)
+		if err == nil || !api.IsCode(err, api.CodeForbidden) || verify == nil {
+			return err
+		}
+		cause := err
+		if verr := verify(ctx, cfg.Dataset); verr == nil {
+			// the root is usable now
+			if err = ensureLayout(ctx, z, cfg); err == nil || !api.IsCode(err, api.CodeForbidden) {
+				return err
+			}
+			cause = err
+		} else if !api.IsCode(verr, api.CodeAlreadyExists) {
+			cause = verr
+		}
+		pool, _, _ := strings.Cut(cfg.Dataset, "/")
+		if t := now(); said.IsZero() || t.Sub(said) >= time.Minute {
+			said = t
+			log.Error("the JailOps dataset cannot be used: waiting for it", "dataset", cfg.Dataset, "err", cause,
+				"hint", "import its pool (zpool import "+pool+"); the daemon goes on within a minute")
+		}
+		if werr := wait(ctx, delay); werr != nil {
+			return fmt.Errorf("daemon: the dataset %s cannot be used: %w", cfg.Dataset, cause)
+		}
+		delay = min(2*delay, time.Minute)
+	}
+}
+
+// sleepCtx waits for d or for the end of ctx.
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
 }
 
 // ensureLayout creates the JailOps datasets on first start and refuses to run

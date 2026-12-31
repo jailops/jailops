@@ -61,6 +61,7 @@ limits:
   # exec_sessions_per_jail: 8
   # exec_idle: 0   # end a shell or exec session after this long without traffic (default 0: never)
   # exec_max: 0    # end a session after this long (default 0: never)
+  # export_max: 24h  # the longest a jailops jail export may take: the export holds its jail meanwhile
   # auth_failure_threshold: 5     # failed authentications from one source before it is locked out
 
 # Dedicated networks for `jailops project create NAME --new-network`: each project gets a subnet carved from this pool.

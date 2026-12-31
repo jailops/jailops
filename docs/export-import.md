@@ -17,6 +17,8 @@ jailops --host host-a jail export web --to - | jailops --host host-b jail import
 
 The datasets are read as they are at one moment, as if the host had lost power then; a database recovers as it does after a crash. Export while the jail runs; it is busy (no stop, no upgrade) until the file is written. `--snapshot NAME` exports the state of a snapshot made earlier (`jail snapshot create`). `--zstd` compresses the data in the file.
 
+**An export is bounded in time,** because it holds the jail: a reader that takes nothing for two minutes (a pipe whose reader stalled, a remote disk that blocks) and an export still running after `limits.export_max` (24 hours unless set in `jailopsd.yaml`) end it. The file is then incomplete, the export's snapshots are removed and the jail is free again.
+
 ## Import
 
 The file is read once. Its manifest is checked first against the host and the project, with the checks a new jail goes through:

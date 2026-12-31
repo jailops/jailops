@@ -3,7 +3,7 @@ Jail FirewallApplied: Applied NotLoaded PFNotApplying StatesPending Unverified
 Jail Healthy: Degraded
 Jail InSync: Drift InSync
 Jail Limits: NotEnforced
-Jail Ready: Invalid Running Stopped
+Jail Ready: Invalid Running Stopped StoppedOutside
 Jail ShellSetup: Failed Installing
 Jail SuspectedCompromised: PreflightFinding
 Jail UnsupportedLayout: EarlierRelease

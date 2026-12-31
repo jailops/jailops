@@ -43,6 +43,8 @@ type Config struct {
 	MaxBody int64
 	// RequestTimeout bounds ordinary requests (default 60s).
 	RequestTimeout time.Duration
+	// ExportMax bounds an export of a jail, which holds the jail while it runs (limits.export_max, default 24h).
+	ExportMax time.Duration
 	// KeepAlive is the SSE comment interval (default 15s).
 	KeepAlive time.Duration
 	// ConsoleGrace replaces how long a console lives without a viewer (default 5m) and ConsoleHangupWait how long its
@@ -97,6 +99,9 @@ func New(cfg Config) (*Server, error) {
 	}
 	if cfg.KeepAlive <= 0 {
 		cfg.KeepAlive = 15 * time.Second
+	}
+	if cfg.ExportMax <= 0 {
+		cfg.ExportMax = 24 * time.Hour
 	}
 	if cfg.ConsoleGrace <= 0 {
 		cfg.ConsoleGrace = consoleGrace
