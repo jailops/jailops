@@ -54,6 +54,10 @@ func (d *Daemon) serve(ln net.Listener, name string, _ *tls.Config) {
 		IdleTimeout:       2 * time.Minute,
 		MaxHeaderBytes:    64 << 10,
 		ErrorLog:          slog.NewLogLogger(d.log.Handler(), slog.LevelWarn),
+		// An HTTP/2 connection whose client takes no byte of what it has to write (the reader of an export's pipe
+		// stalled, and the client's socket is full) blocks every stream of it, where no deadline of a stream reaches:
+		// it is closed, as a client that is gone. The idle cut-off of an export is the same two minutes.
+		HTTP2: &http.HTTP2Config{WriteByteTimeout: cmp.Or(d.opts.WriteByteTimeout, 2*time.Minute)},
 	}
 	d.servers = append(d.servers, hs)
 	d.go_(func() {

@@ -332,18 +332,21 @@ func (l *Local) RegisterStorage(ctx context.Context, dataset string) error {
 	l.rootsMu.Lock()
 	defer l.rootsMu.Unlock()
 	cur := l.cfg.reg.all()
-	if len(cur) >= MaxStorageRoots {
-		return invalid("too many storage roots (limit %d)", MaxStorageRoots)
-	}
-	for _, e := range cur {
+	for i, e := range cur {
 		switch {
-		case e.Dataset == dataset:
+		case e.Dataset == dataset && e.active():
 			return api.Errorf(api.CodeAlreadyExists, "storage root %s is already registered", dataset)
+		case e.Dataset == dataset:
+			return l.reverifyLocked(ctx, cur, i)
 		case dsInside(dataset, e.Dataset):
 			return forbidden("%s lies inside the storage root %s", dataset, e.Dataset)
 		case dsInside(e.Dataset, dataset):
 			return forbidden("%s contains the storage root %s", dataset, e.Dataset)
 		}
+	}
+	// the bound is for new roots: one that is registered already is verified again above whatever the count
+	if len(cur) >= MaxStorageRoots {
+		return invalid("too many storage roots (limit %d)", MaxStorageRoots)
 	}
 	mp, err := l.rootMountpoint(ctx, dataset)
 	if err != nil {
@@ -375,6 +378,34 @@ func (l *Local) RegisterStorage(ctx context.Context, dataset string) error {
 		return err
 	}
 	l.cfg.reg.set(append(cur, rootEntry{Dataset: dataset, Mount: mp}))
+	return nil
+}
+
+// reverifyLocked verifies the inactive root cur[i] again, as ReloadRoots does: a pool imported since the helper started
+// makes it usable without a restart. It returns why the root is still not usable. The caller holds rootsMu.
+func (l *Local) reverifyLocked(ctx context.Context, cur []rootEntry, i int) error {
+	e := &cur[i]
+	mp, err := l.rootMountpoint(ctx, e.Dataset)
+	if err == nil {
+		err = l.checkRootSystem(ctx, e.Dataset, mp)
+	}
+	if err == nil {
+		for j, o := range cur {
+			if j != i && o.active() && (within(o.Mount, mp) || within(mp, o.Mount)) {
+				err = forbidden("mountpoint %s overlaps the mountpoint %s of %s", mp, o.Mount, o.Dataset)
+			}
+		}
+	}
+	if err == nil {
+		err = l.sealRoot(ctx, e.Dataset, mp)
+	}
+	if err != nil {
+		e.Err = err.Error()
+		l.cfg.reg.set(cur)
+		return err
+	}
+	e.Mount, e.Err = mp, ""
+	l.cfg.reg.set(cur)
 	return nil
 }
 

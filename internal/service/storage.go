@@ -148,6 +148,7 @@ func (s *Service) addStorage(name string, spec api.StorageSpec, root, mountBase 
 func (s *Service) dropStorage(name string) {
 	s.stMu.Lock()
 	delete(s.storages, name)
+	delete(s.unavail, name)
 	s.stMu.Unlock()
 }
 

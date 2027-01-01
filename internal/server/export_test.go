@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"time"
 
 	"jailops.net/jailops/internal/auth"
 )
@@ -23,4 +24,11 @@ func ConsoleSessions(s *Server) int {
 func ConsoleEnded(s *Server, id string) bool {
 	cs := s.consoles.get(id)
 	return cs == nil || cs.ended()
+}
+
+// SetExportIdle replaces how long an export waits for the client to take more of the file, and returns the undo.
+func SetExportIdle(d time.Duration) func() {
+	old := exportIdle
+	exportIdle = d
+	return func() { exportIdle = old }
 }

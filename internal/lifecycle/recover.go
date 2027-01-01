@@ -2,6 +2,7 @@ package lifecycle
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path"
 	"strings"
@@ -110,23 +111,44 @@ type Found struct {
 
 // Discover lists the jail container datasets below every storage
 // (<root>/projects/<project>/jails/<name>). Datasets without
-// jailops:managed=on and jailops:kind=container are ignored.
+// jailops:managed=on and jailops:kind=container are ignored. A storage that
+// cannot be read does not hide the jails of the others: they are returned, with
+// the errors of the storages that could not be read.
 func (s *Service) Discover(ctx context.Context) ([]Found, error) {
-	sts := []Storage{{Root: s.Cfg.Root, MountBase: s.Cfg.MountBase}}
-	if s.Cfg.Storages != nil {
-		sts = s.Cfg.Storages()
+	found, bad := s.DiscoverOn(ctx, s.storages())
+	var errs []error
+	for _, st := range s.storages() {
+		if err := bad[st.Name]; err != nil {
+			errs = append(errs, fmt.Errorf("storage %s: %w", st.Name, err))
+		}
 	}
-	var out []Found
+	return found, errors.Join(errs...)
+}
+
+// storages is every storage the jails can be on.
+func (s *Service) storages() []Storage {
+	if s.Cfg.Storages != nil {
+		return s.Cfg.Storages()
+	}
+	return []Storage{{Root: s.Cfg.Root, MountBase: s.Cfg.MountBase}}
+}
+
+// DiscoverOn is Discover on the storages sts. unavailable maps the name of each storage that could not be read (a pool
+// that is not imported, a root the helper could not verify) to why; the jails of the others are in found.
+func (s *Service) DiscoverOn(ctx context.Context, sts []Storage) (found []Found, unavailable map[string]error) {
+	unavailable = map[string]error{}
 	for _, st := range sts {
 		base := path.Join(st.Root, "projects")
 		if ok, e := s.ZFS.Exists(ctx, base); e != nil {
-			return out, e
+			unavailable[st.Name] = e
+			continue
 		} else if !ok {
 			continue
 		}
 		all, err := s.ZFS.Descendants(ctx, base)
 		if err != nil {
-			return out, err
+			unavailable[st.Name] = err
+			continue
 		}
 		for _, d := range all {
 			parts := strings.Split(strings.TrimPrefix(d, base+"/"), "/")
@@ -141,10 +163,10 @@ func (s *Service) Discover(ctx context.Context) ([]Found, error) {
 			if err != nil {
 				continue
 			}
-			out = append(out, Found{Key: key, Storage: st})
+			found = append(found, Found{Key: key, Storage: st})
 		}
 	}
-	return out, nil
+	return found, unavailable
 }
 
 // RebuildOn rebuilds one discovered jail. The jail's datasets are read from

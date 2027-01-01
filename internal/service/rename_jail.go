@@ -262,6 +262,7 @@ func (s *Service) moveKeyCaches(key, newKey string) {
 	s.mu.Lock()
 	delete(s.status, key)
 	s.mu.Unlock()
+	s.outside.move(key, newKey)
 }
 
 // logSelectorWarnings names the log sinks that select jails by the old name: a sink selects a name in every project,

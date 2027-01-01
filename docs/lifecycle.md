@@ -472,6 +472,14 @@ project and the jail.
 - **The resolver**: a host whose `/etc/resolv.conf` is rewritten by `resolvconf` or DHCP at boot changes what the jails
   get; `jailops doctor` (`network.dns`) asks the gateway of every network.
 - **A reboot starts only the jails with autostart** (`jailops boot`). A jail you stopped for maintenance stays stopped.
+  The daemon tells a reboot from a restart of its own by `kern.boot_id`, so a second reboot right after the first (the
+  kernel panicked once it was up) starts them too, and `service jailopsd restart` after a package upgrade starts none
+  ([operations.md](operations.md#start-at-boot)).
+- **A clock that is wrong at boot** (a dead RTC battery, a VM restored from an image): the daemon's housekeeping deletes
+  by the clock (expired tokens, the audit log past its retention, the snapshots of upgrades past their 14 days), and
+  what it deleted on a clock far ahead stays deleted when ntpd sets it right. So it prunes nothing while the clock is
+  more than a day ahead of its last pass, logs `housekeeping: nothing is pruned` with the reason, and goes on once the
+  clock is right or the daemon has run a day on the new time (a host that was off for long).
 - **The nightly image upgrade and a planned host reboot**: a host that is off at the chosen time runs the image upgrade
   when it is back within four hours; a reboot in that window runs it right after boot.
 

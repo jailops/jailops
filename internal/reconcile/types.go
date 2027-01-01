@@ -181,6 +181,15 @@ type Actions interface {
 	StartJail(ctx context.Context, name string) error
 }
 
+// StopWatcher is Actions that knows which jails JailOps itself started and stopped. The loop asks it about every jail
+// a pass does not find running; an Actions without it is not asked, and a jail that goes away outside JailOps stays
+// stopped without a word.
+type StopWatcher interface {
+	// StoppedOutside says whether JailOps had the jail running and did not stop it (FreeBSD's service jail stop, jail -r
+	// by hand, all its processes ended). It answers true once per such stop and records it.
+	StoppedOutside(ctx context.Context, name string) bool
+}
+
 // Clock is the injected time source.
 type Clock interface {
 	Now() time.Time

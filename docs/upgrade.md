@@ -45,7 +45,7 @@ What protects your data across an upgrade:
 
 - The daemon copies its SQLite database (users, token hashes, sessions, audit log) with `VACUUM INTO` once a day into
   `<data_dir>/backups/`, keeping the newest seven, writes `jailops.db.before-schema-N` before a schema migration, and a
-  ZFS snapshot of the state dataset is taken before destructive operations.
+  ZFS snapshot of the state dataset is taken before each delete of a stored object (`@jo-pre-delete-*`, kept 14 days).
 - Everything else is derived: the jail files and PF anchors are rendered again from the stored objects on the next pass.
 - Back up `<data_dir>/secrets.key` (the age identity that opens sealed secrets), `backup.key` and your TLS material with your
   own tools; they are not in a JailOps backup.

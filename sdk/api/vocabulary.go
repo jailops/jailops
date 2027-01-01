@@ -37,7 +37,7 @@ var Conditions = []ConditionSpec{
 	{"Jail", "Healthy", []string{"Degraded"}},
 	{"Jail", "InSync", []string{"Drift", "InSync"}},
 	{"Jail", "Limits", []string{"NotEnforced"}},
-	{"Jail", "Ready", []string{"Invalid", "Running", "Stopped"}},
+	{"Jail", "Ready", []string{"Invalid", "Running", "Stopped", "StoppedOutside"}},
 	{"Jail", "ShellSetup", []string{"Failed", ShellInstalling}},
 	{"Jail", "UpgradeIncomplete", []string{"Interrupted", "RollbackFailed"}},
 	{"Jail", "SuspectedCompromised", []string{"PreflightFinding"}},

@@ -16,10 +16,12 @@ import (
 
 // Hooks are callbacks into the rest of the daemon.
 type Hooks struct {
-	// BeforeDestructive runs, with the store locked, before a delete is
-	// written. The daemon uses it to snapshot the state dataset. If it
-	// returns an error the delete is not performed. It must not call back
-	// into the Store.
+	// BeforeDestructive runs before a delete is written, without the store's
+	// lock: the daemon uses it to snapshot the state dataset, which can take
+	// seconds, and reads of the state go on meanwhile. An object that changes
+	// while it runs is snapshotted again (or the delete refused when it named a
+	// generation), so the snapshot holds what is deleted. If it returns an
+	// error the delete is not performed.
 	BeforeDestructive func(kind api.Kind, name string) error
 }
 
@@ -339,6 +341,53 @@ func (s *Store) ApplyCommitted(cmd Command) (Result, error) {
 	if err := cmd.Validate(); err != nil {
 		return Result{}, err
 	}
+	var snapped *Object // the object the hook ran for
+	for try := 0; ; try++ {
+		if cmd.Op == OpDelete && s.opts.Hooks.BeforeDestructive != nil {
+			o, err := s.beforeDelete(cmd)
+			if err != nil {
+				return Result{}, err
+			}
+			snapped = o
+		}
+		res, err := s.applyLocked(cmd, snapped)
+		if errors.Is(err, errChanged) {
+			if try < 2 {
+				continue
+			}
+			return Result{}, api.Errorf(api.CodeBusy, "%s %q changed while it was being deleted; try again", cmd.Kind, firstNonEmpty(cmd.Name, cmd.UUID))
+		}
+		return res, err
+	}
+}
+
+// errChanged says that the object of a delete changed after BeforeDestructive ran for it.
+var errChanged = errors.New("changed since the snapshot")
+
+// beforeDelete checks a delete as applyDelete does, then runs BeforeDestructive without the lock. It returns a copy of
+// the object it ran for.
+func (s *Store) beforeDelete(cmd Command) (*Object, error) {
+	s.mu.RLock()
+	old := s.resolve(cmd)
+	err := s.checkDelete(cmd, old)
+	if s.closed {
+		err = api.Errorf(api.CodeInternal, "state store is closed")
+	}
+	if err == nil {
+		old = old.clone()
+	}
+	s.mu.RUnlock()
+	if err != nil {
+		return nil, err
+	}
+	if err := s.opts.Hooks.BeforeDestructive(old.Kind, old.Metadata.Name); err != nil {
+		return nil, fmt.Errorf("before destructive hook: %w", err)
+	}
+	return old, nil
+}
+
+// applyLocked applies cmd under the lock. snapped is the object BeforeDestructive ran for (a delete), or nil.
+func (s *Store) applyLocked(cmd Command, snapped *Object) (Result, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -353,6 +402,13 @@ func (s *Store) ApplyCommitted(cmd Command) (Result, error) {
 	case OpPut:
 		res, ev, err = s.applyPut(cmd)
 	case OpDelete:
+		if old := s.resolve(cmd); old != nil && snapped != nil &&
+			(old.Metadata.UUID != snapped.Metadata.UUID || old.Metadata.Generation != snapped.Metadata.Generation) {
+			if err := s.checkDelete(cmd, old); err != nil {
+				return Result{}, err // the delete named the generation it read
+			}
+			return Result{}, errChanged
+		}
 		res, ev, err = s.applyDelete(cmd)
 	}
 	if err != nil {
@@ -483,22 +539,25 @@ func (s *Store) applyPut(cmd Command) (Result, *Event, error) {
 		&Event{Type: typ, Kind: cmd.Kind, UUID: uuid, Name: cmd.Name, Project: project, Generation: obj.Metadata.Generation}, nil
 }
 
-func (s *Store) applyDelete(cmd Command) (Result, *Event, error) {
-	old := s.resolve(cmd)
+// checkDelete refuses a delete of old (the object cmd names, nil when there is none) that cannot happen.
+func (s *Store) checkDelete(cmd Command, old *Object) error {
 	if old == nil {
-		return Result{}, nil, api.Errorf(api.CodeNotFound, "%s %q not found", cmd.Kind, firstNonEmpty(cmd.Name, cmd.UUID))
+		return api.Errorf(api.CodeNotFound, "%s %q not found", cmd.Kind, firstNonEmpty(cmd.Name, cmd.UUID))
 	}
 	if cmd.ExpectGeneration > 0 && cmd.ExpectGeneration != old.Metadata.Generation {
-		return Result{}, nil, api.Errorf(api.CodePreconditionFailed, "%s %q is at generation %d, not %d", cmd.Kind, old.Metadata.Name, old.Metadata.Generation, cmd.ExpectGeneration).
+		return api.Errorf(api.CodePreconditionFailed, "%s %q is at generation %d, not %d", cmd.Kind, old.Metadata.Name, old.Metadata.Generation, cmd.ExpectGeneration).
 			WithDetail("generation", fmt.Sprint(old.Metadata.Generation))
 	}
 	if cmd.ExpectGeneration < AnyGeneration {
-		return Result{}, nil, api.Errorf(api.CodeInvalid, "invalid expect_generation %d", cmd.ExpectGeneration)
+		return api.Errorf(api.CodeInvalid, "invalid expect_generation %d", cmd.ExpectGeneration)
 	}
-	if h := s.opts.Hooks.BeforeDestructive; h != nil {
-		if err := h(old.Kind, old.Metadata.Name); err != nil {
-			return Result{}, nil, fmt.Errorf("before destructive hook: %w", err)
-		}
+	return nil
+}
+
+func (s *Store) applyDelete(cmd Command) (Result, *Event, error) {
+	old := s.resolve(cmd)
+	if err := s.checkDelete(cmd, old); err != nil {
+		return Result{}, nil, err
 	}
 	if err := removeObjectFiles(s.objectPath(old.Kind, old.Metadata.UUID), s.opts.Fault); err != nil {
 		return Result{}, nil, api.Errorf(api.CodeInternal, "delete: %v", err)
