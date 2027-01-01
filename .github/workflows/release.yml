@@ -1,6 +1,9 @@
 name: Release
 
-# A tag v* makes the GitHub release (archives, Linux packages). The FreeBSD packages come from jailops-packages (PkgOps). Nothing here deploys to a host.
+# A tag v* makes the GitHub release (archives, Linux packages, the SBOM of every archive, the checksums) and the build
+# provenance of every one of those files (docs/ci-supply-chain.md). GoReleaser leaves the release a draft; the last step
+# publishes it once the provenance exists. The FreeBSD packages come from jailops-packages (PkgOps). Nothing here deploys
+# to a host. A run by hand (workflow_dispatch) builds a snapshot: it publishes no release and attests nothing.
 on:
   push:
     tags: ["v*"]
@@ -32,9 +35,12 @@ jobs:
     name: GitHub release
     needs: check
     runs-on: ubuntu-latest
-    # the only job that can write: it publishes the release
+    # the only job that can write: it publishes the release and signs its provenance (an OIDC token for Sigstore, and the
+    # attestations API); no other job gets these
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -48,6 +54,17 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: web/package-lock.json
+      - name: syft, which makes the SBOM of every archive (a pinned release, its sha256 checked)
+        env:
+          SYFT_VERSION: 1.58.0
+          # syft_1.58.0_linux_amd64.tar.gz in syft_1.58.0_checksums.txt of the release
+          SYFT_SHA256: 8bf6b1b9f1cd0b9eaca595f8f4b45f5d2815850a5b0f78d31fac0023772d24e8
+        run: |
+          curl -fsSL --retry 3 --retry-delay 2 -o "$RUNNER_TEMP/syft.tar.gz" "https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}/syft_${SYFT_VERSION}_linux_amd64.tar.gz"
+          echo "$SYFT_SHA256  $RUNNER_TEMP/syft.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/syft"
+          tar -xzf "$RUNNER_TEMP/syft.tar.gz" -C "$RUNNER_TEMP/syft" syft
+          echo "$RUNNER_TEMP/syft" >> "$GITHUB_PATH"
       - uses: goreleaser/goreleaser-action@e435ccd777264be153ace6237001ef4d979d3a7a # v6
         with:
           version: v2.20.2
@@ -55,3 +72,24 @@ jobs:
           args: release --clean ${{ github.ref_type != 'tag' && '--snapshot' || '' }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # The provenance of what a tag publishes, never of a snapshot: an attestation is public and permanent, and a snapshot of
+      # a branch must not pass `gh attestation verify`. checksums.txt lists every archive, package and SBOM GoReleaser
+      # uploads, so no file is left out; the second step covers checksums.txt itself (the action takes one kind of subject).
+      - name: build provenance of every file in checksums.txt
+        if: github.ref_type == 'tag'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: dist/checksums.txt
+      - name: build provenance of checksums.txt
+        if: github.ref_type == 'tag'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/checksums.txt
+      # GoReleaser left the release a draft: nobody sees it before its provenance exists. When a step above failed, the draft
+      # stays; `gh run rerun RUN --failed` builds again, replaces the draft and gets here (docs/release-engineering.md).
+      - name: publish the release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release edit "$GITHUB_REF_NAME" --draft=false

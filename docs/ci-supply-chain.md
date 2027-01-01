@@ -8,7 +8,7 @@ tag (`@v7`), which the action's owner can move to other code at any time; a full
 | Workflow | Permissions of `GITHUB_TOKEN` | Actions |
 |---|---|---|
 | `ci.yml` (every push and pull request) | `contents: read` for every job | `actions/checkout`, `actions/setup-go`, `actions/setup-node`, `actions/cache`, `actions/upload-artifact`, `actions/download-artifact`, **`vmactions/freebsd-vm`** |
-| `release.yml` (a tag `v*`) | `contents: read`, and `contents: write` in the one job that publishes the release (the check job before it cannot write) | `actions/checkout`, `actions/setup-go`, `actions/setup-node`, **`goreleaser/goreleaser-action`** |
+| `release.yml` (a tag `v*`) | `contents: read`, and `contents: write`, `id-token: write` and `attestations: write` in the one job that publishes the release (the check job before it cannot write) | `actions/checkout`, `actions/setup-go`, `actions/setup-node`, `actions/attest` (on a tag only), **`goreleaser/goreleaser-action`**; syft as a pinned release download, its sha256 checked |
 | `linux-e2e.yml` (every night and on demand; no pull request, not part of `CI ok`) | `contents: read` | `actions/checkout`, `actions/setup-node`, `actions/setup-go` (by commit), **`vmactions/freebsd-vm`** (by tag, like `ci.yml`) |
 | `freebsd-ahead.yml` (every Sunday and on demand; no pull request, not part of `CI ok`) | `contents: read` | `actions/checkout`, `actions/setup-node`, `actions/setup-go`, `actions/cache`, `actions/upload-artifact`, `actions/download-artifact`, all by commit; no third-party action: qemu runs the VM |
 
@@ -18,6 +18,36 @@ are GitHub's own and should be pinned the same way.
 
 The web-e2e job rewrites the runner's apt mirror list as root; every mirror in it is an `https` URL, and apt checks the
 signed package indexes whatever the transport.
+
+## What a release publishes, and how to check it
+
+Whoever runs JailOps on many hosts, or answers for its supply chain, needs to know what is inside a release and which
+build made it. So every GitHub release carries, next to the archives and the Linux packages:
+
+- `checksums.txt`, the sha256 of every file of the release.
+- An SBOM of every archive, named after it: `jailops-host_X_freebsd_amd64.tar.gz.cdx.json` for
+  `jailops-host_X_freebsd_amd64.tar.gz`. It is CycloneDX JSON, made by syft from the module information Go embeds in every
+  binary: the JailOps module, every Go module with its version, and the Go standard library. A Linux package holds the very
+  binaries of the linux archive with the same name, OS and arch (`jailops-client_X_linux_amd64.deb` and
+  `jailops-client_X_linux_amd64.tar.gz`), so the SBOM of that archive describes it. The FreeBSD packages on
+  `pkg.jailops.net` are built from the same tag and hold the same modules as the freebsd archives.
+- The build provenance of every one of these files (archives, packages, SBOMs and `checksums.txt`): a GitHub artifact
+  attestation, signed through Sigstore with the identity of the release job, that names the workflow, the commit and the tag
+  that made the file. Only the release job may write attestations, and only on a tag: a run by hand builds a snapshot and
+  attests nothing, because an attestation is public and permanent. GoReleaser leaves the release a draft and the job
+  publishes it after the attestations, so a published release always has its provenance. Check a downloaded file with the
+  GitHub CLI, naming the workflow and the tag so that nothing else passes:
+
+      gh attestation verify jailops-host_X_freebsd_amd64.tar.gz --repo jailops/jailops \
+          --signer-workflow jailops/jailops/.github/workflows/release.yml --source-ref refs/tags/vX
+
+  `--repo` alone accepts any attestation this repository made.
+
+Not covered: the FreeBSD packages on `pkg.jailops.net` carry no attestation of this repository; the signature of the
+package repository vouches for them ([packaging/pkg/README.md](../packaging/pkg/README.md#the-repository)). The SBOM lists
+Go modules only: the npm packages of the web consoles are built into the binaries and not listed. There is no signature
+with a key of the project (cosign), and the builds are not reproducible beyond `-trimpath`, so the provenance says which run
+made a file, not that the source alone gives the same bytes. CI does not scan the SBOM for vulnerabilities.
 
 ## The FreeBSD package mirror
 
@@ -60,6 +90,7 @@ Run, with the GitHub CLI signed in, for each action and the tag the workflow use
     gh api repos/actions/cache/commits/v4 --jq .sha
     gh api repos/actions/upload-artifact/commits/v7 --jq .sha
     gh api repos/actions/download-artifact/commits/v8 --jq .sha
+    gh api repos/actions/attest/commits/v4 --jq .sha
 
 A tag that names a release can also be read as `gh api repos/OWNER/REPO/git/ref/tags/TAG --jq .object.sha`; when that
 object is an annotated tag, `gh api repos/OWNER/REPO/git/tags/SHA --jq .object.sha` gives the commit. Both ways must
@@ -80,3 +111,6 @@ prints nothing when every action is pinned.
 Read the action's release notes and the diff between the pinned commit and the new one
 (`gh api repos/OWNER/REPO/compare/OLD...NEW --jq '.files[].filename'`), above all for `vmactions/freebsd-vm` and
 `goreleaser/goreleaser-action`, then pin the new commit as above.
+
+syft is not an action: `release.yml` downloads one release and checks it. To update it, set `SYFT_VERSION` and take
+`SYFT_SHA256` from the line of `syft_VERSION_linux_amd64.tar.gz` in `syft_VERSION_checksums.txt` of that release.

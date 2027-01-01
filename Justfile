@@ -102,9 +102,13 @@ test-race:
 test-freebsd:
     go test -tags integration ./... -count=1 -run Integration
 
-# A local trial of the release (archives and Linux packages in dist/), publishing nothing.
-snapshot: web-all share
+# A local trial of the release (archives, Linux packages and the SBOM of every archive in dist/), publishing nothing.
+snapshot: _need-syft web-all share
     goreleaser release --snapshot --clean --skip=before
+
+# before the web build of snapshot, so a missing syft stops it at once
+_need-syft:
+    @command -v syft >/dev/null || { echo "x syft is not on PATH: the release makes an SBOM of every archive with it (docs/ci-supply-chain.md)"; exit 1; }
 
 # Short fuzz run over the parsers.
 fuzz seconds="20":
@@ -284,8 +288,11 @@ publish-packages VERSION:
     echo "waiting for the Release run of $tag (about ten minutes): https://github.com/$(gh repo view --json nameWithOwner --jq .nameWithOwner)/actions/runs/$run"
     gh run watch "$run" --exit-status --interval 20 || \
         { echo "x the Release run of $tag failed: gh run view $run --log-failed"; exit 1; }
-    gh release view "$tag" >/dev/null 2>&1 || { echo "x there is no GitHub release for $tag"; exit 1; }
-    echo "the GitHub release of $tag exists: starting the update check of jailops-packages"
+    # the run publishes the draft GoReleaser made as its last step, after the provenance of the files
+    draft=$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null || true)
+    [ -n "$draft" ] || { echo "x there is no GitHub release for $tag"; exit 1; }
+    [ "$draft" = false ] || { echo "x the GitHub release of $tag is still a draft: gh run view $run --log-failed (docs/release-engineering.md)"; exit 1; }
+    echo "the GitHub release of $tag is published: starting the update check of jailops-packages"
     gh workflow run "Check for updates" -R jailops/jailops-packages
     echo "waiting for the bump PR of jailops-packages"
     pr=""
