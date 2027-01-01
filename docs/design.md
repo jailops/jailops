@@ -1066,7 +1066,12 @@ fault injection and a conformance suite that is also run against a real S3 servi
 ## 10. Multi-host
 
 Hosts are independent and authoritative for their own jails. A **hub** is a mode of `jailopsd`:
-it keeps a registry of remotes (address, pinned fingerprint) and forwards requests over mTLS; one console for all the
+it keeps a registry of remotes (address, pinned fingerprint, host uuid) and forwards requests over mTLS. The pin is the
+host's own generated certificate, which the host answers the TLS name `jailops.invalid` with whatever it serves to
+browsers, so an ACME renewal never cuts the hub off. The host uuid is learned once over that pinned connection and a
+host that presents another one later gets nothing until an operator accepts it. A forwarded answer reaches the client
+with the API's headers and content types only, and the hub audits the host's result
+([security-model.md](security-model.md#how-clients-are-trusted)). One console for all the
 hosts comes after 1.0 ([roadmap.md](roadmap.md)). If the hub is down the hosts keep working. A jail moves between hosts as a
 file today (`jail export` and `jail import`); `jail move` as one command comes after 1.0 and is cold: snapshot, send, stop,
 incremental send, start, verify. There is no live migration, and JailOps

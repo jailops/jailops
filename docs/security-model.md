@@ -438,7 +438,8 @@ bounded, so that nobody can fill the disk or forge an entry by being refused:
   password is checked, and only one such attempt runs at a time; a right password or a quiet half hour forgets them.
 - A bad token, an untrusted certificate or a forged hub claim counts toward the lockout of its source, and a wrong token
   from a locked source is answered with the lock. A **valid** token (256 bits, not guessable) or a hub claim that
-  verifies is never refused because of what others at its address tried.
+  verifies is never refused because of what others at its address tried. A hub claim refused only because the clocks
+  differ too much does not count either: its signature verified, so nothing is being guessed.
 - Starting a second factor and making new recovery codes ask for the password again, as removing the second factor does.
   A recovery code has 128 random bits and a salt of its own, is shown once, is compared in constant time and works
   once; a copy of the database does not give the second factor away.
@@ -496,7 +497,31 @@ its trusted roots; the console's Host page and `GET /api/v1/host/certificate` (`
 fingerprint then.
 A hub forwards requests to hosts over pinned mTLS with a signed claim of the caller's role and scope that a host only
 accepts from a certificate of kind `hub` and limits by that certificate's own entry. Failed authentications are rate
-limited per source and audited.
+limited per source and audited. What else holds between a hub and its hosts, and why:
+
+- **The pin is the host's own certificate.** A host serves an uploaded or ACME certificate to browsers, and ACME
+  replaces it every 60 to 90 days, so a pin on it would cut the hub off at every renewal. The hub asks for the host's
+  generated certificate by the name `jailops.invalid` (TLS server name), and the host answers that name with it whatever
+  it serves to everyone else. Pin its fingerprint (`tls/server.crt`, printed in the start log line as `fingerprint=`).
+- **A host is the host it was registered as.** A host says which host it is (its host uuid), so a host that is not
+  trustworthy could say it is another one. The hub learns the uuid once, over the connection to the certificate the
+  operator pinned (or takes the one given with `--host-uuid`, if the host agrees), and keeps it with the registry entry.
+  It refuses a uuid that is not a UUID, that another entry already has or that is the hub's own, and a name always means
+  that entry before any uuid is looked at. A host that later presents another uuid gets nothing forwarded and the hub's
+  doctor names it (`hub.remotes`) until an operator accepts the change with `jailops host set NAME --host-uuid UUID`. An
+  entry stored without a uuid (the host did not trust the hub yet when it was added) learns it at the first contact.
+- **A forwarded answer is an API answer of the hub.** The hub's console and API share one origin, so what a host
+  answers must not act there: the hub passes on only the headers the API sets (content type, length, disposition,
+  ETag, Location as a path of the same site, Retry-After and the like), never a cookie, and only the content types of
+  the API (JSON, files, tar streams, exports, event streams, plain text). Anything else is answered as a bad gateway with
+  a fixed message. Every API answer of every daemon carries `Content-Security-Policy: default-src 'none';
+  frame-ancestors 'none'; sandbox` and `X-Content-Type-Options: nosniff`, so nothing in one runs as a page.
+- **The clocks may differ by a minute.** A claim lives 30 seconds; a host accepts it from 60 seconds before its issue
+  time until 60 seconds after it expires, by its own clock. The window does not help a replay: a claim is only accepted
+  over a connection made with the hub's key, which can sign new claims anyway. Beyond it the refusal names both times,
+  and the hub's doctor names the host (`hub.remotes`).
+- **The hub's audit says what the host answered.** A forwarded change is recorded on the hub with the host's status
+  and error code (`ok`, `denied` or `error`), and on the host with the caller the claim names.
 
 ## Whom the helper trusts when it runs package tools
 

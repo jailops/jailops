@@ -189,7 +189,8 @@ func listenerPort(addr string, actual func() string) int {
 	return p
 }
 
-// GetCertificate is tls.Config.GetCertificate: the challenge certificate of a tls-alpn-01 handshake, else the source.
+// GetCertificate is tls.Config.GetCertificate: the challenge certificate of a tls-alpn-01 handshake, the identity pair
+// for the name pinned clients send, else the source.
 func (m *certManager) GetCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 	m.mu.Lock()
 	src, a, up := m.source, m.acme, m.uploaded
@@ -199,6 +200,11 @@ func (m *certManager) GetCertificate(hello *tls.ClientHelloInfo) (*tls.Certifica
 			return nil, errors.New("acme: no tls-alpn-01 challenge is pending")
 		}
 		return a.alpnCert(hello.ServerName)
+	}
+	if hello != nil && hello.ServerName == auth.PinnedServerName {
+		// a client that pins the daemon's own certificate asks for it by this name (a hub does): what everyone else is
+		// served (uploaded, or ACME and renewed) never breaks that pin
+		return m.identity.GetCertificate(hello)
 	}
 	switch {
 	case src == api.CertSourceACME && a != nil:

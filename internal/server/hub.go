@@ -1,11 +1,18 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -146,15 +153,80 @@ func (s *Server) forward(c *rc, host string) bool {
 			pr.Out.Header.Del(auth.RequestorHeader)
 			pr.Out.Header.Set(auth.RequestorHeader, claimHdr)
 		},
+		ModifyResponse: func(resp *http.Response) error { return s.forwardedAnswer(c, rem, resp) },
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			c.statusOverride = http.StatusBadGateway
+			if errors.Is(err, errNotAPIAnswer) {
+				s.log.Warn("a remote answer was not forwarded", "rid", c.rid, "remote", rem.Metadata.Name, "err", err)
+				c.fail(api.Errorf(api.CodeBusy, "remote %q answered with something that is not an API answer", rem.Metadata.Name).WithHint("see the hub's log for request " + c.rid))
+				return
+			}
 			s.dropTransport(rem)
 			s.log.Warn("forwarding failed", "rid", c.rid, "remote", rem.Metadata.Name, "err", err)
-			c.statusOverride = http.StatusBadGateway
 			c.fail(api.Errorf(api.CodeBusy, "remote %q did not answer", rem.Metadata.Name).WithHint("the hub forwards over pinned mTLS; check the remote and its pin"))
 		},
 	}
 	proxy.ServeHTTP(c.w, c.r.WithContext(ctx))
 	return true
+}
+
+var errNotAPIAnswer = errors.New("not an API answer")
+
+// forwardedAnswers are the content types of the API's answers: JSON, a file or a tar stream, an export, an event
+// stream and plain text.
+var forwardedTypes = []string{"application/json", "application/octet-stream", api.MediaTar, "application/vnd.jailops.export", "text/event-stream", "text/plain"}
+
+// forwardedHeaders are the headers of a remote's answer that reach the hub's client: those the API sets itself. The
+// hub's own (security headers, caching, request id) stay, and nothing else of the remote's (a cookie, a policy of its
+// own) is answered under the hub's origin.
+var forwardedHeaders = []string{"Allow", "Content-Disposition", "Content-Length", "Content-Type", "Etag", "Idempotent-Replayed", "Link",
+	"Location", "Retry-After", "Trailer", "X-Accel-Buffering"}
+
+// forwardedAnswer turns a remote's answer into one of the hub: only the headers and content types of the API, a
+// Location only as a path of this site. It records the remote's status and error code for the hub's audit entry.
+func (s *Server) forwardedAnswer(c *rc, rem api.Remote, resp *http.Response) error {
+	keep := http.Header{}
+	for _, k := range forwardedHeaders {
+		if v := resp.Header.Values(k); len(v) > 0 {
+			keep[k] = v
+		}
+	}
+	if resp.StatusCode == http.StatusSwitchingProtocols {
+		// exec and the console: the upgrade is the proxy's to carry
+		for _, k := range []string{"Connection", "Upgrade"} {
+			if v := resp.Header.Values(k); len(v) > 0 {
+				keep[k] = v
+			}
+		}
+	}
+	if l := keep.Get("Location"); l != "" && (!strings.HasPrefix(l, "/") || strings.HasPrefix(l, "//") || strings.HasPrefix(l, "/\\")) {
+		keep.Del("Location")
+	}
+	resp.Header = keep
+	c.status = resp.StatusCode
+	noBody := resp.StatusCode < 200 || resp.StatusCode == http.StatusNoContent || resp.StatusCode == http.StatusNotModified
+	ct, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	if !noBody && !slices.Contains(forwardedTypes, ct) {
+		return fmt.Errorf("%w: status %d, content type %q", errNotAPIAnswer, resp.StatusCode, ct)
+	}
+	var remoteErr error
+	if resp.StatusCode >= 400 && ct == "application/json" {
+		// the envelope of an error is small: read it for the code, and give the client the same bytes
+		b, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		if err != nil {
+			return err
+		}
+		resp.Body = struct {
+			io.Reader
+			io.Closer
+		}{io.MultiReader(bytes.NewReader(b), resp.Body), resp.Body}
+		var env api.Response
+		if json.Unmarshal(b, &env) == nil && env.Error != nil {
+			c.code, remoteErr = env.Error.Code, env.Error
+		}
+	}
+	s.svc.NoteRemoteAnswer(rem, remoteErr)
+	return nil
 }
 
 // claimLifetime is how long a forwarded requestor claim is valid; a claim is
@@ -205,7 +277,8 @@ func (p *SDKProber) Dial(ctx context.Context, r api.Remote) (*sdk.Client, error)
 	if err != nil {
 		return nil, err
 	}
-	opts := []sdk.Option{sdk.WithPinnedFingerprint(r.Spec.Fingerprint), sdk.WithRetries(0), sdk.WithTimeout(15 * time.Second)}
+	// the pin is the remote's own certificate, which it answers this name with
+	opts := []sdk.Option{sdk.WithPinnedFingerprint(r.Spec.Fingerprint), sdk.WithServerName(auth.PinnedServerName), sdk.WithRetries(0), sdk.WithTimeout(15 * time.Second)}
 	if p.Cert != nil {
 		opts = append(opts, sdk.WithClientCert(*p.Cert))
 	}

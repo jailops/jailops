@@ -112,7 +112,7 @@ func TestRequestorClaim(t *testing.T) {
 		leaf bool
 	}{
 		{"wrong key", hdr, want, false},
-		{"expired", hdr, RequestorExpect{Audience: "host-1", Method: "GET", Path: "/api/v1/jails", Now: now.Add(31 * time.Second)}, true},
+		{"expired", hdr, RequestorExpect{Audience: "host-1", Method: "GET", Path: "/api/v1/jails", Now: now.Add(31*time.Second + ClaimSkew)}, true},
 		{"replay long after", hdr, RequestorExpect{Audience: "host-1", Method: "GET", Path: "/api/v1/jails", Now: now.Add(time.Hour)}, true},
 		{"wrong audience", hdr, RequestorExpect{Audience: "host-2", Method: "GET", Path: "/api/v1/jails", Now: now}, true},
 		{"wrong method", hdr, RequestorExpect{Audience: "host-1", Method: "DELETE", Path: "/api/v1/jails", Now: now}, true},
@@ -131,7 +131,7 @@ func TestRequestorClaim(t *testing.T) {
 		}
 	}
 	// Future-dated claim.
-	fut, _ := SignRequestor(hub, claimFor(now.Add(time.Minute)))
+	fut, _ := SignRequestor(hub, claimFor(now.Add(ClaimSkew+time.Minute)))
 	if _, err := VerifyRequestor(hubLeaf, fut, RequestorExpect{Audience: "host-1", Method: "GET", Path: "/api/v1/jails", Now: now}); err == nil {
 		t.Error("future-dated claim accepted")
 	}
