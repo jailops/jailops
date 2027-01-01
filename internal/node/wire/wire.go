@@ -21,6 +21,9 @@ type SessionInfo struct {
 	LeaseUntil time.Time `json:"lease_expires_at"`
 	// Previous is the previous snapshot the node pinned, "" when none was given or it is gone.
 	Previous string `json:"previous,omitempty"`
+	// AcceptsRetention says that the node keeps the retention a commit carries (CommitRequest.Retention); a host sends
+	// it only then.
+	AcceptsRetention bool `json:"accepts_retention,omitempty"`
 }
 
 // BeginRequest is the body of POST /api/v1/repo/sessions.
@@ -64,6 +67,22 @@ type ManifestResponse struct {
 type CommitRequest struct {
 	IndexDigest    string `json:"index_digest"`
 	ManifestDigest string `json:"manifest_digest"`
+	// Retention is the retention of the backup policy that made the snapshot, when the policy sets one.
+	Retention *Retention `json:"retention,omitempty"`
+}
+
+// Retention is what a backup policy asks the node to keep of the snapshots it makes (the policy's spec.retention). The
+// node keeps it with the snapshot and applies the newest one of each policy to that policy's snapshots of a group, on
+// top of its own retention, which a host cannot lower.
+type Retention struct {
+	// Policy names the policy: "project/name".
+	Policy  string `json:"policy"`
+	Last    int    `json:"last,omitempty"`
+	Hourly  int    `json:"hourly,omitempty"`
+	Daily   int    `json:"daily,omitempty"`
+	Weekly  int    `json:"weekly,omitempty"`
+	Monthly int    `json:"monthly,omitempty"`
+	Yearly  int    `json:"yearly,omitempty"`
 }
 
 // HeartbeatResponse carries the renewed lease.
@@ -124,6 +143,8 @@ type Snapshot struct {
 	PendingDeletionRequestedAt *time.Time `json:"pending_deletion_requested_at,omitempty"`
 	PendingDeletionAfter       *time.Time `json:"pending_deletion_after,omitempty"`
 	PendingDeletionBy          string     `json:"pending_deletion_by,omitempty"`
+	// Retention is the retention of the policy that made the snapshot, nil when it set none.
+	Retention *Retention `json:"retention,omitempty"`
 }
 
 // EscrowList is the answer of GET /api/v1/repo/escrow: the key domains that have an escrow blob.

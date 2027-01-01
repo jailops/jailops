@@ -99,6 +99,23 @@ A jail's backup holds its spec and its whole root, read from an atomic snapshot.
 layout of JailOps 0.9.2 and names it, and its older backups are refused at restore ([upgrade.md](upgrade.md#jails-with-an-unsupported-root-layout)).
 An empty selector matches no jail.
 
+**What a file keeps.** A service that relies on its permissions (Samba, a shared web root) breaks or opens up when a restore
+loses them, so a backup records each file's owner, mode, times, file flags, extended attributes and NFSv4 ACL (when the ACL
+says more than the mode), and a restore sets them all again. The ACL goes on after the mode, because on ZFS a `chmod`
+replaces the ACL with the one the mode gives (`aclmode=discard`, the default), and the restored datasets get the `aclmode`
+and `aclinherit` the jail's datasets had. A sparse file comes back sparse: blocks of zeros are not written, so a jail
+whose sparse files are larger than its disk limit restores into that limit.
+
+**Retention.** Only the node deletes backups, so that a host that is taken over cannot delete what it backed up. A policy's
+`--keep-*` (its `spec.retention`) goes to the node with every backup the policy makes, and the node applies the newest
+retention of each policy to that policy's backups of a jail. The node's own retention (`retention:` in `backupd.yaml`,
+shipped as daily 14, weekly 8 and monthly 12, or a policy the node's administrator sets for a group) is a floor that no
+host can lower: a backup is kept while the node's retention or the policy that made it keeps it. `--keep-daily 90` keeps
+ninety days of backups; `--keep-last 3` keeps the last three and whatever the node's retention keeps besides, so to keep
+less, lower the node's. Several policies that back up one jail each keep their own backups. A backup that carries no
+retention (a policy without `--keep-*`, the host's state) is kept by the node's retention alone, and a node without one
+keeps those for good. `jailops-backupd retention --dry-run` shows the plan, with the policy behind each backup it keeps.
+
 **Volumes.** A policy also backs up the volumes of the jails it selects, and the volumes whose own labels match the selector.
 A volume is a backup of its own, taken from its own snapshot, so a volume that three jails attach is copied **once** per run,
 and a jail's backup holds no volume files. `jailops backup list` shows jail and volume backups with a KIND column

@@ -223,7 +223,7 @@ deletion_delay: 48h
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	if out := c.must("", "version"); !strings.Contains(out, "schema 0001") {
+	if out := c.must("", "version"); !strings.Contains(out, "schema 0002_snapshot_retention") {
 		t.Fatal(out)
 	}
 }

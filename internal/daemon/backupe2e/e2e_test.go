@@ -76,7 +76,13 @@ func setupAt(t *testing.T) (*dtest.Env, *dirMounter, *nodetest.Env, string) {
 // setupWith is setupAt with a change of the backup section of the configuration.
 func setupWith(t *testing.T, edit func(*daemon.Config)) (*dtest.Env, *dirMounter, *nodetest.Env, string) {
 	t.Helper()
-	env := nodetest.NewEnv(t, nodetest.Options{})
+	return setupNode(t, nodetest.Options{}, edit)
+}
+
+// setupNode is setupWith on a backup node made with the options o.
+func setupNode(t *testing.T, o nodetest.Options, edit func(*daemon.Config)) (*dtest.Env, *dirMounter, *nodetest.Env, string) {
+	t.Helper()
+	env := nodetest.NewEnv(t, o)
 	h := env.Host(t, "host-1")
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		env.Node.Handler().ServeHTTP(w, r.WithContext(node.WithHost(r.Context(), h)))

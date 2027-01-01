@@ -26,6 +26,9 @@ const (
 	fileDelete = "deletion.json"
 	fileVerify = "verify.json"
 	fileNotes  = "notes"
+	// fileRetention is the retention of the policy that made the snapshot (wire.Retention), written before commit.json
+	// when the commit carries one.
+	fileRetention = "retention.json"
 
 	maxMeta = 1 << 20
 )

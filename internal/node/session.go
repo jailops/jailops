@@ -3,6 +3,7 @@ package node
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -130,7 +131,8 @@ func (n *Node) BeginWith(ctx context.Context, h Host, req wire.BeginRequest) (*S
 	n.pinMu.Lock()
 	n.sessions[row.ID] = s
 	n.pinMu.Unlock()
-	return &SessionInfo{ID: row.ID, Group: group, Snapshot: snapshot, Lease: int(n.cfg.Lease / time.Second), LeaseMs: n.cfg.Lease.Milliseconds(), LeaseUntil: row.LeaseUntil, Previous: previous}, nil
+	return &SessionInfo{ID: row.ID, Group: group, Snapshot: snapshot, Lease: int(n.cfg.Lease / time.Second), LeaseMs: n.cfg.Lease.Milliseconds(), LeaseUntil: row.LeaseUntil, Previous: previous,
+		AcceptsRetention: true}, nil
 }
 
 // get finds the open session of host. A session of another host is not found.
@@ -487,6 +489,9 @@ func (n *Node) Commit(ctx context.Context, h Host, sid string, req CommitRequest
 	if req.IndexDigest != "" && req.IndexDigest != idxDigest || req.ManifestDigest != "" && req.ManifestDigest != manDigest {
 		return nil, errf(api.CodeInvalid, "the uploaded index or manifest differs from what the host sent: upload them again")
 	}
+	if err := checkRetention(req.Retention); err != nil {
+		return nil, err
+	}
 	if err := n.touch(ctx, s, 0, 0); err != nil {
 		return nil, err
 	}
@@ -542,7 +547,7 @@ func (n *Node) Commit(ctx context.Context, h Host, sid string, req CommitRequest
 	}
 	if rc, rerr := n.readReceipt(ctx, prefix); rerr == nil {
 		if rc.IndexDigest == idxDigest && rc.ManifestDigest == manDigest {
-			return n.finishCommitted(ctx, s, rc, nil)
+			return n.finishCommitted(ctx, s, rc, nil, n.readRetention(ctx, prefix))
 		}
 		return nil, errf(api.CodeAlreadyExists, "snapshot %s is already committed with other content", s.snap)
 	} else if !errors.Is(rerr, datastore.ErrNotFound) {
@@ -554,6 +559,16 @@ func (n *Node) Commit(ctx context.Context, h Host, sid string, req CommitRequest
 	}
 	if err := datastore.PutBytes(ctx, n.be, prefix+fileManif, manifest, datastore.PutOptions{}); err != nil {
 		return nil, asAPIError(err)
+	}
+	// the retention goes into the repository too, so that reconcile rebuilds it with the snapshot's row
+	if req.Retention != nil {
+		b, err := json.Marshal(req.Retention)
+		if err != nil {
+			return nil, err
+		}
+		if err := datastore.PutBytes(ctx, n.be, prefix+fileRetention, b, datastore.PutOptions{}); err != nil {
+			return nil, asAPIError(err)
+		}
 	}
 	rc := &format.Receipt{Format: 1, Committed: n.now().UTC().Truncate(time.Microsecond), ChunkCount: len(ids), IndexBytes: len(index),
 		IndexDigest: idxDigest, ManifestDigest: manDigest, Source: "client"}
@@ -572,12 +587,12 @@ func (n *Node) Commit(ctx context.Context, h Host, sid string, req CommitRequest
 		}
 		rc, rb = cur, nil
 	}
-	return n.finishCommitted(ctx, s, rc, rb)
+	return n.finishCommitted(ctx, s, rc, rb, req.Retention)
 }
 
-func (n *Node) finishCommitted(ctx context.Context, s *session, rc *format.Receipt, raw []byte) (*format.Receipt, error) {
+func (n *Node) finishCommitted(ctx context.Context, s *session, rc *format.Receipt, raw []byte, ret *wire.Retention) (*format.Receipt, error) {
 	snap := ctl.Snapshot{GroupID: s.group, SnapshotID: s.snap, CommittedAt: rc.Committed, ChunkCount: rc.ChunkCount, IndexBytes: rc.IndexBytes,
-		IndexDigest: rc.IndexDigest, ManifestDigest: rc.ManifestDigest, Source: rc.Source}
+		IndexDigest: rc.IndexDigest, ManifestDigest: rc.ManifestDigest, Source: rc.Source, Retention: ret}
 	if err := n.db.UpsertSnapshot(context.WithoutCancel(ctx), snap); err != nil {
 		// the snapshot IS committed (commit.json exists); reconcile repairs the index row
 		return rc, nil
@@ -635,6 +650,35 @@ func (n *Node) commitRetry(ctx context.Context, h Host, sid string, req CommitRe
 		return nil, errf(api.CodeInvalid, "the session committed other content")
 	}
 	return rc, nil
+}
+
+// maxRetentionCount bounds each count of a policy's retention.
+const maxRetentionCount = 100000
+
+// checkRetention refuses a retention a host could not have meant: a negative or absurd count, or no policy name.
+func checkRetention(r *wire.Retention) error {
+	if r == nil {
+		return nil
+	}
+	if r.Policy == "" || len(r.Policy) > 255 || strings.ContainsFunc(r.Policy, func(c rune) bool { return c < 0x20 || c == 0x7f }) {
+		return errf(api.CodeInvalid, "the retention of a commit names no policy, or not a valid one")
+	}
+	for _, v := range []int{r.Last, r.Hourly, r.Daily, r.Weekly, r.Monthly, r.Yearly} {
+		if v < 0 || v > maxRetentionCount {
+			return errf(api.CodeInvalid, "a count of the retention is outside 0 to %d", maxRetentionCount)
+		}
+	}
+	return nil
+}
+
+// readRetention reads the retention stored beside a snapshot, nil when it has none or it cannot be read (the snapshot
+// then falls under the node's own retention alone).
+func (n *Node) readRetention(ctx context.Context, prefix string) *wire.Retention {
+	var r wire.Retention
+	if err := readJSON(ctx, n.be, prefix+fileRetention, &r); err != nil || checkRetention(&r) != nil {
+		return nil
+	}
+	return &r
 }
 
 func (n *Node) readReceipt(ctx context.Context, prefix string) (*format.Receipt, error) {

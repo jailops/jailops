@@ -3,6 +3,7 @@
 package catalog
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"strings"
@@ -11,12 +12,6 @@ import (
 
 	"golang.org/x/sys/unix"
 )
-
-// UNVERIFIED: everything in this file has been checked only by a GOOS=freebsd
-// cross build. It has not run on FreeBSD: the extattr_*(2) calls on user and
-// system namespaces and the NFSv4 ACL calls on ZFS (design section 16, item 11).
-// Until a FreeBSD host settles it, a backup of a jail that has attributes or
-// ACLs must be treated as not proven to round-trip them.
 
 // DefaultAttrs returns the extended attribute implementation of this platform.
 func DefaultAttrs() Attrs { return freebsdAttrs{} }
@@ -27,9 +22,6 @@ const (
 	bsdNFS4   = "freebsd:acl:nfs4"
 
 	aclTypeNFS4 = 0x4 // ACL_TYPE_NFS4
-	// struct acl: acl_maxcnt (uint32), acl_cnt (int32), acl_spare[4] (int32), then
-	// ACL_MAX_ENTRIES (254) entries of 16 bytes.
-	aclStructSize = 4 + 4 + 16 + 254*16
 )
 
 type freebsdAttrs struct{}
@@ -122,31 +114,46 @@ func (freebsdAttrs) Collect(path string) ([]Attr, error) {
 	return out, nil
 }
 
+// getNFS4 reads the NFSv4 ACL of path (never following a symlink) and returns it in the stored form, or nil when the
+// file system has no NFSv4 ACLs or the ACL is the one the mode alone produces (acl_nfs4.go).
 func getNFS4(path string) ([]byte, error) {
 	p, err := syscall.BytePtrFromString(path)
 	if err != nil {
 		return nil, err
 	}
 	buf := make([]byte, aclStructSize)
+	// the kernel refuses (EINVAL) a struct acl whose acl_maxcnt is not ACL_MAX_ENTRIES
+	binary.LittleEndian.PutUint32(buf[0:4], aclMaxEntries)
 	_, _, e := syscall.Syscall(unix.SYS___ACL_GET_LINK, uintptr(unsafe.Pointer(p)), aclTypeNFS4, uintptr(unsafe.Pointer(&buf[0])))
 	if e != 0 {
 		if e == unix.EINVAL || e == unix.EOPNOTSUPP || e == unix.ENOENT {
-			return nil, nil // a filesystem without NFSv4 ACLs
+			return nil, nil // a file system without NFSv4 ACLs (UFS without nfsv4acls), or a symlink
 		}
 		return nil, fmt.Errorf("reading the NFSv4 ACL of %s: %w", path, e)
 	}
-	return buf, nil
+	acl, err := nfs4Compact(buf)
+	if err != nil {
+		return nil, fmt.Errorf("reading the NFSv4 ACL of %s: %w", path, err)
+	}
+	var st unix.Stat_t
+	if err := unix.Lstat(path, &st); err != nil {
+		return nil, err
+	}
+	if nfs4Trivial(acl, uint32(st.Mode)) {
+		return nil, nil
+	}
+	return acl, nil
 }
 
 func setNFS4(path string, acl []byte) error {
-	if len(acl) != aclStructSize {
-		return errors.New("NFSv4 ACL blob has the wrong size")
+	buf, err := nfs4Expand(acl)
+	if err != nil {
+		return err
 	}
 	p, err := syscall.BytePtrFromString(path)
 	if err != nil {
 		return err
 	}
-	buf := append([]byte(nil), acl...)
 	if _, _, e := syscall.Syscall(unix.SYS___ACL_SET_LINK, uintptr(unsafe.Pointer(p)), aclTypeNFS4, uintptr(unsafe.Pointer(&buf[0]))); e != 0 {
 		return e
 	}

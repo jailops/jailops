@@ -31,7 +31,7 @@ grace: 24h                            # garbage collection grace period (minimum
 deletion_delay: 72h                   # default delay of a deletion request
 # host_quota: 500G                    # the most one host may have stored on the node (default: no limit)
 
-retention:                            # the default policy for groups without their own
+retention:                            # the node's own retention: a backup policy's --keep-* keeps more, never less
   daily: 14
   weekly: 8
   monthly: 12

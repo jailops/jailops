@@ -20,6 +20,7 @@
 //		PutChunk(ctx, id format.ID, blob []byte) error       // create-only; "already exists" is success
 //		PutIndex(ctx, index []byte) error
 //		PutManifest(ctx, manifest []byte) error
+//		CarryRetention(r wire.Retention)                     // the policy's retention goes with the commit
 //		Commit(ctx) (*format.Receipt, error)                 // idempotent; ErrMissingChunks lists what to upload
 //		Abort(ctx) error
 //	}

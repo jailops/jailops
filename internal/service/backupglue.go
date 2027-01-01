@@ -35,6 +35,15 @@ type BackupAdmin interface {
 	// (dir empty: backup.state_dump_dir).
 	RunState(ctx context.Context) ([]api.BackupRun, error)
 	DumpState(ctx context.Context, dir string) (api.BackupStateDumped, error)
+	// ScheduledFailures lists the scheduled backups and restore tests whose newest run failed, as the host's backup
+	// catalog recorded them: what doctor warns about (backup.recent) when the daemon starts.
+	ScheduledFailures(ctx context.Context) ([]FailedRun, error)
+}
+
+// FailedRun is a scheduled backup or restore test of a policy and jail whose newest run failed.
+type FailedRun struct {
+	Project, Policy, Jail, Err string
+	At                         time.Time
 }
 
 func (s *Service) backupAdmin() (BackupAdmin, error) {

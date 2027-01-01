@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"jailops.net/jailops/internal/node/client"
+	"jailops.net/jailops/internal/node/wire"
 	"jailops.net/jailops/internal/repo/engine"
 	"jailops.net/jailops/internal/repo/format"
 	"jailops.net/jailops/internal/repo/store"
@@ -118,6 +119,9 @@ func (u *uploader) PutIndex(ctx context.Context, data []byte) error { return u.s
 func (u *uploader) PutManifest(ctx context.Context, data []byte) error {
 	return u.s.PutManifest(ctx, data)
 }
+
+// CarryRetention makes the commit carry the retention of the backup policy that makes the snapshot.
+func (u *uploader) CarryRetention(r wire.Retention) { u.s.CarryRetention(r) }
 
 // Commit returns an error wrapping store.ErrMissingChunks when the node lacks chunks.
 func (u *uploader) Commit(ctx context.Context) (*format.Receipt, error) {

@@ -302,8 +302,13 @@ func compareRestored(t *catalog.Tree, dest string, deep, root bool, attrs catalo
 					have[a.Name] = string(a.Value)
 				}
 				for _, a := range e.Attrs {
-					if v, ok := have[a.Name]; ok && v != string(a.Value) {
+					v, ok := have[a.Name]
+					switch {
+					case ok && v != string(a.Value):
 						add("%s: attribute %s differs after restore", rel, a.Name)
+					case !ok && root:
+						// as root the restore sets every attribute: one that is not there was lost or could not be set here
+						add("%s: attribute %s is missing after restore", rel, a.Name)
 					}
 				}
 			}

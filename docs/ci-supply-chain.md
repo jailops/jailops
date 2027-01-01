@@ -31,6 +31,18 @@ When the mirror does not answer, the install is tried three times and then the j
 mirror ... did not give ... in three attempts`. A mirror outage is not a verdict on the code: run the failed
 jobs again (`gh run rerun RUN --failed`).
 
+## The release builds with the token that publishes
+
+The release job of `release.yml` builds and publishes in one job, so everything that runs while it builds runs with a
+`GITHUB_TOKEN` that can write the release: the npm packages of the web consoles (`npm ci`, `npm run build:all`), the Go
+modules of `go run ./scripts/gen-ts` and of the builds. A dependency that turned malicious could replace the Linux packages,
+the darwin client and `checksums.txt` of that release together. Only a build job without write rights that hands its files
+to a job that runs no build code would close this, and GoReleaser publishes only what it built in the same run (publishing
+a prepared `dist/` is not in its free edition): the split would mean publishing with the GitHub CLI in GoReleaser's place,
+a change of the release path that only a real tag can try. The risk is bounded by what is installed: the Go modules are
+fixed by `go.sum` and the npm packages by `web/package-lock.json`, which `npm ci` installs exactly, and the FreeBSD
+packages that hosts install are built and signed in jailops-packages, outside this job.
+
 ## The FreeBSD that is not the gate
 
 `freebsd-ahead.yml` runs the end-to-end and packet filter parts every Sunday on the snapshot of `stable/15` and on 16.0-CURRENT. `vmactions/freebsd-vm`

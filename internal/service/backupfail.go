@@ -21,18 +21,36 @@ type backupFailure struct {
 func (s *Service) BackupResult(project, policy, jail string, err error) {
 	key := project + "/" + policy + "/" + jail
 	s.backupMu.Lock()
-	if s.backupFails == nil {
-		s.backupFails = map[string]backupFailure{}
-	}
+	fails := s.backupFailsLocked()
 	if err == nil {
-		delete(s.backupFails, key)
+		delete(fails, key)
 		s.backupMu.Unlock()
 		return
 	}
 	msg := firstLine(err.Error())
-	s.backupFails[key] = backupFailure{Project: project, Policy: policy, Jail: jail, Err: msg, At: s.now()}
+	fails[key] = backupFailure{Project: project, Policy: policy, Jail: jail, Err: msg, At: s.now()}
 	s.backupMu.Unlock()
 	s.emitIn(context.Background(), project, "backup-failed", "/api/v1/backup/policies/"+policy)
+}
+
+// backupFailsLocked returns the failures, read on first use from what the backup catalog recorded: the map is held in
+// memory, and a restart of the daemon (a package upgrade at 04:00) must not clear the warning of a backup that failed
+// at 03:00. The caller holds backupMu.
+func (s *Service) backupFailsLocked() map[string]backupFailure {
+	if s.backupFails != nil {
+		return s.backupFails
+	}
+	s.backupFails = map[string]backupFailure{}
+	if a := s.d.BackupAdmin; a != nil {
+		runs, err := a.ScheduledFailures(context.Background())
+		if err != nil {
+			s.log.Warn("backup: reading the failed runs from the catalog failed", "err", err)
+		}
+		for _, r := range runs {
+			s.backupFails[r.Project+"/"+r.Policy+"/"+r.Jail] = backupFailure{Project: r.Project, Policy: r.Policy, Jail: r.Jail, Err: firstLine(r.Err), At: r.At}
+		}
+	}
+	return s.backupFails
 }
 
 func firstLine(s string) string {
@@ -56,7 +74,7 @@ func (s *Service) doctorBackups(c *checkSet) {
 	}
 	s.backupMu.Lock()
 	var fails []backupFailure
-	for _, f := range s.backupFails {
+	for _, f := range s.backupFailsLocked() {
 		fails = append(fails, f)
 	}
 	s.backupMu.Unlock()

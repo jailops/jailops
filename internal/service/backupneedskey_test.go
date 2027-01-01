@@ -23,6 +23,9 @@ type keyAdmin struct {
 
 func (k *keyAdmin) HasKey() bool          { return k.has.Load() }
 func (k *keyAdmin) StateSchedule() string { return k.schedule }
+func (k *keyAdmin) ScheduledFailures(context.Context) ([]service.FailedRun, error) {
+	return nil, nil
+}
 
 func (k *keyAdmin) KeyStatus(ctx context.Context) (api.BackupKeyStatus, error) {
 	k.asked.Add(1)

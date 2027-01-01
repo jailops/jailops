@@ -58,3 +58,30 @@ func TestWriteRecordsMakesTheJailRebuildable(t *testing.T) {
 		t.Fatalf("%+v %v", r, err)
 	}
 }
+
+// A dataset whose aclmode or aclinherit was changed (passthrough for Samba) keeps that behaviour after a restore: the
+// layout a backup records carries both.
+func TestLayoutRecordsTheACLProperties(t *testing.T) {
+	w := runningSetup(t)
+	lay, err := w.S.Layout(bg, "alpha_web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var root string
+	for _, d := range lay.Datasets {
+		if d.Kind == KindBackupRoot {
+			root = d.Name
+		}
+	}
+	if err := w.S.ZFS.Set(bg, root, map[string]string{"aclmode": "passthrough", "aclinherit": "passthrough"}); err != nil {
+		t.Fatal(err)
+	}
+	if lay, err = w.S.Layout(bg, "alpha_web"); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range lay.Datasets {
+		if d.Kind == KindBackupRoot && (d.Props["aclmode"] != "passthrough" || d.Props["aclinherit"] != "passthrough") {
+			t.Fatalf("the root's ACL properties are not recorded: %v", d.Props)
+		}
+	}
+}

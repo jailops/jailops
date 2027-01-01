@@ -3,10 +3,9 @@
 # has interface lines that take the loopback from the host's own resolver, and the helper put the resolver addresses
 # of the IPv6 networks on lo0: with the package gone nothing takes them away again, so this does. It leaves resolv.conf
 # and every file that is not the helper's alone; it is safe to run twice.
-case "${2:-}" in
-DEINSTALL | PRE-DEINSTALL) ;;
-*) exit 0 ;;
-esac
+# pkg runs it with the package's name and version as its only argument, on a removal and when an upgrade removes the
+# old version; only an upgrade sets PKG_UPGRADE=true, and then the jails keep their names: nothing is done.
+[ "${PKG_UPGRADE:-}" = true ] && exit 0
 f=/var/unbound/conf.d/jailops.conf
 if [ -f "$f" ] && head -n 1 "$f" | grep -q '^# Managed by JailOps'; then
   rm -f "$f"
