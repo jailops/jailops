@@ -45,7 +45,8 @@ jailops pkg install web1 web2 -- curl rsync
 jailops pkg upgrade -l role=web
 jailops pkg remove --all -- vim-tiny
 jailops pkg info web -- nginx`,
-		Args: cobra.MinimumNArgs(1),
+		Args:        cobra.MinimumNArgs(1),
+		Annotations: map[string]string{runsInJailAnnotation: "1"},
 		ValidArgsFunction: completeArgs(func(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) {
 			return []string{"install", "upgrade", "remove", "info"}, cobra.ShellCompDirectiveNoFileComp
 		}, completeKind(a, d)),

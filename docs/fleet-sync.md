@@ -10,6 +10,14 @@ The rule that makes it safe: **sync changes only what it owns.** Every object it
 (the `id` in `fleet.yaml`). Objects it did not create are never changed or deleted, `prune-check` lists what the repository does not
 declare and never deletes, and there is no scheduler: a jail is declared on a named host.
 
+A prune deletes what the fleet owns on a host and the repository does not declare for that host name, so ownership has to mean
+one repository and one machine per host entry. Two host entries that answer with the same host identity (a host directory copied
+without changing its URL, two aliases of one machine) fail the plan, and nothing is applied, until one entry is left. A plan for
+some hosts asks the others too, all at once and for at most five seconds each, so a host that is down does not hold it up; one that
+does not answer is not compared, and the plan says so in a warning. The fleet id
+names the repository: a copy of a repository is the same fleet to the hosts, and no host can tell the two apart, so give a new
+repository (one started from an example too) an `id` of its own and never sync a copy that declares less.
+
 ## The repository
 
     fleet.yaml                      id: <fleet id>, the ownership marker; drift_interval (see "Recipes")
@@ -145,7 +153,7 @@ profile gets them; see "Recipes in a profile" below.
 | `drift` | exits 1 when live hosts differ from the repository, for CI and cron; `--json`. See "Recipes" for what exit 0 means |
 | `watch` | pulls the repository on an interval, plans, optionally applies |
 | `rollout` | runs the staged upgrades declared as `Rollout` objects |
-| `adopt` | writes live objects into the repository as YAML (`--claim` also takes ownership) |
+| `adopt` | writes live objects into the repository as YAML (`--claim` also takes ownership). `--out DIR` writes them elsewhere for review and does not go with `--claim`: an object claimed while its file is outside the repository would be deleted by the next prune |
 | `prune-check` | lists live objects the repository does not declare; deletes nothing |
 | `doctor` | checks the tool, the repository, the identity and every host |
 | `secrets`, `remote`, `vault` | manage age secrets, the client-certificate identity of hosts, and the SOPS recipients |

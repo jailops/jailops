@@ -554,7 +554,7 @@ func (s *Server) volSnapCreate(w http.ResponseWriter, r *http.Request) {
 		if snap == "" {
 			snap = "snap-" + randHex(3)
 		}
-		if !validName(snap) {
+		if !validSnapshotName(snap) {
 			return reply{err: api.Errorf(api.CodeInvalid, "invalid snapshot name %q", snap)}
 		}
 		if slices.ContainsFunc(s.volSnaps[key], func(x *api.VolumeSnapshot) bool { return x.Metadata.Name == snap }) {

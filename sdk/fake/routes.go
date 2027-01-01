@@ -225,6 +225,9 @@ func (s *Server) createToken(w http.ResponseWriter, r *http.Request) {
 		if !validName(t.Metadata.Name) {
 			return reply{err: api.Errorf(api.CodeInvalid, "invalid name %q", t.Metadata.Name)}
 		}
+		if e := checkObject(&t.Metadata, t); e != nil {
+			return reply{err: e}
+		}
 		if s.tokens.items[t.Metadata.Name] != nil {
 			return reply{err: api.Errorf(api.CodeAlreadyExists, "token %q already exists", t.Metadata.Name)}
 		}
@@ -249,6 +252,9 @@ func (s *Server) createUser(w http.ResponseWriter, r *http.Request) {
 		name := req.Metadata.Name
 		if !validName(name) {
 			return reply{err: api.Errorf(api.CodeInvalid, "invalid name %q", name)}
+		}
+		if e := checkObject(&req.Metadata, req); e != nil {
+			return reply{err: e}
 		}
 		if e := validIdentityScope(req.Spec.Projects, req.Spec.Global); e != nil {
 			return reply{err: e}

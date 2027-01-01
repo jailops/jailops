@@ -356,7 +356,7 @@ func (s *Server) snapCreate(w http.ResponseWriter, r *http.Request) {
 		if name == "" {
 			name = "snap-" + randHex(3)
 		}
-		if !validName(name) {
+		if !validSnapshotName(name) {
 			return reply{err: api.Errorf(api.CodeInvalid, "invalid snapshot name %q", name)}
 		}
 		if s.findSnap(jk, name) != nil {
@@ -435,6 +435,9 @@ func (s *Server) jailRollback(w http.ResponseWriter, r *http.Request) {
 			// the fake's upgrades find nothing newer, so no jail has a snapshot of an upgrade to go back to
 			return reply{err: api.Errorf(api.CodeNotFound, "jail %s has no snapshot from an in-place upgrade to go back to", name)}
 		case api.RollbackData, api.RollbackAll:
+			if rb.Scope == api.RollbackData && !j.Spec.Delegate {
+				return reply{err: api.Errorf(api.CodeInvalid, "jail %s has no delegated dataset: a data rollback has nothing to roll back", name)}
+			}
 			if !rb.ConfirmDataLoss {
 				return reply{err: api.Errorf(api.CodeDataLoss, "scope %q discards data written since the snapshot", rb.Scope).
 					WithHint("set confirm_data_loss after checking what was written")}

@@ -1,8 +1,11 @@
 package fake
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
+	"reflect"
 	"sort"
 	"strings"
 )
@@ -141,16 +144,38 @@ func (k *kind[T]) register(mux muxer) {
 	mux("PATCH "+k.base+"/{name}", k.patch)
 }
 
-func validName(n string) bool {
-	if n == "" || len(n) > 128 {
-		return false
+// validName is the rule of the daemon for every name a user chooses (api.NamePattern, at most api.MaxName characters).
+func validName(n string) bool { return api.IsName(n, api.MaxName) }
+
+// validSnapshotName is the rule of the daemon for the name of a snapshot a user chooses: the name rule, at most 64
+// characters, and not "jo-" in front (the names JailOps takes itself).
+func validSnapshotName(n string) bool { return api.IsName(n, 64) && !strings.HasPrefix(n, "jo-") }
+
+// checkObject runs the checks the daemon runs on every object it stores: the labels, and the comment and notes of the
+// specification.
+func checkObject(m *api.ObjectMeta, obj any) *api.Error {
+	if err := api.ValidLabels(m.Labels); err != nil {
+		return apiError(err)
 	}
-	for _, c := range n {
-		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.') {
-			return false
-		}
+	v := reflect.ValueOf(obj)
+	for v.Kind() == reflect.Pointer {
+		v = v.Elem()
 	}
-	return true
+	if v.Kind() != reflect.Struct {
+		return nil
+	}
+	f := v.FieldByName("Spec")
+	if !f.IsValid() {
+		return nil
+	}
+	spec := f.Interface()
+	if err := api.CheckComment(spec); err != nil {
+		return apiError(err)
+	}
+	if err := api.CheckNotes(spec); err != nil {
+		return apiError(err)
+	}
+	return nil
 }
 
 func (k *kind[T]) list(w http.ResponseWriter, r *http.Request) {
@@ -241,10 +266,36 @@ func notFound(what, name string) *api.Error {
 
 func decode[T any](r *http.Request) (*T, *api.Error) {
 	var v T
-	if err := json.NewDecoder(r.Body).Decode(&v); err != nil {
-		return nil, api.Errorf(api.CodeInvalid, "invalid request body: %v", err)
+	if e := decodeInto(r, &v, false); e != nil {
+		return nil, e
 	}
 	return &v, nil
+}
+
+// decodeNumbers decodes JSON with every number kept as its text (json.Number).
+func decodeNumbers(data []byte, v any) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	return dec.Decode(v)
+}
+
+// decodeInto reads a request body as the daemon does: strictly (api.CheckStrict refuses an unknown member, a member that
+// appears twice and anything after the value), then into v. An empty body is no error when optional is set.
+func decodeInto(r *http.Request, v any, optional bool) *api.Error {
+	data, err := io.ReadAll(r.Body)
+	if err != nil {
+		return api.Errorf(api.CodeInvalid, "invalid request body: %v", err)
+	}
+	if optional && len(bytes.TrimSpace(data)) == 0 {
+		return nil
+	}
+	if err := api.CheckStrict(data, v); err != nil {
+		return api.Errorf(api.CodeInvalid, "invalid request body: %v", err)
+	}
+	if err := json.Unmarshal(data, v); err != nil {
+		return api.Errorf(api.CodeInvalid, "invalid request body: %v", err)
+	}
+	return nil
 }
 
 // insert stores obj, filling identity. s.mu is held.
@@ -288,7 +339,10 @@ func (k *kind[T]) doCreate(r *http.Request, obj *T) reply {
 	m := k.meta(obj)
 	name := m.Name
 	if !validName(name) {
-		return reply{err: api.Errorf(api.CodeInvalid, "invalid name %q", name).WithHint("use lowercase letters, digits, '-', '_' and '.'")}
+		return reply{err: api.Errorf(api.CodeInvalid, "invalid name %q", name).WithHint("lower case letters, digits and hyphens, starting with a letter, at most 63 characters")}
+	}
+	if e := checkObject(m, obj); e != nil {
+		return reply{err: e}
 	}
 	if k.scoped {
 		if m.Project != "" && m.Project != rc.project {
@@ -357,15 +411,22 @@ func (k *kind[T]) put(w http.ResponseWriter, r *http.Request) {
 }
 
 func (k *kind[T]) patch(w http.ResponseWriter, r *http.Request) {
+	data, err := io.ReadAll(r.Body)
+	if err == nil {
+		err = api.CheckStrict(data, new(T)) // the members of a patch are those of the object, as the daemon checks them
+	}
 	var patch map[string]any
-	if err := json.NewDecoder(r.Body).Decode(&patch); err != nil {
+	if err == nil {
+		err = decodeNumbers(data, &patch) // numbers keep their text, as in the daemon: an integer beyond 2^53 stays exact
+	}
+	if err != nil {
 		k.s.respond(w, reply{err: api.Errorf(api.CodeInvalid, "invalid patch: %v", err)})
 		return
 	}
 	k.s.respond(w, k.replace(r, r.PathValue("name"), func(old *T) (*T, *api.Error) {
 		var cur map[string]any
 		b, _ := json.Marshal(old)
-		_ = json.Unmarshal(b, &cur)
+		_ = decodeNumbers(b, &cur)
 		b, _ = json.Marshal(mergePatch(cur, patch))
 		out := new(T)
 		if err := json.Unmarshal(b, out); err != nil {
@@ -421,6 +482,9 @@ func (k *kind[T]) replace(r *http.Request, name string, build func(old *T) (*T, 
 	}
 	if k.scoped && m.Project != "" && m.Project != om.Project {
 		return reply{err: api.Errorf(api.CodeInvalid, "metadata.project cannot change")}
+	}
+	if e := checkObject(m, obj); e != nil {
+		return reply{err: e}
 	}
 	m.UUID, m.Host, m.Scope, m.CreatedAt, m.Project = om.UUID, om.Host, om.Scope, om.CreatedAt, om.Project
 	if k.guard != nil {

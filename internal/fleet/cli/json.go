@@ -43,6 +43,8 @@ type jsonReport struct {
 	Items   []jsonObject `json:"items"`
 	Recipes []jsonRecipe `json:"recipes"`
 	Errors  []string     `json:"errors,omitempty"`
+	// Warnings are what the plan could not check (a host outside it that did not answer in time).
+	Warnings []string `json:"warnings,omitempty"`
 	// Result is set by sync --apply: what was done, object by object and recipe by recipe.
 	Result *jsonResult `json:"result,omitempty"`
 }
@@ -65,6 +67,7 @@ func planReport(p *plan.Plan) jsonReport {
 	for _, e := range p.Errors {
 		r.Errors = append(r.Errors, "host "+e.Host+": "+e.Err.Error())
 	}
+	r.Warnings = p.Warnings
 	return r
 }
 

@@ -120,7 +120,12 @@ close the ways a break could still slip in:
   signature (`TestSDKGoAPIOnlyGrows`).
 - **A golden file of the freeze that loses a line fails from 1.0 on**, unless the major version is raised in the same change
   (`scripts/check-golden-removals.sh`, run by CI against the base branch and by `just freeze-removals`). Before 1.0 it lists
-  what a change removes.
+  what a change removes. `just freeze` rewrites every golden file, so a break accepted with it must still show as a removed
+  line: the wire transcripts and the machine output of the commands change with every value, and their shapes are frozen
+  apart, one line per status, header name and member path with its type (`wire_*.golden` in `internal/server/testdata/freeze`,
+  `machine_output.golden` in `internal/cli/testdata/freeze`), next to the exit status of each error code
+  (`cli_tree.golden`). A removed `Location` header, a renamed member of `jail info -o json`, a member that changes its type
+  and an error code that changes its exit status each remove a line; a new member or header only adds one.
 - **A claim that a hub of an earlier release signed is accepted** (`TestHubClaimOfAnEarlierReleaseIsAccepted`, recorded in
   `internal/auth/testdata/hubhost`).
 - **The names of pf anchors, tables, tags, epair interfaces and interface descriptions are a golden**

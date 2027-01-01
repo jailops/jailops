@@ -117,7 +117,7 @@ func TestLastGlobalAdministratorIsKept(t *testing.T) {
 			t.Errorf("%s: %v", what, err)
 		}
 	}
-	last("delete the only admin", s.DeleteUser(ctx, "admin"))
+	last("delete the only admin", s.DeleteUser(ctx, "admin", service.AnyGeneration))
 	_, err = s.UpdateUser(ctx, "admin", api.User{Spec: api.UserSpec{Permission: api.PermOperator, Global: true}}, service.AnyGeneration)
 	last("demote it to operator", err)
 	if _, err := s.CreateProject(ctx, api.Project{Metadata: api.ObjectMeta{Name: "p"}}); err != nil {
@@ -133,10 +133,10 @@ func TestLastGlobalAdministratorIsKept(t *testing.T) {
 	ok("an admin token", err)
 	_, err = s.UpdateUser(ctx, "admin", api.User{Spec: api.UserSpec{Permission: api.PermReadonly, Global: true}}, service.AnyGeneration)
 	ok("demote the user while a token remains", err)
-	last("delete the only admin token", s.DeleteToken(ctx, "ci"))
+	last("delete the only admin token", s.DeleteToken(ctx, "ci", service.AnyGeneration))
 	_, err = s.CreateCertificate(ctx, api.Certificate{Metadata: api.ObjectMeta{Name: "laptop"}, Spec: api.CertificateSpec{Fingerprint: testFingerprint, Permission: api.PermAdmin, Global: true}})
 	ok("an admin certificate", err)
-	ok("delete the token while a certificate remains", s.DeleteToken(ctx, "ci"))
+	ok("delete the token while a certificate remains", s.DeleteToken(ctx, "ci", service.AnyGeneration))
 	_, err = s.UpdateCertificate(ctx, "laptop", api.Certificate{Spec: api.CertificateSpec{Fingerprint: testFingerprint, Permission: api.PermOperator, Global: true}}, service.AnyGeneration)
 	last("demote the only admin certificate", err)
 	last("delete the only admin certificate", s.DeleteCertificate(ctx, "laptop", service.AnyGeneration))

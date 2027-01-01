@@ -30,7 +30,7 @@ func (s *Service) RenameImage(ctx context.Context, name string, o RenameOptions)
 		if err != nil {
 			return nil, notFound("image", name)
 		}
-		if err := checkGeneration("image", name, o.Expect, obj.Metadata.Generation); err != nil {
+		if err := checkGeneration(ctx, "image", name, o.Expect, obj.Metadata); err != nil {
 			return nil, err
 		}
 		if err := refuseManaged("image", name, obj.Metadata.ManagedBy); err != nil {

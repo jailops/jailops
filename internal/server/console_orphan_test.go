@@ -196,7 +196,7 @@ func TestConsoleWithoutViewerEndsWhenItsTokenIsDeleted(t *testing.T) {
 		t.Fatalf("open: %d", code)
 	}
 	// never watched (a tab closed before its stream began): an attached viewer's own stream would end it instead
-	if err := e.D.Service().DeleteToken(sysCtx, "orphan"); err != nil {
+	if err := e.D.Service().DeleteToken(sysCtx, "orphan", service.AnyGeneration); err != nil {
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(5 * time.Second)
@@ -222,7 +222,7 @@ func TestConsoleRevokedAtTheGraceIsKilled(t *testing.T) {
 	if code != 200 {
 		t.Fatalf("open: %d", code)
 	}
-	if err := e.D.Service().DeleteToken(sysCtx, "late"); err != nil {
+	if err := e.D.Service().DeleteToken(sysCtx, "late", service.AnyGeneration); err != nil {
 		t.Fatal(err)
 	}
 	waitEnded(t, e, id, 5*time.Second)
@@ -244,7 +244,7 @@ func TestWatchedConsoleEndsWhenItsTokenIsDeleted(t *testing.T) {
 		t.Fatalf("open: %d", code)
 	}
 	viewer := openOutput(t, e.HTTP.URL, consolePath(id, "/output"), tk.Secret, "")
-	if err := e.D.Service().DeleteToken(sysCtx, "watched"); err != nil {
+	if err := e.D.Service().DeleteToken(sysCtx, "watched", service.AnyGeneration); err != nil {
 		t.Fatal(err)
 	}
 	for {

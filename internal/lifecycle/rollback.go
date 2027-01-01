@@ -75,6 +75,13 @@ func (s *Service) rollbackRoot(ctx context.Context, st *jailState, req RollbackO
 	return s.rollbackThick(ctx, st, req, dryRun, res)
 }
 
+// NoDelegatedDataset is the refusal of a data rollback of a jail that has no delegated dataset: there is nothing to roll
+// back, and a success would say that something was.
+func NoDelegatedDataset(jail string) *api.Error {
+	return api.Errorf(api.CodeInvalid, "jail %s has no delegated dataset: a data rollback has nothing to roll back", jail).
+		WithHint("its data is in its root: roll back the root and the data together with --scope all (scope all in the API)")
+}
+
 func (s *Service) rollbackData(ctx context.Context, st *jailState, req RollbackOptions, dryRun bool, res RollbackResult) (RollbackResult, error) {
 	z := s.ZFS
 	snap := req.Snapshot
@@ -87,6 +94,9 @@ func (s *Service) rollbackData(ctx context.Context, st *jailState, req RollbackO
 		return res, api.Errorf(api.CodeNotFound, "jail %s has no snapshot %q", st.Name, snap)
 	}
 	targets := dataDatasets(st)
+	if res.Scope == api.RollbackData && len(targets) == 0 {
+		return res, NoDelegatedDataset(plainName(st.Name))
+	}
 	rootInSet := res.Scope == api.RollbackAll
 	// which datasets have the snapshot, and what would be lost
 	res.Written = map[string]int64{}

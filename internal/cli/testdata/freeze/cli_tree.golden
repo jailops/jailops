@@ -1060,3 +1060,36 @@ exit codes
     9 firewall test: blocked
     10 jail audit: critical finding
     125 exec: jailops failed, the command did not run
+
+exit status of each error code
+    already_exists 5
+    bad_passphrase 3
+    busy 5
+    chain_broken 5
+    data_loss_unconfirmed 2
+    forbidden 3
+    image_in_use 5
+    internal 7
+    interrupted 7
+    invalid 2
+    ip_conflict 5
+    key_not_escrowed 2
+    lease_expired 5
+    locked 5
+    maintenance 5
+    merge_conflict 5
+    missing_chunks 5
+    not_found 4
+    not_managed 6
+    plaintext_denied 2
+    pool_exhausted 5
+    precondition_failed 5
+    quota_exceeded 5
+    rate_limited 3
+    requirement_failed 1
+    step_failed 1
+    unauthorized 3
+    unsupported 6
+    unverified_platform 6
+    version_skew 6
+    zfs_incompatible 6

@@ -77,7 +77,7 @@ func (s *Service) RenameNetwork(ctx context.Context, name string, o RenameOption
 		if err != nil {
 			return nil, notFound("network", name)
 		}
-		if err := checkGeneration("network", name, o.Expect, obj.Metadata.Generation); err != nil {
+		if err := checkGeneration(ctx, "network", name, o.Expect, obj.Metadata); err != nil {
 			return nil, err
 		}
 		if err := refuseManaged("network", name, obj.Metadata.ManagedBy); err != nil {
@@ -399,7 +399,7 @@ func (s *Service) RenameAddressSet(ctx context.Context, name string, o RenameOpt
 		if err != nil {
 			return nil, notFound("address-set", name)
 		}
-		if err := checkGeneration("address-set", name, o.Expect, obj.Metadata.Generation); err != nil {
+		if err := checkGeneration(ctx, "address-set", name, o.Expect, obj.Metadata); err != nil {
 			return nil, err
 		}
 		if err := refuseManaged("address set", name, obj.Metadata.ManagedBy); err != nil {
@@ -508,7 +508,7 @@ func (s *Service) RenamePolicy(ctx context.Context, name string, o RenameOptions
 		if err != nil {
 			return nil, notFound("firewall-policy", name)
 		}
-		if err := checkGeneration("firewall-policy", name, o.Expect, obj.Metadata.Generation); err != nil {
+		if err := checkGeneration(ctx, "firewall-policy", name, o.Expect, obj.Metadata); err != nil {
 			return nil, err
 		}
 		if err := refuseManaged("firewall policy", name, obj.Metadata.ManagedBy); err != nil {
@@ -601,7 +601,7 @@ func (s *Service) RenameProfile(ctx context.Context, name string, o RenameOption
 		if err != nil {
 			return nil, notFound("profile", name)
 		}
-		if err := checkGeneration("profile", name, o.Expect, obj.Metadata.Generation); err != nil {
+		if err := checkGeneration(ctx, "profile", name, o.Expect, obj.Metadata); err != nil {
 			return nil, err
 		}
 		if err := refuseManaged("profile", name, obj.Metadata.ManagedBy); err != nil {

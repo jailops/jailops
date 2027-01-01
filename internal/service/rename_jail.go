@@ -32,7 +32,7 @@ func (s *Service) RenameJail(ctx context.Context, name string, o RenameOptions) 
 		if err != nil {
 			return nil, notFound("jail", name)
 		}
-		if err := checkGeneration("jail", name, o.Expect, cur.Metadata.Generation); err != nil {
+		if err := checkGeneration(ctx, "jail", name, o.Expect, cur.Metadata); err != nil {
 			return nil, err
 		}
 		if err := refuseManaged("jail", name, cur.Metadata.ManagedBy); err != nil {

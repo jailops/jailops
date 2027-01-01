@@ -496,7 +496,9 @@ nightly upgrade) and `jailops op list` carry one of these results:
 2. `jailops jail rollback web --project shop --scope all --snapshot S --confirm-data-loss`: the root (and a delegated
    dataset) back to a snapshot of the jail (`jailops jail snapshot list web` shows them with the bytes written since);
    everything written since is gone. `--scope data` rolls back only the delegated dataset
-   ([storage.md](storage.md#handing-a-dataset-to-the-jail-to-manage)). Both, too, only while the jail is stopped.
+   ([storage.md](storage.md#handing-a-dataset-to-the-jail-to-manage)); a jail without one keeps its data in its root, so
+   `--scope data` is refused there before any question, instead of a success that rolled nothing back. Both, too, only
+   while the jail is stopped.
 3. `bectl activate pre-STEP && shutdown -r now`: the host's base system and JailOps back to before the step; the jails as
    they are.
 4. A backup: `jailops backup restore --project shop ID --as web-restored --dry-run`, then without `--dry-run`

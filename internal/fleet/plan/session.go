@@ -28,10 +28,12 @@ func NewSession(f *config.Fleet, conn Connector, store *secrets.Store) *Session 
 }
 
 // Client returns the (cached) client of a host.
+// The connection is made without the lock held, so a host that does not answer holds up only the callers of that host.
 func (s *Session) Client(ctx context.Context, host string) (*sdk.Client, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if c := s.clients[host]; c != nil {
+	c := s.clients[host]
+	s.mu.Unlock()
+	if c != nil {
 		return c, nil
 	}
 	h, ok := s.Fleet.Hosts[host]
@@ -41,6 +43,11 @@ func (s *Session) Client(ctx context.Context, host string) (*sdk.Client, error) 
 	c, err := s.Conn.Connect(ctx, h)
 	if err != nil {
 		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if have := s.clients[host]; have != nil {
+		return have, nil // another caller connected first; the connector closes its connections at the end
 	}
 	s.clients[host] = c
 	return c, nil

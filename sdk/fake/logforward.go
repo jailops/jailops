@@ -1,7 +1,6 @@
 package fake
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -177,8 +176,8 @@ func (s *Server) handleLogForward(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleLogForwardPut(w http.ResponseWriter, r *http.Request) {
 	var spec api.LogForwardSpec
-	if err := json.NewDecoder(r.Body).Decode(&spec); err != nil {
-		writeErr(w, api.Errorf(api.CodeInvalid, "invalid JSON body: %v", err))
+	if e := decodeInto(r, &spec, false); e != nil {
+		writeErr(w, e)
 		return
 	}
 	if spec.Sinks == nil {
@@ -208,8 +207,8 @@ func (s *Server) handleLogForwardDelete(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleLogForwardTest(w http.ResponseWriter, r *http.Request) {
 	var t api.LogForwardTest
-	if err := json.NewDecoder(r.Body).Decode(&t); err != nil {
-		writeErr(w, api.Errorf(api.CodeInvalid, "invalid JSON body: %v", err))
+	if e := decodeInto(r, &t, false); e != nil {
+		writeErr(w, e)
 		return
 	}
 	s.mu.Lock()

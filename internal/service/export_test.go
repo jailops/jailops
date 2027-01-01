@@ -177,3 +177,35 @@ func SealedBound(s *Service) bool {
 	_, err := s.d.DB.Meta.Get(context.Background(), sealedBoundKey)
 	return err == nil
 }
+
+// HoldAsDaemonWork takes a lock the way the reconcile pass does: an operation a caller asks for waits for it.
+func HoldAsDaemonWork(s *Service, key string) (func(), error) {
+	return s.locks.tryLock("reconcile", key)
+}
+
+// VolumeLockKey and JailLockKey are the lock keys of a volume and of a jail.
+func VolumeLockKey(project, name string) string { return volumeLock(project, name) }
+func JailLockKey(key string) string             { return jailLock(key) }
+func StorageLockKey(name string) string         { return storageLock(name) }
+
+// RecreateVolumeRecord deletes the object of a volume and stores a new one of the same name and spec (a new UUID), without
+// touching its dataset and without its lock: what a delete and create under the same name leaves.
+func RecreateVolumeRecord(s *Service, project, name string) error {
+	ks := s.volKind.p(project)
+	o, err := ks.get(name)
+	if err != nil {
+		return err
+	}
+	if err := ks.delete(context.Background(), name, AnyGeneration); err != nil {
+		return err
+	}
+	_, err = ks.create(context.Background(), api.ObjectMeta{Name: name}, o.Spec)
+	return err
+}
+
+// SetJailUUID gives the jail of key another UUID: what a delete and create under the same name leaves.
+func SetJailUUID(s *Service, key, uuid string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.jails[key].jail.Metadata.UUID = uuid
+}

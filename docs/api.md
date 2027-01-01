@@ -8,6 +8,7 @@ operations for long work (a jail create, an image build, an in-place upgrade of 
 | The Go SDK (`jailops.net/jailops/sdk`): typed clients for jails, networks, WireGuard tunnels, storage, projects, images, firewall, backups, tokens and host management (`HostSystem()`) | `sdk/` and its `doc.go` |
 | The wire types (`sdk/api`) and the protocol, route by route, with error codes | [../sdk/PROTOCOL.md](../sdk/PROTOCOL.md) |
 | An in-memory server with the same routes, for tests | `sdk/fake` |
+| The strict reading of a request body (`api.CheckStrict(data, v) error`: an unknown member, a member with other cases, a member twice or data after the value is an error), which the daemon and `sdk/fake` both use so that the fake refuses the bodies a host refuses; it is part of the Go SDK and its signature is frozen like the rest | `sdk/api/strictjson.go` |
 | Error codes and what to do | `jailops explain CODE` |
 
 There is no OpenAPI document today.
@@ -172,7 +173,7 @@ The surface that clients depend on is checked by tests, so that a change of it i
 |---|---|
 | Routes (method and pattern) | `internal/server/testdata/freeze/routes.golden` |
 | Who may call each route | the permission registry and `authmatrix_test.go` (a route without a rule does not start) |
-| Error codes and their HTTP status | `internal/server/testdata/freeze/error_codes.golden`; the exit status of each code in `internal/cli` (`TestExitCodesPerAPICode`) |
+| Error codes and their HTTP status | `internal/server/testdata/freeze/error_codes.golden`; the exit status of each code in `internal/cli/testdata/freeze/cli_tree.golden` (and `TestExitCodesPerAPICode`) |
 | The envelope of every answer, the operation of an asynchronous request, events, errors, object metadata and conditions (JSON names and types) | `internal/server/testdata/freeze/envelopes.golden` |
 | The members of every enum, by type and by field | `internal/server/testdata/freeze/enums.golden` (the Go constants of `sdk/api` and `api.Enums`); members are only added |
 | The conditions of each kind of object and their reasons | `internal/server/testdata/freeze/conditions.golden` (`api.Conditions`); the test fails for a type or a reason in the code that the list lacks |
@@ -181,10 +182,10 @@ The surface that clients depend on is checked by tests, so that a change of it i
 | Capability names (`api_extensions`) | `internal/server/testdata/freeze/extensions.golden`: names are only appended |
 | JSON names and types of every API object | `web/shared/src/api/types.gen.ts`, generated from the Go types; `go run ./scripts/gen-ts -check` fails when they differ |
 | `ETag` and `If-Match`: an opaque strong tag with the UUID and the generation, strong comparison, `*`, weak tags that never match | `TestIfMatchIsAStrongComparison`, `TestETagNamesTheIncarnation`, `sdk/api` `TestParseIfMatch` |
-| The bodies of the main routes: the request, the status, `ETag`, `Location`, `Retry-After` and the JSON of the answer | `internal/server/testdata/wire/*.golden` (jails, host objects, firewall, operations): transcripts with times, ids and durations normalized |
+| The bodies of the main routes: the request, the status, `ETag`, `Location`, `Retry-After` and the JSON of the answer | `internal/server/testdata/wire/*.golden` (jails, host objects, firewall, operations): transcripts with times, ids and durations normalized. Their shape (per request the status, the header names and the path and type of every member) is frozen in `internal/server/testdata/freeze/wire_*.golden` |
 | The life of an asynchronous operation: accepted (202 and `Location`), running, refused as busy (409), cancelled, failed with its error, succeeded; a finished operation is not cancellable, a wait on it answers at once | `internal/server/testdata/wire/operation_lifecycle.golden` |
 | Human output of the commands | the transcripts in `internal/cli/testdata` |
-| Machine output of the commands (`-o json`, `-o yaml`: `jail list`, `show`, `info`, `firewall show`, `firewall policy list` and `show`, `network`, `project`, `storage`, `image`, `operation list`, `doctor`, `version`) | `internal/cli/testdata/machine_output.golden` |
+| Machine output of the commands (`-o json`, `-o yaml`: `jail list`, `show`, `info`, `firewall show`, `firewall policy list` and `show`, `network`, `project`, `storage`, `image`, `operation list`, `doctor`, `version`) | `internal/cli/testdata/machine_output.golden`; its shape (the path and type of every member of each command's output) in `internal/cli/testdata/freeze/machine_output.golden` |
 | The client library of an earlier release against the current server | `TestPreviousSDKWorksAgainstTheServer`: a program built with the baseline library (`internal/server/testdata/prevsdk`) makes the calls of a script or an application (read the server, create a jail and wait, read it with its `ETag`, list, patch with a current and a stale tag, start, state, snapshot, operations, host objects, firewall, reach, delete) and every call must succeed with the same shapes |
 
 ### What a client does

@@ -1,9 +1,6 @@
 package fake
 
 import (
-	"encoding/json"
-	"errors"
-	"io"
 	"maps"
 	"net/http"
 	"slices"
@@ -328,10 +325,7 @@ func (s *Server) handleBackupVerify(w http.ResponseWriter, r *http.Request) {
 // decodeOptional decodes a body that may be empty.
 func decodeOptional[T any](r *http.Request) (T, *api.Error) {
 	var v T
-	if err := json.NewDecoder(r.Body).Decode(&v); err != nil && !errors.Is(err, io.EOF) {
-		return v, api.Errorf(api.CodeInvalid, "invalid request body: %v", err)
-	}
-	return v, nil
+	return v, decodeInto(r, &v, true)
 }
 
 // backupVolumes backs up the volumes of a policy run like the daemon does: the volumes the selected jails attach and

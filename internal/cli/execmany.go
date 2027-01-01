@@ -21,8 +21,9 @@ import (
 // characters to the terminal of the person who ran the command on a fleet of them. Standard input is not forwarded.
 //
 // The exit status of jailops is 0 when every command exited 0 and every jail that was named could run it. Otherwise it
-// is the highest exit status of the commands that failed, or 1 when a jail could not run the command at all (it does not
-// exist, it is not running, the session failed): a script may treat any non-zero status as "at least one failed". Jails
+// is the highest of the statuses of the jails that failed: the command's own status, or 125 (ExitNotRun, as on one jail)
+// when JailOps could not run the command to its end there (the jail does not exist or is not running, the session failed
+// or the daemon ended it). A failure is never 0, so a script may treat any non-zero status as "at least one failed". Jails
 // that a selector (-l, --all) matched and that are stopped are skipped with a note; a stopped jail that is named is a
 // failure.
 
@@ -160,6 +161,10 @@ func (a *app) runExecMany(ctx context.Context, names []string, bulk bool, argv [
 				results[i].fail = errorText(err)
 				return
 			}
+			if code < 0 {
+				results[i].fail = errSessionCut.Error()
+				return
+			}
 			results[i].code = code
 		}()
 	}
@@ -185,7 +190,7 @@ func (a *app) execSummary(results []execResult, bulk bool) error {
 			skipped = append(skipped, r.jail+": "+r.skipped)
 		case r.fail != "":
 			failed = append(failed, r.jail+": "+r.fail)
-			exit = max(exit, 1)
+			exit = max(exit, ExitNotRun)
 		case r.code != 0:
 			failed = append(failed, fmt.Sprintf("%s: exit %d", r.jail, r.code))
 			exit = max(exit, r.code)

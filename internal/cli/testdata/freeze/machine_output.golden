@@ -1,0 +1,869 @@
+jailops doctor -o json: . array
+jailops doctor -o json: .[] object
+jailops doctor -o json: .[].message string
+jailops doctor -o json: .[].name string
+jailops doctor -o json: .[].status string
+jailops doctor -o yaml: . array
+jailops doctor -o yaml: .[] object
+jailops doctor -o yaml: .[].message string
+jailops doctor -o yaml: .[].name string
+jailops doctor -o yaml: .[].status string
+jailops firewall policy attachments -o json: . array
+jailops firewall policy attachments -o json: .[] object
+jailops firewall policy attachments -o json: .[].default_in string
+jailops firewall policy attachments -o json: .[].default_out string
+jailops firewall policy attachments -o json: .[].jail string
+jailops firewall policy attachments -o json: .[].policy string
+jailops firewall policy attachments -o json: .[].position number
+jailops firewall policy attachments -o json: .[].project string
+jailops firewall policy attachments -o json: .[].source string
+jailops firewall policy attachments -o yaml: . array
+jailops firewall policy attachments -o yaml: .[] object
+jailops firewall policy attachments -o yaml: .[].default_in string
+jailops firewall policy attachments -o yaml: .[].default_out string
+jailops firewall policy attachments -o yaml: .[].jail string
+jailops firewall policy attachments -o yaml: .[].policy string
+jailops firewall policy attachments -o yaml: .[].position number
+jailops firewall policy attachments -o yaml: .[].project string
+jailops firewall policy attachments -o yaml: .[].source string
+jailops firewall policy list -o json: . array
+jailops firewall policy list -o json: .[] object
+jailops firewall policy list -o json: .[].metadata object
+jailops firewall policy list -o json: .[].metadata.created_at string
+jailops firewall policy list -o json: .[].metadata.generation number
+jailops firewall policy list -o json: .[].metadata.name string
+jailops firewall policy list -o json: .[].metadata.project string
+jailops firewall policy list -o json: .[].metadata.scope string
+jailops firewall policy list -o json: .[].metadata.updated_at string
+jailops firewall policy list -o json: .[].metadata.uuid string
+jailops firewall policy list -o json: .[].spec object
+jailops firewall policy list -o json: .[].spec.default_in string
+jailops firewall policy list -o json: .[].spec.rules array
+jailops firewall policy list -o json: .[].spec.rules[] object
+jailops firewall policy list -o json: .[].spec.rules[].action string
+jailops firewall policy list -o json: .[].spec.rules[].comment string
+jailops firewall policy list -o json: .[].spec.rules[].direction string
+jailops firewall policy list -o json: .[].spec.rules[].from array
+jailops firewall policy list -o json: .[].spec.rules[].from[] string
+jailops firewall policy list -o json: .[].spec.rules[].ports array
+jailops firewall policy list -o json: .[].spec.rules[].ports[] string
+jailops firewall policy list -o json: .[].spec.rules[].proto string
+jailops firewall policy list -o json: .[].status object
+jailops firewall policy list -o json: .[].status.mandatory bool
+jailops firewall policy list -o json: .[].status.used_by array
+jailops firewall policy list -o json: .[].status.used_by[] string
+jailops firewall policy list -o yaml: . array
+jailops firewall policy list -o yaml: .[] object
+jailops firewall policy list -o yaml: .[].metadata object
+jailops firewall policy list -o yaml: .[].metadata.created_at string
+jailops firewall policy list -o yaml: .[].metadata.generation number
+jailops firewall policy list -o yaml: .[].metadata.name string
+jailops firewall policy list -o yaml: .[].metadata.project string
+jailops firewall policy list -o yaml: .[].metadata.scope string
+jailops firewall policy list -o yaml: .[].metadata.updated_at string
+jailops firewall policy list -o yaml: .[].metadata.uuid string
+jailops firewall policy list -o yaml: .[].spec object
+jailops firewall policy list -o yaml: .[].spec.default_in string
+jailops firewall policy list -o yaml: .[].spec.rules array
+jailops firewall policy list -o yaml: .[].spec.rules[] object
+jailops firewall policy list -o yaml: .[].spec.rules[].action string
+jailops firewall policy list -o yaml: .[].spec.rules[].comment string
+jailops firewall policy list -o yaml: .[].spec.rules[].direction string
+jailops firewall policy list -o yaml: .[].spec.rules[].from array
+jailops firewall policy list -o yaml: .[].spec.rules[].from[] string
+jailops firewall policy list -o yaml: .[].spec.rules[].ports array
+jailops firewall policy list -o yaml: .[].spec.rules[].ports[] string
+jailops firewall policy list -o yaml: .[].spec.rules[].proto string
+jailops firewall policy list -o yaml: .[].status object
+jailops firewall policy list -o yaml: .[].status.mandatory bool
+jailops firewall policy list -o yaml: .[].status.used_by array
+jailops firewall policy list -o yaml: .[].status.used_by[] string
+jailops firewall policy show ssh -o json: . object
+jailops firewall policy show ssh -o json: .metadata object
+jailops firewall policy show ssh -o json: .metadata.created_at string
+jailops firewall policy show ssh -o json: .metadata.generation number
+jailops firewall policy show ssh -o json: .metadata.name string
+jailops firewall policy show ssh -o json: .metadata.project string
+jailops firewall policy show ssh -o json: .metadata.scope string
+jailops firewall policy show ssh -o json: .metadata.updated_at string
+jailops firewall policy show ssh -o json: .metadata.uuid string
+jailops firewall policy show ssh -o json: .spec object
+jailops firewall policy show ssh -o json: .spec.default_in string
+jailops firewall policy show ssh -o json: .spec.rules array
+jailops firewall policy show ssh -o json: .spec.rules[] object
+jailops firewall policy show ssh -o json: .spec.rules[].action string
+jailops firewall policy show ssh -o json: .spec.rules[].comment string
+jailops firewall policy show ssh -o json: .spec.rules[].direction string
+jailops firewall policy show ssh -o json: .spec.rules[].from array
+jailops firewall policy show ssh -o json: .spec.rules[].from[] string
+jailops firewall policy show ssh -o json: .spec.rules[].ports array
+jailops firewall policy show ssh -o json: .spec.rules[].ports[] string
+jailops firewall policy show ssh -o json: .spec.rules[].proto string
+jailops firewall policy show ssh -o json: .status object
+jailops firewall policy show ssh -o json: .status.mandatory bool
+jailops firewall policy show ssh -o json: .status.used_by array
+jailops firewall policy show ssh -o json: .status.used_by[] string
+jailops firewall policy show ssh -o yaml: . object
+jailops firewall policy show ssh -o yaml: .metadata object
+jailops firewall policy show ssh -o yaml: .metadata.created_at string
+jailops firewall policy show ssh -o yaml: .metadata.generation number
+jailops firewall policy show ssh -o yaml: .metadata.name string
+jailops firewall policy show ssh -o yaml: .metadata.project string
+jailops firewall policy show ssh -o yaml: .metadata.scope string
+jailops firewall policy show ssh -o yaml: .metadata.updated_at string
+jailops firewall policy show ssh -o yaml: .metadata.uuid string
+jailops firewall policy show ssh -o yaml: .spec object
+jailops firewall policy show ssh -o yaml: .spec.default_in string
+jailops firewall policy show ssh -o yaml: .spec.rules array
+jailops firewall policy show ssh -o yaml: .spec.rules[] object
+jailops firewall policy show ssh -o yaml: .spec.rules[].action string
+jailops firewall policy show ssh -o yaml: .spec.rules[].comment string
+jailops firewall policy show ssh -o yaml: .spec.rules[].direction string
+jailops firewall policy show ssh -o yaml: .spec.rules[].from array
+jailops firewall policy show ssh -o yaml: .spec.rules[].from[] string
+jailops firewall policy show ssh -o yaml: .spec.rules[].ports array
+jailops firewall policy show ssh -o yaml: .spec.rules[].ports[] string
+jailops firewall policy show ssh -o yaml: .spec.rules[].proto string
+jailops firewall policy show ssh -o yaml: .status object
+jailops firewall policy show ssh -o yaml: .status.mandatory bool
+jailops firewall policy show ssh -o yaml: .status.used_by array
+jailops firewall policy show ssh -o yaml: .status.used_by[] string
+jailops firewall show web -o json: . object
+jailops firewall show web -o json: .default_in string
+jailops firewall show web -o json: .default_in_by array
+jailops firewall show web -o json: .default_in_by[] string
+jailops firewall show web -o json: .default_out string
+jailops firewall show web -o json: .jail string
+jailops firewall show web -o json: .out object
+jailops firewall show web -o json: .out.host string
+jailops firewall show web -o json: .out.internet string
+jailops firewall show web -o json: .out.jails string
+jailops firewall show web -o json: .out.other_projects string
+jailops firewall show web -o json: .policies array
+jailops firewall show web -o json: .policies[] object
+jailops firewall show web -o json: .policies[].default_in string
+jailops firewall show web -o json: .policies[].name string
+jailops firewall show web -o json: .policies[].rules number
+jailops firewall show web -o json: .policies[].source string
+jailops firewall show web -o json: .project string
+jailops firewall show web -o json: .rows array
+jailops firewall show web -o json: .rows[] object
+jailops firewall show web -o json: .rows[].by string
+jailops firewall show web -o json: .rows[].decision string
+jailops firewall show web -o json: .rows[].family string
+jailops firewall show web -o json: .rows[].proto string
+jailops firewall show web -o json: .rows[].source string
+jailops firewall show web -o json: .rules array
+jailops firewall show web -o yaml: . object
+jailops firewall show web -o yaml: .default_in string
+jailops firewall show web -o yaml: .default_in_by array
+jailops firewall show web -o yaml: .default_in_by[] string
+jailops firewall show web -o yaml: .default_out string
+jailops firewall show web -o yaml: .jail string
+jailops firewall show web -o yaml: .out object
+jailops firewall show web -o yaml: .out.host string
+jailops firewall show web -o yaml: .out.internet string
+jailops firewall show web -o yaml: .out.jails string
+jailops firewall show web -o yaml: .out.other_projects string
+jailops firewall show web -o yaml: .policies array
+jailops firewall show web -o yaml: .policies[] object
+jailops firewall show web -o yaml: .policies[].default_in string
+jailops firewall show web -o yaml: .policies[].name string
+jailops firewall show web -o yaml: .policies[].rules number
+jailops firewall show web -o yaml: .policies[].source string
+jailops firewall show web -o yaml: .project string
+jailops firewall show web -o yaml: .rows array
+jailops firewall show web -o yaml: .rows[] object
+jailops firewall show web -o yaml: .rows[].by string
+jailops firewall show web -o yaml: .rows[].decision string
+jailops firewall show web -o yaml: .rows[].family string
+jailops firewall show web -o yaml: .rows[].proto string
+jailops firewall show web -o yaml: .rows[].source string
+jailops firewall show web -o yaml: .rules array
+jailops image list -o json: . array
+jailops image list -o json: .[] object
+jailops image list -o json: .[].metadata object
+jailops image list -o json: .[].metadata.created_at string
+jailops image list -o json: .[].metadata.generation number
+jailops image list -o json: .[].metadata.name string
+jailops image list -o json: .[].metadata.scope string
+jailops image list -o json: .[].metadata.updated_at string
+jailops image list -o json: .[].metadata.uuid string
+jailops image list -o json: .[].spec object
+jailops image list -o json: .[].spec.arch string
+jailops image list -o json: .[].spec.os string
+jailops image list -o json: .[].spec.release string
+jailops image list -o json: .[].spec.retention object
+jailops image list -o json: .[].spec.source object
+jailops image list -o json: .[].spec.source.type string
+jailops image list -o json: .[].status object
+jailops image list -o json: .[].status.generations array
+jailops image list -o json: .[].status.generations[] object
+jailops image list -o json: .[].status.generations[].created_at string
+jailops image list -o json: .[].status.generations[].manifest string
+jailops image list -o json: .[].status.generations[].name string
+jailops image list -o json: .[].status.generations[].number number
+jailops image list -o yaml: . array
+jailops image list -o yaml: .[] object
+jailops image list -o yaml: .[].metadata object
+jailops image list -o yaml: .[].metadata.created_at string
+jailops image list -o yaml: .[].metadata.generation number
+jailops image list -o yaml: .[].metadata.name string
+jailops image list -o yaml: .[].metadata.scope string
+jailops image list -o yaml: .[].metadata.updated_at string
+jailops image list -o yaml: .[].metadata.uuid string
+jailops image list -o yaml: .[].spec object
+jailops image list -o yaml: .[].spec.arch string
+jailops image list -o yaml: .[].spec.os string
+jailops image list -o yaml: .[].spec.release string
+jailops image list -o yaml: .[].spec.source object
+jailops image list -o yaml: .[].spec.source.type string
+jailops image list -o yaml: .[].status object
+jailops image list -o yaml: .[].status.generations array
+jailops image list -o yaml: .[].status.generations[] object
+jailops image list -o yaml: .[].status.generations[].created_at string
+jailops image list -o yaml: .[].status.generations[].manifest string
+jailops image list -o yaml: .[].status.generations[].name string
+jailops image list -o yaml: .[].status.generations[].number number
+jailops image show freebsd-15 -o json: . object
+jailops image show freebsd-15 -o json: .metadata object
+jailops image show freebsd-15 -o json: .metadata.created_at string
+jailops image show freebsd-15 -o json: .metadata.generation number
+jailops image show freebsd-15 -o json: .metadata.name string
+jailops image show freebsd-15 -o json: .metadata.scope string
+jailops image show freebsd-15 -o json: .metadata.updated_at string
+jailops image show freebsd-15 -o json: .metadata.uuid string
+jailops image show freebsd-15 -o json: .spec object
+jailops image show freebsd-15 -o json: .spec.arch string
+jailops image show freebsd-15 -o json: .spec.os string
+jailops image show freebsd-15 -o json: .spec.release string
+jailops image show freebsd-15 -o json: .spec.retention object
+jailops image show freebsd-15 -o json: .spec.source object
+jailops image show freebsd-15 -o json: .spec.source.type string
+jailops image show freebsd-15 -o json: .status object
+jailops image show freebsd-15 -o json: .status.generations array
+jailops image show freebsd-15 -o json: .status.generations[] object
+jailops image show freebsd-15 -o json: .status.generations[].created_at string
+jailops image show freebsd-15 -o json: .status.generations[].manifest string
+jailops image show freebsd-15 -o json: .status.generations[].name string
+jailops image show freebsd-15 -o json: .status.generations[].number number
+jailops image show freebsd-15 -o yaml: . object
+jailops image show freebsd-15 -o yaml: .metadata object
+jailops image show freebsd-15 -o yaml: .metadata.created_at string
+jailops image show freebsd-15 -o yaml: .metadata.generation number
+jailops image show freebsd-15 -o yaml: .metadata.name string
+jailops image show freebsd-15 -o yaml: .metadata.scope string
+jailops image show freebsd-15 -o yaml: .metadata.updated_at string
+jailops image show freebsd-15 -o yaml: .metadata.uuid string
+jailops image show freebsd-15 -o yaml: .spec object
+jailops image show freebsd-15 -o yaml: .spec.arch string
+jailops image show freebsd-15 -o yaml: .spec.os string
+jailops image show freebsd-15 -o yaml: .spec.release string
+jailops image show freebsd-15 -o yaml: .spec.source object
+jailops image show freebsd-15 -o yaml: .spec.source.type string
+jailops image show freebsd-15 -o yaml: .status object
+jailops image show freebsd-15 -o yaml: .status.generations array
+jailops image show freebsd-15 -o yaml: .status.generations[] object
+jailops image show freebsd-15 -o yaml: .status.generations[].created_at string
+jailops image show freebsd-15 -o yaml: .status.generations[].manifest string
+jailops image show freebsd-15 -o yaml: .status.generations[].name string
+jailops image show freebsd-15 -o yaml: .status.generations[].number number
+jailops jail info web -o json: . object
+jailops jail info web -o json: .created_at string
+jailops jail info web -o json: .firewall_policies array
+jailops jail info web -o json: .firewall_policies[] object
+jailops jail info web -o json: .firewall_policies[].name string
+jailops jail info web -o json: .generation string
+jailops jail info web -o json: .hostname string
+jailops jail info web -o json: .image string
+jailops jail info web -o json: .interfaces array
+jailops jail info web -o json: .interfaces[] object
+jailops jail info web -o json: .interfaces[].addresses array
+jailops jail info web -o json: .interfaces[].addresses[] object
+jailops jail info web -o json: .interfaces[].addresses[].address string
+jailops jail info web -o json: .interfaces[].addresses[].configured bool
+jailops jail info web -o json: .interfaces[].addresses[].family string
+jailops jail info web -o json: .interfaces[].addresses[].scope string
+jailops jail info web -o json: .interfaces[].name string
+jailops jail info web -o json: .interfaces[].network string
+jailops jail info web -o json: .interfaces[].state string
+jailops jail info web -o json: .jid number
+jailops jail info web -o json: .labels object
+jailops jail info web -o json: .labels.env string
+jailops jail info web -o json: .name string
+jailops jail info web -o json: .os string
+jailops jail info web -o json: .power string
+jailops jail info web -o json: .project string
+jailops jail info web -o json: .reach object
+jailops jail info web -o json: .reach.default_in string
+jailops jail info web -o json: .reach.default_in_by array
+jailops jail info web -o json: .reach.default_in_by[] string
+jailops jail info web -o json: .reach.default_out string
+jailops jail info web -o json: .reach.jail string
+jailops jail info web -o json: .reach.out object
+jailops jail info web -o json: .reach.out.host string
+jailops jail info web -o json: .reach.out.internet string
+jailops jail info web -o json: .reach.out.jails string
+jailops jail info web -o json: .reach.out.other_projects string
+jailops jail info web -o json: .reach.policies array
+jailops jail info web -o json: .reach.policies[] object
+jailops jail info web -o json: .reach.policies[].default_in string
+jailops jail info web -o json: .reach.policies[].name string
+jailops jail info web -o json: .reach.policies[].rules number
+jailops jail info web -o json: .reach.policies[].source string
+jailops jail info web -o json: .reach.project string
+jailops jail info web -o json: .reach.rows array
+jailops jail info web -o json: .reach.rows[] object
+jailops jail info web -o json: .reach.rows[].by string
+jailops jail info web -o json: .reach.rows[].decision string
+jailops jail info web -o json: .reach.rows[].family string
+jailops jail info web -o json: .reach.rows[].proto string
+jailops jail info web -o json: .reach.rows[].source string
+jailops jail info web -o json: .reach.rules array
+jailops jail info web -o json: .resources object
+jailops jail info web -o json: .resources.limits object
+jailops jail info web -o json: .resources.usage object
+jailops jail info web -o json: .resources.usage.accounting object
+jailops jail info web -o json: .resources.usage.accounting.cpu_seconds number
+jailops jail info web -o json: .resources.usage.accounting.memory_bytes number
+jailops jail info web -o json: .resources.usage.accounting.processes number
+jailops jail info web -o json: .resources.usage.accounting.swap_bytes number
+jailops jail info web -o json: .resources.usage.disk object
+jailops jail info web -o json: .resources.usage.disk.data_bytes number
+jailops jail info web -o json: .resources.usage.disk.root_bytes number
+jailops jail info web -o json: .resources.usage.disk.root_referenced_bytes number
+jailops jail info web -o json: .resources.usage.jail string
+jailops jail info web -o json: .resources.usage.measured_at string
+jailops jail info web -o json: .resources.usage.power string
+jailops jail info web -o json: .snapshots object
+jailops jail info web -o json: .snapshots.count number
+jailops jail info web -o json: .started_at string
+jailops jail info web -o json: .storage string
+jailops jail info web -o json: .update object
+jailops jail info web -o json: .uuid string
+jailops jail info web -o yaml: . object
+jailops jail info web -o yaml: .created_at string
+jailops jail info web -o yaml: .firewall_policies array
+jailops jail info web -o yaml: .firewall_policies[] object
+jailops jail info web -o yaml: .firewall_policies[].name string
+jailops jail info web -o yaml: .generation string
+jailops jail info web -o yaml: .hostname string
+jailops jail info web -o yaml: .image string
+jailops jail info web -o yaml: .interfaces array
+jailops jail info web -o yaml: .interfaces[] object
+jailops jail info web -o yaml: .interfaces[].addresses array
+jailops jail info web -o yaml: .interfaces[].addresses[] object
+jailops jail info web -o yaml: .interfaces[].addresses[].address string
+jailops jail info web -o yaml: .interfaces[].addresses[].configured bool
+jailops jail info web -o yaml: .interfaces[].addresses[].family string
+jailops jail info web -o yaml: .interfaces[].addresses[].scope string
+jailops jail info web -o yaml: .interfaces[].name string
+jailops jail info web -o yaml: .interfaces[].network string
+jailops jail info web -o yaml: .interfaces[].state string
+jailops jail info web -o yaml: .jid number
+jailops jail info web -o yaml: .labels object
+jailops jail info web -o yaml: .labels.env string
+jailops jail info web -o yaml: .name string
+jailops jail info web -o yaml: .os string
+jailops jail info web -o yaml: .power string
+jailops jail info web -o yaml: .project string
+jailops jail info web -o yaml: .reach object
+jailops jail info web -o yaml: .reach.default_in string
+jailops jail info web -o yaml: .reach.default_in_by array
+jailops jail info web -o yaml: .reach.default_in_by[] string
+jailops jail info web -o yaml: .reach.default_out string
+jailops jail info web -o yaml: .reach.jail string
+jailops jail info web -o yaml: .reach.out object
+jailops jail info web -o yaml: .reach.out.host string
+jailops jail info web -o yaml: .reach.out.internet string
+jailops jail info web -o yaml: .reach.out.jails string
+jailops jail info web -o yaml: .reach.out.other_projects string
+jailops jail info web -o yaml: .reach.policies array
+jailops jail info web -o yaml: .reach.policies[] object
+jailops jail info web -o yaml: .reach.policies[].default_in string
+jailops jail info web -o yaml: .reach.policies[].name string
+jailops jail info web -o yaml: .reach.policies[].rules number
+jailops jail info web -o yaml: .reach.policies[].source string
+jailops jail info web -o yaml: .reach.project string
+jailops jail info web -o yaml: .reach.rows array
+jailops jail info web -o yaml: .reach.rows[] object
+jailops jail info web -o yaml: .reach.rows[].by string
+jailops jail info web -o yaml: .reach.rows[].decision string
+jailops jail info web -o yaml: .reach.rows[].family string
+jailops jail info web -o yaml: .reach.rows[].proto string
+jailops jail info web -o yaml: .reach.rows[].source string
+jailops jail info web -o yaml: .reach.rules array
+jailops jail info web -o yaml: .resources object
+jailops jail info web -o yaml: .resources.usage object
+jailops jail info web -o yaml: .resources.usage.accounting object
+jailops jail info web -o yaml: .resources.usage.accounting.cpu_seconds number
+jailops jail info web -o yaml: .resources.usage.accounting.memory_bytes number
+jailops jail info web -o yaml: .resources.usage.accounting.processes number
+jailops jail info web -o yaml: .resources.usage.accounting.swap_bytes number
+jailops jail info web -o yaml: .resources.usage.disk object
+jailops jail info web -o yaml: .resources.usage.disk.data_bytes number
+jailops jail info web -o yaml: .resources.usage.disk.root_bytes number
+jailops jail info web -o yaml: .resources.usage.disk.root_referenced_bytes number
+jailops jail info web -o yaml: .resources.usage.jail string
+jailops jail info web -o yaml: .resources.usage.measured_at string
+jailops jail info web -o yaml: .resources.usage.power string
+jailops jail info web -o yaml: .snapshots object
+jailops jail info web -o yaml: .snapshots.count number
+jailops jail info web -o yaml: .started_at string
+jailops jail info web -o yaml: .storage string
+jailops jail info web -o yaml: .uuid string
+jailops jail list -o json: . array
+jailops jail list -o json: .[] object
+jailops jail list -o json: .[].metadata object
+jailops jail list -o json: .[].metadata.created_at string
+jailops jail list -o json: .[].metadata.generation number
+jailops jail list -o json: .[].metadata.host string
+jailops jail list -o json: .[].metadata.labels object
+jailops jail list -o json: .[].metadata.labels.env string
+jailops jail list -o json: .[].metadata.name string
+jailops jail list -o json: .[].metadata.project string
+jailops jail list -o json: .[].metadata.scope string
+jailops jail list -o json: .[].metadata.updated_at string
+jailops jail list -o json: .[].metadata.uuid string
+jailops jail list -o json: .[].spec object
+jailops jail list -o json: .[].spec.boot object
+jailops jail list -o json: .[].spec.firewall object
+jailops jail list -o json: .[].spec.firewall.policies array
+jailops jail list -o json: .[].spec.firewall.policies[] string
+jailops jail list -o json: .[].spec.hostname string
+jailops jail list -o json: .[].spec.image string
+jailops jail list -o json: .[].spec.network array
+jailops jail list -o json: .[].spec.network[] object
+jailops jail list -o json: .[].spec.network[].ipv4 string
+jailops jail list -o json: .[].spec.network[].network string
+jailops jail list -o json: .[].spec.os string
+jailops jail list -o json: .[].spec.resources object
+jailops jail list -o json: .[].spec.storage string
+jailops jail list -o json: .[].spec.update object
+jailops jail list -o json: .[].status object
+jailops jail list -o json: .[].status.addresses array
+jailops jail list -o json: .[].status.addresses[] string
+jailops jail list -o json: .[].status.image_generation string
+jailops jail list -o json: .[].status.jid number
+jailops jail list -o json: .[].status.power string
+jailops jail list -o json: .[].status.started_at string
+jailops jail list -o yaml: . array
+jailops jail list -o yaml: .[] object
+jailops jail list -o yaml: .[].metadata object
+jailops jail list -o yaml: .[].metadata.created_at string
+jailops jail list -o yaml: .[].metadata.generation number
+jailops jail list -o yaml: .[].metadata.host string
+jailops jail list -o yaml: .[].metadata.labels object
+jailops jail list -o yaml: .[].metadata.labels.env string
+jailops jail list -o yaml: .[].metadata.name string
+jailops jail list -o yaml: .[].metadata.project string
+jailops jail list -o yaml: .[].metadata.scope string
+jailops jail list -o yaml: .[].metadata.updated_at string
+jailops jail list -o yaml: .[].metadata.uuid string
+jailops jail list -o yaml: .[].spec object
+jailops jail list -o yaml: .[].spec.firewall object
+jailops jail list -o yaml: .[].spec.firewall.policies array
+jailops jail list -o yaml: .[].spec.firewall.policies[] string
+jailops jail list -o yaml: .[].spec.hostname string
+jailops jail list -o yaml: .[].spec.image string
+jailops jail list -o yaml: .[].spec.network array
+jailops jail list -o yaml: .[].spec.network[] object
+jailops jail list -o yaml: .[].spec.network[].ipv4 string
+jailops jail list -o yaml: .[].spec.network[].network string
+jailops jail list -o yaml: .[].spec.os string
+jailops jail list -o yaml: .[].spec.storage string
+jailops jail list -o yaml: .[].status object
+jailops jail list -o yaml: .[].status.addresses array
+jailops jail list -o yaml: .[].status.addresses[] string
+jailops jail list -o yaml: .[].status.image_generation string
+jailops jail list -o yaml: .[].status.jid number
+jailops jail list -o yaml: .[].status.power string
+jailops jail list -o yaml: .[].status.started_at string
+jailops jail show web -o json: . object
+jailops jail show web -o json: .metadata object
+jailops jail show web -o json: .metadata.created_at string
+jailops jail show web -o json: .metadata.generation number
+jailops jail show web -o json: .metadata.host string
+jailops jail show web -o json: .metadata.labels object
+jailops jail show web -o json: .metadata.labels.env string
+jailops jail show web -o json: .metadata.name string
+jailops jail show web -o json: .metadata.project string
+jailops jail show web -o json: .metadata.scope string
+jailops jail show web -o json: .metadata.updated_at string
+jailops jail show web -o json: .metadata.uuid string
+jailops jail show web -o json: .spec object
+jailops jail show web -o json: .spec.boot object
+jailops jail show web -o json: .spec.firewall object
+jailops jail show web -o json: .spec.firewall.policies array
+jailops jail show web -o json: .spec.firewall.policies[] string
+jailops jail show web -o json: .spec.hostname string
+jailops jail show web -o json: .spec.image string
+jailops jail show web -o json: .spec.network array
+jailops jail show web -o json: .spec.network[] object
+jailops jail show web -o json: .spec.network[].ipv4 string
+jailops jail show web -o json: .spec.network[].network string
+jailops jail show web -o json: .spec.os string
+jailops jail show web -o json: .spec.resources object
+jailops jail show web -o json: .spec.storage string
+jailops jail show web -o json: .spec.update object
+jailops jail show web -o json: .status object
+jailops jail show web -o json: .status.addresses array
+jailops jail show web -o json: .status.addresses[] string
+jailops jail show web -o json: .status.image_generation string
+jailops jail show web -o json: .status.jid number
+jailops jail show web -o json: .status.power string
+jailops jail show web -o json: .status.started_at string
+jailops jail show web -o yaml: . object
+jailops jail show web -o yaml: .metadata object
+jailops jail show web -o yaml: .metadata.created_at string
+jailops jail show web -o yaml: .metadata.generation number
+jailops jail show web -o yaml: .metadata.host string
+jailops jail show web -o yaml: .metadata.labels object
+jailops jail show web -o yaml: .metadata.labels.env string
+jailops jail show web -o yaml: .metadata.name string
+jailops jail show web -o yaml: .metadata.project string
+jailops jail show web -o yaml: .metadata.scope string
+jailops jail show web -o yaml: .metadata.updated_at string
+jailops jail show web -o yaml: .metadata.uuid string
+jailops jail show web -o yaml: .spec object
+jailops jail show web -o yaml: .spec.firewall object
+jailops jail show web -o yaml: .spec.firewall.policies array
+jailops jail show web -o yaml: .spec.firewall.policies[] string
+jailops jail show web -o yaml: .spec.hostname string
+jailops jail show web -o yaml: .spec.image string
+jailops jail show web -o yaml: .spec.network array
+jailops jail show web -o yaml: .spec.network[] object
+jailops jail show web -o yaml: .spec.network[].ipv4 string
+jailops jail show web -o yaml: .spec.network[].network string
+jailops jail show web -o yaml: .spec.os string
+jailops jail show web -o yaml: .spec.storage string
+jailops jail show web -o yaml: .status object
+jailops jail show web -o yaml: .status.addresses array
+jailops jail show web -o yaml: .status.addresses[] string
+jailops jail show web -o yaml: .status.image_generation string
+jailops jail show web -o yaml: .status.jid number
+jailops jail show web -o yaml: .status.power string
+jailops jail show web -o yaml: .status.started_at string
+jailops network list -o json: . array
+jailops network list -o json: .[] object
+jailops network list -o json: .[].metadata object
+jailops network list -o json: .[].metadata.created_at string
+jailops network list -o json: .[].metadata.generation number
+jailops network list -o json: .[].metadata.name string
+jailops network list -o json: .[].metadata.scope string
+jailops network list -o json: .[].metadata.updated_at string
+jailops network list -o json: .[].metadata.uuid string
+jailops network list -o json: .[].spec object
+jailops network list -o json: .[].spec.ipv4 object
+jailops network list -o json: .[].spec.ipv4.gateway string
+jailops network list -o json: .[].spec.ipv4.nat bool
+jailops network list -o json: .[].spec.ipv4.range string
+jailops network list -o json: .[].spec.ipv4.subnet string
+jailops network list -o json: .[].spec.uplink string
+jailops network list -o json: .[].status object
+jailops network list -o json: .[].status.allocated number
+jailops network list -o json: .[].status.free number
+jailops network list -o json: .[].status.granted_to array
+jailops network list -o json: .[].status.granted_to[] string
+jailops network list -o yaml: . array
+jailops network list -o yaml: .[] object
+jailops network list -o yaml: .[].metadata object
+jailops network list -o yaml: .[].metadata.created_at string
+jailops network list -o yaml: .[].metadata.generation number
+jailops network list -o yaml: .[].metadata.name string
+jailops network list -o yaml: .[].metadata.scope string
+jailops network list -o yaml: .[].metadata.updated_at string
+jailops network list -o yaml: .[].metadata.uuid string
+jailops network list -o yaml: .[].spec object
+jailops network list -o yaml: .[].spec.ipv4 object
+jailops network list -o yaml: .[].spec.ipv4.gateway string
+jailops network list -o yaml: .[].spec.ipv4.nat bool
+jailops network list -o yaml: .[].spec.ipv4.range string
+jailops network list -o yaml: .[].spec.ipv4.subnet string
+jailops network list -o yaml: .[].spec.uplink string
+jailops network list -o yaml: .[].status object
+jailops network list -o yaml: .[].status.allocated number
+jailops network list -o yaml: .[].status.free number
+jailops network list -o yaml: .[].status.granted_to array
+jailops network list -o yaml: .[].status.granted_to[] string
+jailops network show lan -o json: . object
+jailops network show lan -o json: .metadata object
+jailops network show lan -o json: .metadata.created_at string
+jailops network show lan -o json: .metadata.generation number
+jailops network show lan -o json: .metadata.name string
+jailops network show lan -o json: .metadata.scope string
+jailops network show lan -o json: .metadata.updated_at string
+jailops network show lan -o json: .metadata.uuid string
+jailops network show lan -o json: .spec object
+jailops network show lan -o json: .spec.ipv4 object
+jailops network show lan -o json: .spec.ipv4.gateway string
+jailops network show lan -o json: .spec.ipv4.nat bool
+jailops network show lan -o json: .spec.ipv4.range string
+jailops network show lan -o json: .spec.ipv4.subnet string
+jailops network show lan -o json: .spec.uplink string
+jailops network show lan -o json: .status object
+jailops network show lan -o json: .status.allocated number
+jailops network show lan -o json: .status.free number
+jailops network show lan -o json: .status.granted_to array
+jailops network show lan -o json: .status.granted_to[] string
+jailops network show lan -o yaml: . object
+jailops network show lan -o yaml: .metadata object
+jailops network show lan -o yaml: .metadata.created_at string
+jailops network show lan -o yaml: .metadata.generation number
+jailops network show lan -o yaml: .metadata.name string
+jailops network show lan -o yaml: .metadata.scope string
+jailops network show lan -o yaml: .metadata.updated_at string
+jailops network show lan -o yaml: .metadata.uuid string
+jailops network show lan -o yaml: .spec object
+jailops network show lan -o yaml: .spec.ipv4 object
+jailops network show lan -o yaml: .spec.ipv4.gateway string
+jailops network show lan -o yaml: .spec.ipv4.nat bool
+jailops network show lan -o yaml: .spec.ipv4.range string
+jailops network show lan -o yaml: .spec.ipv4.subnet string
+jailops network show lan -o yaml: .spec.uplink string
+jailops network show lan -o yaml: .status object
+jailops network show lan -o yaml: .status.allocated number
+jailops network show lan -o yaml: .status.free number
+jailops network show lan -o yaml: .status.granted_to array
+jailops network show lan -o yaml: .status.granted_to[] string
+jailops operation list -o json: . array
+jailops operation list -o json: .[] object
+jailops operation list -o json: .[].created_at string
+jailops operation list -o json: .[].description string
+jailops operation list -o json: .[].id string
+jailops operation list -o json: .[].may_cancel bool
+jailops operation list -o json: .[].metadata object
+jailops operation list -o json: .[].metadata.metadata object
+jailops operation list -o json: .[].metadata.metadata.created_at string
+jailops operation list -o json: .[].metadata.metadata.generation number
+jailops operation list -o json: .[].metadata.metadata.host string
+jailops operation list -o json: .[].metadata.metadata.labels object
+jailops operation list -o json: .[].metadata.metadata.labels.env string
+jailops operation list -o json: .[].metadata.metadata.name string
+jailops operation list -o json: .[].metadata.metadata.project string
+jailops operation list -o json: .[].metadata.metadata.scope string
+jailops operation list -o json: .[].metadata.metadata.updated_at string
+jailops operation list -o json: .[].metadata.metadata.uuid string
+jailops operation list -o json: .[].metadata.spec object
+jailops operation list -o json: .[].metadata.spec.boot object
+jailops operation list -o json: .[].metadata.spec.firewall object
+jailops operation list -o json: .[].metadata.spec.firewall.policies array
+jailops operation list -o json: .[].metadata.spec.firewall.policies[] string
+jailops operation list -o json: .[].metadata.spec.hostname string
+jailops operation list -o json: .[].metadata.spec.image string
+jailops operation list -o json: .[].metadata.spec.network array
+jailops operation list -o json: .[].metadata.spec.network[] object
+jailops operation list -o json: .[].metadata.spec.network[].ipv4 string
+jailops operation list -o json: .[].metadata.spec.network[].network string
+jailops operation list -o json: .[].metadata.spec.os string
+jailops operation list -o json: .[].metadata.spec.resources object
+jailops operation list -o json: .[].metadata.spec.storage string
+jailops operation list -o json: .[].metadata.spec.update object
+jailops operation list -o json: .[].metadata.status object
+jailops operation list -o json: .[].metadata.status.addresses array
+jailops operation list -o json: .[].metadata.status.addresses[] string
+jailops operation list -o json: .[].metadata.status.image_generation string
+jailops operation list -o json: .[].metadata.status.jid number
+jailops operation list -o json: .[].metadata.status.power string
+jailops operation list -o json: .[].metadata.status.started_at string
+jailops operation list -o json: .[].progress number
+jailops operation list -o json: .[].project string
+jailops operation list -o json: .[].resources object
+jailops operation list -o json: .[].resources.jails array
+jailops operation list -o json: .[].resources.jails[] string
+jailops operation list -o json: .[].status string
+jailops operation list -o json: .[].updated_at string
+jailops operation list -o yaml: . array
+jailops operation list -o yaml: .[] object
+jailops operation list -o yaml: .[].created_at string
+jailops operation list -o yaml: .[].description string
+jailops operation list -o yaml: .[].id string
+jailops operation list -o yaml: .[].may_cancel bool
+jailops operation list -o yaml: .[].metadata object
+jailops operation list -o yaml: .[].metadata.metadata object
+jailops operation list -o yaml: .[].metadata.metadata.created_at string
+jailops operation list -o yaml: .[].metadata.metadata.generation number
+jailops operation list -o yaml: .[].metadata.metadata.host string
+jailops operation list -o yaml: .[].metadata.metadata.labels object
+jailops operation list -o yaml: .[].metadata.metadata.labels.env string
+jailops operation list -o yaml: .[].metadata.metadata.name string
+jailops operation list -o yaml: .[].metadata.metadata.project string
+jailops operation list -o yaml: .[].metadata.metadata.scope string
+jailops operation list -o yaml: .[].metadata.metadata.updated_at string
+jailops operation list -o yaml: .[].metadata.metadata.uuid string
+jailops operation list -o yaml: .[].metadata.spec object
+jailops operation list -o yaml: .[].metadata.spec.firewall object
+jailops operation list -o yaml: .[].metadata.spec.firewall.policies array
+jailops operation list -o yaml: .[].metadata.spec.firewall.policies[] string
+jailops operation list -o yaml: .[].metadata.spec.hostname string
+jailops operation list -o yaml: .[].metadata.spec.image string
+jailops operation list -o yaml: .[].metadata.spec.network array
+jailops operation list -o yaml: .[].metadata.spec.network[] object
+jailops operation list -o yaml: .[].metadata.spec.network[].ipv4 string
+jailops operation list -o yaml: .[].metadata.spec.network[].network string
+jailops operation list -o yaml: .[].metadata.spec.os string
+jailops operation list -o yaml: .[].metadata.spec.storage string
+jailops operation list -o yaml: .[].metadata.status object
+jailops operation list -o yaml: .[].metadata.status.addresses array
+jailops operation list -o yaml: .[].metadata.status.addresses[] string
+jailops operation list -o yaml: .[].metadata.status.image_generation string
+jailops operation list -o yaml: .[].metadata.status.jid number
+jailops operation list -o yaml: .[].metadata.status.power string
+jailops operation list -o yaml: .[].metadata.status.started_at string
+jailops operation list -o yaml: .[].progress number
+jailops operation list -o yaml: .[].project string
+jailops operation list -o yaml: .[].resources object
+jailops operation list -o yaml: .[].resources.jails array
+jailops operation list -o yaml: .[].resources.jails[] string
+jailops operation list -o yaml: .[].status string
+jailops operation list -o yaml: .[].updated_at string
+jailops project list -o json: . array
+jailops project list -o json: .[] object
+jailops project list -o json: .[].metadata object
+jailops project list -o json: .[].metadata.created_at string
+jailops project list -o json: .[].metadata.generation number
+jailops project list -o json: .[].metadata.host string
+jailops project list -o json: .[].metadata.name string
+jailops project list -o json: .[].metadata.scope string
+jailops project list -o json: .[].metadata.updated_at string
+jailops project list -o json: .[].metadata.uuid string
+jailops project list -o json: .[].spec object
+jailops project list -o json: .[].spec.networks array
+jailops project list -o json: .[].spec.networks[] object
+jailops project list -o json: .[].spec.networks[].network string
+jailops project list -o json: .[].spec.quotas object
+jailops project list -o json: .[].spec.storage array
+jailops project list -o json: .[].spec.storage[] object
+jailops project list -o json: .[].spec.storage[].storage string
+jailops project list -o json: .[].status object
+jailops project list -o json: .[].status.addresses number
+jailops project list -o json: .[].status.cpu number
+jailops project list -o json: .[].status.disk_used_bytes number
+jailops project list -o json: .[].status.jails number
+jailops project list -o json: .[].status.memory_used_bytes number
+jailops project list -o yaml: . array
+jailops project list -o yaml: .[] object
+jailops project list -o yaml: .[].metadata object
+jailops project list -o yaml: .[].metadata.created_at string
+jailops project list -o yaml: .[].metadata.generation number
+jailops project list -o yaml: .[].metadata.host string
+jailops project list -o yaml: .[].metadata.name string
+jailops project list -o yaml: .[].metadata.scope string
+jailops project list -o yaml: .[].metadata.updated_at string
+jailops project list -o yaml: .[].metadata.uuid string
+jailops project list -o yaml: .[].spec object
+jailops project list -o yaml: .[].spec.networks array
+jailops project list -o yaml: .[].spec.networks[] object
+jailops project list -o yaml: .[].spec.networks[].network string
+jailops project list -o yaml: .[].spec.storage array
+jailops project list -o yaml: .[].spec.storage[] object
+jailops project list -o yaml: .[].spec.storage[].storage string
+jailops project list -o yaml: .[].status object
+jailops project list -o yaml: .[].status.addresses number
+jailops project list -o yaml: .[].status.cpu number
+jailops project list -o yaml: .[].status.disk_used_bytes number
+jailops project list -o yaml: .[].status.jails number
+jailops project list -o yaml: .[].status.memory_used_bytes number
+jailops project show main -o json: . object
+jailops project show main -o json: .metadata object
+jailops project show main -o json: .metadata.created_at string
+jailops project show main -o json: .metadata.generation number
+jailops project show main -o json: .metadata.host string
+jailops project show main -o json: .metadata.name string
+jailops project show main -o json: .metadata.scope string
+jailops project show main -o json: .metadata.updated_at string
+jailops project show main -o json: .metadata.uuid string
+jailops project show main -o json: .spec object
+jailops project show main -o json: .spec.networks array
+jailops project show main -o json: .spec.networks[] object
+jailops project show main -o json: .spec.networks[].network string
+jailops project show main -o json: .spec.quotas object
+jailops project show main -o json: .spec.storage array
+jailops project show main -o json: .spec.storage[] object
+jailops project show main -o json: .spec.storage[].storage string
+jailops project show main -o json: .status object
+jailops project show main -o json: .status.addresses number
+jailops project show main -o json: .status.cpu number
+jailops project show main -o json: .status.disk_used_bytes number
+jailops project show main -o json: .status.jails number
+jailops project show main -o json: .status.memory_used_bytes number
+jailops project show main -o yaml: . object
+jailops project show main -o yaml: .metadata object
+jailops project show main -o yaml: .metadata.created_at string
+jailops project show main -o yaml: .metadata.generation number
+jailops project show main -o yaml: .metadata.host string
+jailops project show main -o yaml: .metadata.name string
+jailops project show main -o yaml: .metadata.scope string
+jailops project show main -o yaml: .metadata.updated_at string
+jailops project show main -o yaml: .metadata.uuid string
+jailops project show main -o yaml: .spec object
+jailops project show main -o yaml: .spec.networks array
+jailops project show main -o yaml: .spec.networks[] object
+jailops project show main -o yaml: .spec.networks[].network string
+jailops project show main -o yaml: .spec.storage array
+jailops project show main -o yaml: .spec.storage[] object
+jailops project show main -o yaml: .spec.storage[].storage string
+jailops project show main -o yaml: .status object
+jailops project show main -o yaml: .status.addresses number
+jailops project show main -o yaml: .status.cpu number
+jailops project show main -o yaml: .status.disk_used_bytes number
+jailops project show main -o yaml: .status.jails number
+jailops project show main -o yaml: .status.memory_used_bytes number
+jailops storage list -o json: . array
+jailops storage list -o json: .[] object
+jailops storage list -o json: .[].metadata object
+jailops storage list -o json: .[].metadata.created_at string
+jailops storage list -o json: .[].metadata.generation number
+jailops storage list -o json: .[].metadata.host string
+jailops storage list -o json: .[].metadata.name string
+jailops storage list -o json: .[].metadata.scope string
+jailops storage list -o json: .[].metadata.updated_at string
+jailops storage list -o json: .[].metadata.uuid string
+jailops storage list -o json: .[].spec object
+jailops storage list -o json: .[].spec.dataset string
+jailops storage list -o json: .[].status object
+jailops storage list -o json: .[].status.available_bytes number
+jailops storage list -o json: .[].status.granted_to array
+jailops storage list -o json: .[].status.granted_to[] string
+jailops storage list -o json: .[].status.health string
+jailops storage list -o json: .[].status.pool string
+jailops storage list -o json: .[].status.size_bytes number
+jailops storage list -o json: .[].status.used_bytes number
+jailops storage list -o yaml: . array
+jailops storage list -o yaml: .[] object
+jailops storage list -o yaml: .[].metadata object
+jailops storage list -o yaml: .[].metadata.created_at string
+jailops storage list -o yaml: .[].metadata.generation number
+jailops storage list -o yaml: .[].metadata.host string
+jailops storage list -o yaml: .[].metadata.name string
+jailops storage list -o yaml: .[].metadata.scope string
+jailops storage list -o yaml: .[].metadata.updated_at string
+jailops storage list -o yaml: .[].metadata.uuid string
+jailops storage list -o yaml: .[].spec object
+jailops storage list -o yaml: .[].spec.dataset string
+jailops storage list -o yaml: .[].status object
+jailops storage list -o yaml: .[].status.available_bytes number
+jailops storage list -o yaml: .[].status.granted_to array
+jailops storage list -o yaml: .[].status.granted_to[] string
+jailops storage list -o yaml: .[].status.health string
+jailops storage list -o yaml: .[].status.pool string
+jailops storage list -o yaml: .[].status.size_bytes number
+jailops storage list -o yaml: .[].status.used_bytes number
+jailops version --client -o json: . object
+jailops version --client -o json: .api string
+jailops version --client -o json: .client string
+jailops version --client -o json: .sdk string
+jailops version --client -o yaml: . object
+jailops version --client -o yaml: .api string
+jailops version --client -o yaml: .client string
+jailops version --client -o yaml: .sdk string
+jailops version -o json: . object
+jailops version -o json: .api string
+jailops version -o json: .client string
+jailops version -o json: .sdk string
+jailops version -o json: .server string
+jailops version -o yaml: . object
+jailops version -o yaml: .api string
+jailops version -o yaml: .client string
+jailops version -o yaml: .sdk string
+jailops version -o yaml: .server string

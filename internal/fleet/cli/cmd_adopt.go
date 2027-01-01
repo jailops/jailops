@@ -32,7 +32,12 @@ objects owned by another fleet. Existing files are kept unless --overwrite.
 --claim then marks the adopted objects managed_by: sync:<fleet-id> on the
 host (a merge patch guarded by the object's ETag), which is the deliberate
 step that lets later syncs update them. Without it the first sync refuses
-them, because it does not own them.`,
+them, because it does not own them.
+
+--out writes the files somewhere else, for review. It does not go with
+--claim: a prune deletes what the fleet owns and the repository does not
+declare, so an object claimed while its file is outside the repository would
+be deleted by the next sync --prune. Move the files in, then adopt --claim.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			f, err := a.load()
@@ -45,6 +50,9 @@ them, because it does not own them.`,
 			}
 			if out == "" {
 				out = f.Path
+			}
+			if claim && !samePath(out, f.Path) {
+				return &ExitError{ExitFatal, "--claim does not go with --out: the files would be outside the repository, and the next sync --prune deletes what the fleet owns and the repository does not declare; review the files, move them into the repository, then run adopt --claim without --out"}
 			}
 			s := a.session(f)
 			defer s.Close()
@@ -185,6 +193,16 @@ them, because it does not own them.`,
 		return nil, cobra.ShellCompDirectiveFilterDirs
 	})
 	return c
+}
+
+// samePath reports whether two paths name one directory.
+func samePath(a, b string) bool {
+	if a, b = filepath.Clean(a), filepath.Clean(b); a == b {
+		return true
+	}
+	ia, errA := os.Stat(a)
+	ib, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(ia, ib)
 }
 
 func rel(base, p string) string {

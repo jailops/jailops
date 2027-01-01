@@ -133,6 +133,9 @@ func (s *Service) CreateToken(ctx context.Context, in api.Token) (api.Token, err
 	if err := ValidObjectName(name); err != nil {
 		return api.Token{}, err
 	}
+	if err := checkMetaText(in.Metadata, in.Spec); err != nil {
+		return api.Token{}, err
+	}
 	if err := auth.ValidateAllowFrom(in.Spec.AllowFrom); err != nil {
 		return api.Token{}, err
 	}
@@ -159,12 +162,15 @@ func (s *Service) CreateToken(ctx context.Context, in api.Token) (api.Token, err
 }
 
 // DeleteToken revokes a token.
-func (s *Service) DeleteToken(ctx context.Context, name string) error {
+func (s *Service) DeleteToken(ctx context.Context, name string, expect int64) error {
 	if err := requireGlobal(ctx, "revoking a token"); err != nil {
 		return err
 	}
 	t, err := s.findToken(ctx, name)
 	if err != nil {
+		return err
+	}
+	if err := checkPrecondition(ctx, "token", name, tokenToAPI(t).Metadata, expect); err != nil {
 		return err
 	}
 	if err := s.keepAdmin(ctx, "token:"+t.Name); err != nil {
@@ -521,6 +527,9 @@ func (s *Service) CreateUser(ctx context.Context, in api.UserCreate) (api.UserCr
 	if err := ValidObjectName(name); err != nil {
 		return api.UserCreated{}, err
 	}
+	if err := checkMetaText(in.Metadata, in.Spec); err != nil {
+		return api.UserCreated{}, err
+	}
 	if !validPerm(in.Spec.Permission) {
 		return api.UserCreated{}, invalid("user permission is required")
 	}
@@ -570,8 +579,8 @@ func (s *Service) UpdateUser(ctx context.Context, name string, in api.User, expe
 	if err != nil {
 		return api.User{}, notFound("user", name)
 	}
-	if expect != AnyGeneration && expect != u.UpdatedAt.UnixMilli() {
-		return api.User{}, api.Errorf(api.CodePreconditionFailed, "user %q changed: current generation is %d", name, u.UpdatedAt.UnixMilli())
+	if err := checkPrecondition(ctx, "user", name, userToAPI(u).Metadata, expect); err != nil {
+		return api.User{}, err
 	}
 	if in.Metadata.Name != "" && in.Metadata.Name != name {
 		return api.User{}, invalid("renaming is not supported")
@@ -657,13 +666,16 @@ func (s *Service) SetUserPassword(ctx context.Context, name, password string) (a
 }
 
 // DeleteUser removes a user and their sessions.
-func (s *Service) DeleteUser(ctx context.Context, name string) error {
+func (s *Service) DeleteUser(ctx context.Context, name string, expect int64) error {
 	if err := requireGlobal(ctx, "deleting a user"); err != nil {
 		return err
 	}
 	u, err := s.d.DB.Users.GetByName(ctx, name)
 	if err != nil {
 		return notFound("user", name)
+	}
+	if err := checkPrecondition(ctx, "user", name, userToAPI(u).Metadata, expect); err != nil {
+		return err
 	}
 	if err := s.keepAdmin(ctx, "user:"+u.Name); err != nil {
 		return err

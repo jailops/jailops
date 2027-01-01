@@ -29,7 +29,7 @@ func (s *Service) RenameBackupTarget(ctx context.Context, name string, o RenameO
 		if err != nil {
 			return nil, notFound("backup-target", name)
 		}
-		if err := checkGeneration("backup target", name, o.Expect, obj.Metadata.Generation); err != nil {
+		if err := checkGeneration(ctx, "backup target", name, o.Expect, obj.Metadata); err != nil {
 			return nil, err
 		}
 		if err := refuseManaged("backup target", name, obj.Metadata.ManagedBy); err != nil {
@@ -97,7 +97,7 @@ func (s *Service) RenameBackupPolicy(ctx context.Context, name string, o RenameO
 		if err != nil {
 			return nil, notFound("backup-policy", name)
 		}
-		if err := checkGeneration("backup policy", name, o.Expect, obj.Metadata.Generation); err != nil {
+		if err := checkGeneration(ctx, "backup policy", name, o.Expect, obj.Metadata); err != nil {
 			return nil, err
 		}
 		if err := refuseManaged("backup policy", name, obj.Metadata.ManagedBy); err != nil {
@@ -136,7 +136,7 @@ func (s *Service) RenameCertificate(ctx context.Context, name string, o RenameOp
 		if err != nil {
 			return nil, notFound("certificate", name)
 		}
-		if err := checkGeneration("certificate", name, o.Expect, obj.Metadata.Generation); err != nil {
+		if err := checkGeneration(ctx, "certificate", name, o.Expect, obj.Metadata); err != nil {
 			return nil, err
 		}
 		if err := refuseManaged("certificate", name, obj.Metadata.ManagedBy); err != nil {
@@ -182,7 +182,7 @@ func (s *Service) RenameStorage(ctx context.Context, name string, o RenameOption
 		if name == DefaultStorage {
 			return nil, api.Errorf(api.CodeBusy, "the default storage keeps its name").WithHint("create a storage with the name you want and move to it")
 		}
-		if err := checkGeneration("storage", name, o.Expect, obj.Metadata.Generation); err != nil {
+		if err := checkGeneration(ctx, "storage", name, o.Expect, obj.Metadata); err != nil {
 			return nil, err
 		}
 		if err := refuseManaged("storage", name, obj.Metadata.ManagedBy); err != nil {
@@ -325,7 +325,7 @@ func (s *Service) RenameVolume(ctx context.Context, name string, o RenameOptions
 		if err != nil {
 			return nil, notFound("volume", name)
 		}
-		if err := checkGeneration("volume", name, o.Expect, obj.Metadata.Generation); err != nil {
+		if err := checkGeneration(ctx, "volume", name, o.Expect, obj.Metadata); err != nil {
 			return nil, err
 		}
 		if err := refuseManaged("volume", name, obj.Metadata.ManagedBy); err != nil {
@@ -470,7 +470,7 @@ func (s *Service) RenameUser(ctx context.Context, name string, o RenameOptions) 
 		if err != nil {
 			return nil, notFound("user", name)
 		}
-		if err := checkGeneration("user", name, o.Expect, userToAPI(u).Metadata.Generation); err != nil {
+		if err := checkGeneration(ctx, "user", name, o.Expect, userToAPI(u).Metadata); err != nil {
 			return nil, err
 		}
 		if err := ValidObjectName(to); err != nil {
@@ -515,7 +515,7 @@ func (s *Service) RenameWireGuard(ctx context.Context, name string, o RenameOpti
 		if err != nil {
 			return nil, notFound("wireguard", name)
 		}
-		if err := checkGeneration("wireguard", name, o.Expect, obj.Metadata.Generation); err != nil {
+		if err := checkGeneration(ctx, "wireguard", name, o.Expect, obj.Metadata); err != nil {
 			return nil, err
 		}
 		if err := refuseManaged("WireGuard tunnel", name, obj.Metadata.ManagedBy); err != nil {

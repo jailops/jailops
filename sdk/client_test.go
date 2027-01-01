@@ -442,7 +442,11 @@ func TestSnapshotRollbackUpgrade(t *testing.T) {
 	if !api.IsCode(err, api.CodeDataLoss) {
 		t.Fatalf("got %v", err)
 	}
-	rop, err := c.Jails().Rollback(ctx, "web", api.JailRollback{Scope: api.RollbackData, Snapshot: "before", ConfirmDataLoss: true})
+	// A jail without a delegated dataset has no data scope to roll back, as the daemon says.
+	if _, err := c.Jails().Rollback(ctx, "web", api.JailRollback{Scope: api.RollbackData, Snapshot: "before", ConfirmDataLoss: true}); !api.IsCode(err, api.CodeInvalid) {
+		t.Fatalf("data scope without a delegated dataset: got %v", err)
+	}
+	rop, err := c.Jails().Rollback(ctx, "web", api.JailRollback{Scope: api.RollbackAll, Snapshot: "before", ConfirmDataLoss: true})
 	if err != nil {
 		t.Fatal(err)
 	}

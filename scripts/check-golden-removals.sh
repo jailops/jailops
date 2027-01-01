@@ -1,7 +1,8 @@
 #!/bin/sh
 # From 1.0 on, the frozen surface only grows: a line that a golden file of the API freeze loses (a route, an error code, an enum
-# value, a condition reason, an extension, a command or flag, a member of an envelope) fails this check, unless the major version of
-# version.txt is raised in the same change. Before 1.0 it only reports. Usage: check-golden-removals.sh [BASE]; BASE is the
+# value, a condition reason, an extension, a command or flag, a member of an envelope, the exit status of an error code, a
+# status, header or member of a wire transcript, a member of the machine output of a command) fails this check, unless the
+# major version of version.txt is raised in the same change. Before 1.0 it only reports. Usage: check-golden-removals.sh [BASE]; BASE is the
 # revision to compare with (default HEAD^1, which is the base branch in the merge commit that CI checks out).
 set -e
 cd "$(dirname "$0")/.."
@@ -16,7 +17,7 @@ trap 'rm -f "$removed"' EXIT
 # shellcheck disable=SC2086
 git diff --no-color -U0 "$base" -- $dirs | awk '
 	/^\+\+\+ / { next }
-	/^--- a\// { file = substr($0, 7); next }
+	/^--- / { if ($0 ~ /^--- a\//) file = substr($0, 7); next } # a new file has --- /dev/null: nothing of it is removed
 	/^-/ { print file ": " substr($0, 2) }' > "$removed"
 if [ ! -s "$removed" ]; then
 	echo "check-golden-removals: no line of the frozen surface was removed"

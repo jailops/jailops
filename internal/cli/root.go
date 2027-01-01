@@ -80,8 +80,8 @@ const exitStatus = `0	success
 8	jailops firewall test: the test cannot say
 9	jailops firewall test: the connection would be blocked
 10	jailops jail audit: a critical finding
-125	jailops exec: JailOps failed, the command did not run
-N	jailops exec: the exit status of the command it ran`
+125	jailops exec and pkg: JailOps failed or the daemon ended the session, the command did not run to its end
+N	jailops exec and pkg: the exit status of the command it ran`
 
 // section renders an annotation of name-tab-text lines as an indented two-column list.
 func section(ann map[string]string, key string) string {
@@ -145,6 +145,7 @@ jailops events --type lifecycle -o json`,
 		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
 			a.started = true
 			a.cmdPath = cmd.CommandPath()
+			a.runsInJail = cmd.Annotations[runsInJailAnnotation] != ""
 			if !cmd.Flag("output").Changed {
 				if v := a.env.Getenv("JAILOPS_OUTPUT"); v != "" {
 					a.output = v

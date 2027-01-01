@@ -3,6 +3,8 @@ package cli_test
 import (
 	"strings"
 	"testing"
+
+	"jailops.net/jailops/internal/cli"
 )
 
 func manyHarness(t *testing.T) *harness {
@@ -90,10 +92,37 @@ func TestExecManyExitStatus(t *testing.T) {
 	if code != 3 || !strings.Contains(errs, "2 failed") || !strings.Contains(errs, "web1: exit 3") {
 		t.Fatalf("%d %q", code, errs)
 	}
-	// a jail that cannot run it at all is 1; a named stopped jail is a failure
+	// a jail that cannot run it at all is a failure of JailOps, 125; a named stopped jail is one
 	_, errs, code = h.run("", "exec", "web1", "cold", "ghost", "--", "echo", "x")
-	if code != 1 || !strings.Contains(errs, "1 ok") || !strings.Contains(errs, "cold: not running") || !strings.Contains(errs, "ghost:") {
+	if code != cli.ExitNotRun || !strings.Contains(errs, "1 ok") || !strings.Contains(errs, "cold: not running") || !strings.Contains(errs, "ghost:") {
 		t.Fatalf("%d %q", code, errs)
+	}
+}
+
+// A session the daemon ends (limits.exec_max, limits.exec_idle, a revoked credential) answers exit status -1 on the
+// wire. The command did not finish, so that is a failure of JailOps: 125 on one jail and on many, never 0 and never
+// the 255 of os.Exit(-1).
+func TestExecSessionCutByTheDaemonIs125(t *testing.T) {
+	h := manyHarness(t)
+	for _, args := range [][]string{
+		{"exec", "web1", "--", "exit", "-1"},
+		{"exec", "web1", "--parallel", "1", "--", "exit", "-1"},
+		{"exec", "web1", "db", "--", "exit", "-1"},
+		{"exec", "-l", "role=web", "--", "exit", "-1"},
+	} {
+		_, errs, code := h.run("", args...)
+		if code != cli.ExitNotRun {
+			t.Errorf("%v: exit %d, want %d: %q", args, code, cli.ExitNotRun, errs)
+		}
+	}
+	// the summary of several jails names the cut session
+	_, errs, _ := h.run("", "exec", "web1", "db", "--", "exit", "-1")
+	if !strings.Contains(errs, "2 failed") || !strings.Contains(errs, "web1: the daemon ended the session") {
+		t.Fatalf("summary: %q", errs)
+	}
+	// a command's own status still wins when it is higher
+	if _, _, code := h.run("", "exec", "web1", "db", "ghost", "--", "exit", "130"); code != 130 {
+		t.Fatalf("own status: %d", code)
 	}
 }
 
@@ -162,5 +191,36 @@ func TestExecControlCharactersOfAJailAreNotPassedOn(t *testing.T) {
 	out, _, _ := h.run("", "exec", "web1", "web2", "--", "echo", "a\x1b]0;owned\x07b")
 	if strings.Contains(out, "\x1b") || strings.Contains(out, "\x07") {
 		t.Fatalf("%q", out)
+	}
+}
+
+// Every command whose exit status is the status of a command run in a jail gives 125 when JailOps could not run it to
+// its end, whatever name it is called by and however many jails it addresses: exec, jail exec and pkg.
+func TestEveryExecCommandGives125WhenTheCommandDidNotRun(t *testing.T) {
+	h := manyHarness(t)
+	for _, args := range [][]string{
+		{"exec", "web1", "--", "exit", "-1"},
+		{"jail", "exec", "web1", "--", "exit", "-1"},
+		{"jail", "exec", "web1", "db", "--", "exit", "-1"},
+		{"exec", "ghost", "--", "true"},
+		{"jail", "exec", "ghost", "--", "true"},
+		{"jail", "exec", "cold", "--", "true"},
+		{"pkg", "install", "ghost", "--", "nginx"},
+		{"pkg", "install", "cold", "--", "nginx"},
+		{"pkg", "install", "ghost", "cold", "--", "nginx"},
+	} {
+		if _, errs, code := h.run("", args...); code != cli.ExitNotRun {
+			t.Errorf("%v: exit %d, want %d: %q", args, code, cli.ExitNotRun, errs)
+		}
+	}
+	// the command's own status passes through on every name
+	for _, args := range [][]string{{"exec", "web1", "--", "exit", "3"}, {"jail", "exec", "web1", "--", "exit", "3"}} {
+		if _, _, code := h.run("", args...); code != 3 {
+			t.Errorf("%v: exit %d, want 3", args, code)
+		}
+	}
+	// a wrong invocation stays a usage error
+	if _, _, code := h.run("", "jail", "exec", "web1", "-l", "role=web", "--", "true"); code != cli.ExitUsage {
+		t.Errorf("usage: %d", code)
 	}
 }

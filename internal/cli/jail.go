@@ -924,6 +924,17 @@ jailops jail rollback web --scope data --dry-run`,
 			}
 			rb := api.JailRollback{Scope: scope, Snapshot: snapshot, DestroyNewer: destroyNewer}
 			if scope != api.RollbackRoot {
+				if scope == api.RollbackData {
+					j, err := c.Jails().Get(ctx, name)
+					if err != nil {
+						return err
+					}
+					if !j.Spec.Delegate {
+						// asking to confirm a loss that cannot happen, then reporting a success that changed nothing, would lie twice
+						return api.Errorf(api.CodeInvalid, "jail %s has no delegated dataset: a data rollback has nothing to roll back", name).
+							WithHint("its data is in its root: roll back the root and the data together with --scope all")
+					}
+				}
 				sn, err := pickSnapshot(ctx, c, name, snapshot)
 				if err != nil {
 					return err
