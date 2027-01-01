@@ -13,12 +13,12 @@ import (
 type Snapshot = wire.Snapshot
 
 const snapCols = `group_id, snapshot_id, committed_at, chunk_count, index_bytes, index_digest, manifest_digest, source, protected,
-	verify_state, verified_at, verify_problems, pending_deletion_requested_at, pending_deletion_after, pending_deletion_by`
+	verify_state, verified_at, verify_problems, pending_deletion_requested_at, pending_deletion_after, pending_deletion_by, retention`
 
 func scanSnapshot(r scanner) (Snapshot, error) {
 	var s Snapshot
 	err := r.Scan(&s.GroupID, &s.SnapshotID, &s.CommittedAt, &s.ChunkCount, &s.IndexBytes, &s.IndexDigest, &s.ManifestDigest, &s.Source, &s.Protected,
-		&s.VerifyState, &s.VerifiedAt, &s.VerifyProblems, &s.PendingDeletionRequestedAt, &s.PendingDeletionAfter, &s.PendingDeletionBy)
+		&s.VerifyState, &s.VerifiedAt, &s.VerifyProblems, &s.PendingDeletionRequestedAt, &s.PendingDeletionAfter, &s.PendingDeletionBy, &s.Retention)
 	return s, notFound(err)
 }
 
@@ -35,14 +35,14 @@ func (d *DB) UpsertSnapshot(ctx context.Context, s Snapshot) error {
 	if s.VerifyProblems == nil {
 		s.VerifyProblems = []string{}
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO snapshots (`+snapCols+`) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+	if _, err := tx.Exec(ctx, `INSERT INTO snapshots (`+snapCols+`) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
 		ON CONFLICT (group_id, snapshot_id) DO UPDATE SET committed_at=EXCLUDED.committed_at, chunk_count=EXCLUDED.chunk_count,
 			index_bytes=EXCLUDED.index_bytes, index_digest=EXCLUDED.index_digest, manifest_digest=EXCLUDED.manifest_digest, source=EXCLUDED.source,
 			protected=EXCLUDED.protected, verify_state=EXCLUDED.verify_state, verified_at=EXCLUDED.verified_at, verify_problems=EXCLUDED.verify_problems,
 			pending_deletion_requested_at=EXCLUDED.pending_deletion_requested_at, pending_deletion_after=EXCLUDED.pending_deletion_after,
-			pending_deletion_by=EXCLUDED.pending_deletion_by`,
+			pending_deletion_by=EXCLUDED.pending_deletion_by, retention=EXCLUDED.retention`,
 		s.GroupID, s.SnapshotID, s.CommittedAt, s.ChunkCount, s.IndexBytes, s.IndexDigest, s.ManifestDigest, s.Source, s.Protected,
-		s.VerifyState, s.VerifiedAt, s.VerifyProblems, s.PendingDeletionRequestedAt, s.PendingDeletionAfter, s.PendingDeletionBy); err != nil {
+		s.VerifyState, s.VerifiedAt, s.VerifyProblems, s.PendingDeletionRequestedAt, s.PendingDeletionAfter, s.PendingDeletionBy, s.Retention); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE groups SET last_activity = now() WHERE group_id = $1`, s.GroupID); err != nil {

@@ -283,6 +283,8 @@ type UploadSession interface {
 	PutChunk(ctx context.Context, id format.ID, blob []byte) error
 	PutIndex(ctx context.Context, index []byte) error
 	PutManifest(ctx context.Context, manifest []byte) error
+	// CarryRetention makes the commit carry the retention of the policy that makes the snapshot.
+	CarryRetention(r wire.Retention)
 	Commit(ctx context.Context) (*format.Receipt, error)
 	Abort(ctx context.Context) error
 }
@@ -310,6 +312,8 @@ type Session struct {
 	info     wire.SessionInfo
 	index    []byte
 	manifest []byte
+	// retention is sent with the commit (CarryRetention).
+	retention *wire.Retention
 
 	stop   chan struct{}
 	once   sync.Once
@@ -451,14 +455,25 @@ func (s *Session) PutManifest(ctx context.Context, manifest []byte) error {
 	return nil
 }
 
+// CarryRetention makes the commit carry the retention of the backup policy that makes the snapshot, when the node
+// keeps it (SessionInfo.AcceptsRetention); a node that does not is not sent the field it would refuse.
+func (s *Session) CarryRetention(r wire.Retention) {
+	if !s.info.AcceptsRetention {
+		return
+	}
+	s.mu.Lock()
+	s.retention = &r
+	s.mu.Unlock()
+}
+
 // Commit asks the node to commit. It names the digests of what it uploaded, so a
 // retry whose answer was lost is recognised. When chunks are missing it returns
 // *ErrMissingChunks; the session stays open for another try.
 func (s *Session) Commit(ctx context.Context) (*format.Receipt, error) {
 	s.mu.Lock()
-	idx, man := s.index, s.manifest
+	idx, man, ret := s.index, s.manifest, s.retention
 	s.mu.Unlock()
-	req := wire.CommitRequest{}
+	req := wire.CommitRequest{Retention: ret}
 	if idx != nil {
 		req.IndexDigest = format.FileDigest(idx)
 	}

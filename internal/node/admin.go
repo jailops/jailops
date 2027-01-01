@@ -100,7 +100,7 @@ func (n *Node) deleteSnapshot(ctx context.Context, group, snap string) error {
 		}
 		return ErrProtected
 	}
-	for _, f := range []string{fileIndex, fileManif, fileNotes, fileVerify, fileDelete, fileProt} {
+	for _, f := range []string{fileIndex, fileManif, fileNotes, fileVerify, fileDelete, fileProt, fileRetention} {
 		if err := n.be.Delete(ctx, prefix+f); err != nil {
 			return asAPIError(err)
 		}

@@ -160,6 +160,16 @@ func (b backupAdmin) KeyStatus(ctx context.Context) (api.BackupKeyStatus, error)
 	return out, nil
 }
 
+// ScheduledFailures reads the failed scheduled runs from the backup catalog.
+func (b backupAdmin) ScheduledFailures(ctx context.Context) ([]service.FailedRun, error) {
+	runs, err := b.s.ScheduledFailures(ctx)
+	out := make([]service.FailedRun, 0, len(runs))
+	for _, r := range runs {
+		out = append(out, service.FailedRun{Project: r.Project, Policy: r.Policy, Jail: r.Jail, Err: r.Error, At: r.Finished})
+	}
+	return out, err
+}
+
 func runToAPI(r hostbackup.Run) api.BackupRun {
 	return api.BackupRun{ID: r.ID, Kind: r.Kind, Policy: r.Policy, Target: r.Target, Project: r.Project, Jail: r.Jail, JailUUID: r.JailUUID,
 		Scheduled: r.Scheduled, Attempt: r.Attempt, Started: r.Started, Finished: r.Finished, OK: r.OK, Error: r.Error, Code: r.Code,

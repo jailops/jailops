@@ -10,7 +10,10 @@
 # network and pf start, so they start with the old configuration and a reboot never makes such a change permanent.
 # Only the files go back here; netif and pf, which come after, load them. Without a pending change it does nothing.
 # It runs whenever jailops_priv_enable is YES (which jailopsd_enable=YES implies) and needs no line of its own in rc.conf.
-#   service jailops_revert start   the same by hand (the running helper reverts on its own at the deadline)
+# It acts only at boot (/etc/rc sets autoboot) or when it is told to by hand with forcestart: pkg(8) with
+# HANDLE_RC_SCRIPTS=yes in pkg.conf restarts every rc script of a package it upgrades, and an upgrade must not undo a
+# change that waits for its confirmation; the running helper reverts it on its own at the deadline.
+#   service jailops_revert forcestart   the same by hand, with the helper stopped
 
 . /etc/rc.subr
 
@@ -22,6 +25,7 @@ stop_cmd=":"
 
 jailops_revert_start()
 {
+	[ -n "${autoboot}" ] || [ "${rc_force}" = yes ] || return 0
 	/usr/local/libexec/jailops-priv -log /var/log/jailops-priv.log -config ${jailops_priv_config} revert-pending
 }
 

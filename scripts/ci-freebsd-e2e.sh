@@ -942,6 +942,7 @@ fi
 expect "the jail has its address" '10\.77\.0\.' $J exec --project demo web -- ifconfig -a
 expect "the jail reaches the host" '1 packets received' $J exec --project demo web -- ping -c1 -t3 10.77.0.1
 check "a file in the jail" $J exec --project demo web -- sh -c 'echo ci-marker > /root/marker'
+check "an NFSv4 ACL entry on it, which a backup carries" $J exec --project demo web -- setfacl -m u:nobody:r-----a-R-c--s:-------:allow /root/marker
 expect "the jail's root inherits devices=off" '^off$' zfs get -H -o value devices "$pool/jailops/projects/demo/jails/web/root"
 expect "setuid stays on for a jail's root" '^on$' zfs get -H -o value setuid "$pool/jailops/projects/demo/jails/web/root"
 expect "su in the jail keeps its setuid bit" '^-r-sr-xr-x' $J exec --project demo web -- ls -l /usr/bin/su
@@ -2004,6 +2005,8 @@ expect "restore" 'restored' $J backup restore --project demo "$id" --as web-rest
 check "start the restored jail" $J start web-restored --project demo
 
 expect_retry "the file came back" 'ci-marker' $J exec --project demo web-restored -- cat /root/marker
+expect "and its ACL entry" 'user:nobody:r-----a-R-c--s' $J exec --project demo web-restored -- getfacl /root/marker
+expect "and the owners of its files" '^ntpd$' $J exec --project demo web-restored -- stat -f %Su /var/db/ntp
 expect_retry "its own address" '10\.77\.0\.' $J exec --project demo web-restored -- ifconfig -a
 
 step "restore on a new host: the key is lost and comes back from the recovery key (backup key import)"

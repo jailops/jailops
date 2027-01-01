@@ -11,6 +11,11 @@
 # `jailops boot`), each with its own graceful shutdown. Nothing happens at boot, and `service jailopsd restart`
 # does not run it: restarting the daemon never touches the jails.
 #
+# It acts only when /etc/rc.shutdown runs it (rc.shutdown sets rc_shutdown) or when it is told to by hand with
+# forcestop. pkg(8) with HANDLE_RC_SCRIPTS=yes in pkg.conf restarts every rc script of a package it upgrades and stops
+# them when it removes the package (`service NAME stop`, `faststop`): that must not stop the jails, because an upgrade
+# of JailOps never stops a jail.
+#
 # It runs whenever jailopsd_enable is YES and needs no line of its own in rc.conf. To change it:
 #   jailops_shutdown_enable="NO"     leave the jails to init when the host shuts down
 #   jailops_shutdown_timeout="80"    seconds for all the jails together; the rest are left to init. It must stay below
@@ -20,7 +25,8 @@
 #                                    each other needs the sum of theirs
 #   jailops_shutdown_grace=""        seconds, or a duration such as 30s, each jail gets to shut down (empty: the
 #                                    jail's own stop timeout)
-#   service jailops_shutdown stop    the same by hand: it stops every running jail of the host
+#   service jailops_shutdown forcestop   the same by hand: it stops every running jail of the host (as
+#                                        jailops stop-all does)
 
 . /etc/rc.subr
 
@@ -33,6 +39,10 @@ stop_cmd="jailops_shutdown_stop"
 jailops_shutdown_stop()
 {
 	local grace=""
+	if [ -z "${rc_shutdown}" ] && [ "${rc_force}" != yes ]; then
+		[ -n "${rc_quiet}" ] || echo "Not a shutdown of the host: the jails of JailOps keep running (forcestop stops them)."
+		return 0
+	fi
 	[ -x "${jailops_shutdown_cli}" ] || return 0
 	[ -n "${jailops_shutdown_grace}" ] && grace="--timeout ${jailops_shutdown_grace}"
 	echo "Stopping the jails of JailOps."

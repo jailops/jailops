@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"jailops.net/jailops/internal/backup"
+	"jailops.net/jailops/internal/node/wire"
 	"jailops.net/jailops/internal/repo/catalog"
 	"jailops.net/jailops/internal/repo/engine"
 	"jailops.net/jailops/internal/sys/zfs"
@@ -46,6 +47,9 @@ type CaptureOptions struct {
 	FullEvery time.Duration
 	// ForceFull reads every file (still deduplicated).
 	ForceFull bool
+	// Retention is the retention of the policy, sent to a backup node with each commit (nil: the policy sets none,
+	// and the node's own retention applies).
+	Retention *wire.Retention
 	// RunID names the run in the catalog ("" = generated).
 	RunID     string
 	Scheduled bool
@@ -566,6 +570,9 @@ func (s *Service) upload(ctx context.Context, u upload) (tr TargetResult) {
 		up, err := u.remote.NewUploader(ctx, group, snapshot, previous)
 		if err != nil {
 			return nil, err
+		}
+		if c, ok := up.(interface{ CarryRetention(wire.Retention) }); ok && u.o.Retention != nil {
+			c.CarryRetention(*u.o.Retention) // a backup node applies it; a directory has no retention of its own
 		}
 		bu = newBatchUploader(ctx, up)
 		return bu, nil

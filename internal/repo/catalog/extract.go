@@ -444,11 +444,11 @@ func (s *localSink) WriteFile(rel string, size uint64, sum *[32]byte, r io.Reade
 	}
 	if size > 0 {
 		h := sha256.New()
-		var w io.Writer = f
+		var hw io.Writer
 		if sum != nil {
-			w = io.MultiWriter(f, h)
+			hw = h
 		}
-		n, err := io.Copy(w, r)
+		n, err := copySparse(f, r, hw)
 		if err != nil {
 			f.Close()
 			return err
@@ -467,6 +467,61 @@ func (s *localSink) WriteFile(rel string, size uint64, sum *[32]byte, r io.Reade
 		}
 	}
 	return f.Close()
+}
+
+// sparseBlock is the unit copySparse looks at: an all-zero block is not written.
+const sparseBlock = 64 << 10
+
+var zeroBlock [sparseBlock]byte
+
+// sparseFile is the part of *os.File copySparse uses.
+type sparseFile interface {
+	io.Writer
+	Seek(offset int64, whence int) (int64, error)
+	Truncate(size int64) error
+}
+
+// copySparse copies r to the start of the new, empty file f and returns how many bytes r delivered. A block of zeros is
+// seeked over instead of written, so it stays a hole: a sparse file costs no more disk after a restore than before (the
+// backup stores it at no cost, and a restore that wrote the zeros could exceed the quota of the jail it restores). h,
+// when set, sees every byte, the zeros included.
+func copySparse(f sparseFile, r io.Reader, h io.Writer) (int64, error) {
+	buf := make([]byte, sparseBlock)
+	var n int64
+	hole := false
+	for {
+		m, rerr := io.ReadFull(r, buf)
+		if m > 0 {
+			b := buf[:m]
+			if h != nil {
+				_, _ = h.Write(b)
+			}
+			if bytes.Equal(b, zeroBlock[:m]) {
+				if _, err := f.Seek(int64(m), io.SeekCurrent); err != nil {
+					return n, err
+				}
+				hole = true
+			} else {
+				if _, err := f.Write(b); err != nil {
+					return n, err
+				}
+				hole = false
+			}
+			n += int64(m)
+		}
+		if rerr == io.EOF || rerr == io.ErrUnexpectedEOF {
+			break
+		}
+		if rerr != nil {
+			return n, rerr
+		}
+	}
+	if hole { // a file that ends in a hole gets its length here
+		if err := f.Truncate(n); err != nil {
+			return n, err
+		}
+	}
+	return n, nil
 }
 
 func (s *localSink) Symlink(rel, target string) error {
@@ -534,17 +589,37 @@ func applyMeta(p string, e *Entry, link bool, o MetaOptions, attrs Attrs, skip f
 			owned, chownSkipped = false, true
 		}
 	}
-	if len(e.Attrs) > 0 {
-		skipped, err := attrs.Apply(p, e.Attrs, ApplyOptions{NoChown: !owned, Lenient: o.Lenient})
+	// an NFSv4 ACL goes on after the mode: on ZFS with the default aclmode=discard a chmod replaces the ACL with the
+	// one the mode alone gives
+	var early, late []Attr
+	for _, a := range e.Attrs {
+		if strings.HasPrefix(a.Name, "freebsd:acl:") {
+			late = append(late, a)
+		} else {
+			early = append(early, a)
+		}
+	}
+	applyAttrs := func(list []Attr) error {
+		if len(list) == 0 {
+			return nil
+		}
+		skipped, err := attrs.Apply(p, list, ApplyOptions{NoChown: !owned, Lenient: o.Lenient})
 		for _, s := range skipped {
 			skip(fmt.Sprintf("%s on %s: %s", s.Name, filepath.Base(p), s.Reason))
 		}
 		if err != nil {
 			return fmt.Errorf("attributes of %s: %w", p, err)
 		}
+		return nil
+	}
+	if err := applyAttrs(early); err != nil {
+		return err
 	}
 	ts := []unix.Timespec{unix.NsecToTimespec(e.MtimeNs), unix.NsecToTimespec(e.MtimeNs)}
 	if link {
+		if err := applyAttrs(late); err != nil {
+			return err
+		}
 		if err := unix.UtimesNanoAt(unix.AT_FDCWD, p, ts, unix.AT_SYMLINK_NOFOLLOW); err != nil {
 			return err
 		}
@@ -558,6 +633,9 @@ func applyMeta(p string, e *Entry, link bool, o MetaOptions, attrs Attrs, skip f
 			}
 		}
 		if err := os.Chmod(p, fileMode(m)); err != nil {
+			return err
+		}
+		if err := applyAttrs(late); err != nil {
 			return err
 		}
 		if err := unix.UtimesNanoAt(unix.AT_FDCWD, p, ts, 0); err != nil {

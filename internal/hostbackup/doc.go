@@ -43,7 +43,8 @@
 //     in the Catalog. A policy also backs up the volumes the jails it selects
 //     attach and the volumes whose labels match its selector, each once, unless
 //     the policy sets exclude_volumes (RunOptions.NoVolumes for one run). RunNow runs a policy at once. Retention is the backup
-//     node's job and is not done here.
+//     node's job: each commit carries the policy's retention (CaptureOptions.Retention), which the node applies on
+//     top of its own.
 //   - Restore (restore.go). Preflight gathers the real host state (through Host)
 //     and applies backup.Preflight. RestoreWith creates the jail's datasets below
 //     the placement the daemon chooses, extracts them with engine.Restore (a

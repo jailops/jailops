@@ -76,3 +76,10 @@ func FuzzDatasetProps(f *testing.F) {
 		}
 	})
 }
+
+func TestRestoredDatasetKeepsTheACLProperties(t *testing.T) {
+	out := datasetProps(map[string]string{"aclmode": "passthrough", "aclinherit": "passthrough", "sharenfs": "on"}, Placement{Mountpoint: "/j"}, rootRel, "", nil)
+	if out["aclmode"] != "passthrough" || out["aclinherit"] != "passthrough" || out["sharenfs"] != "" {
+		t.Fatalf("%v", out)
+	}
+}

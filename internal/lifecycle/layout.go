@@ -44,7 +44,7 @@ type JailLayout struct {
 	Datasets          []JailDataset
 }
 
-var restoreProps = []string{PropPath, "quota", "refquota", "reservation", "readonly", "compression", "recordsize", "atime"}
+var restoreProps = []string{PropPath, "quota", "refquota", "reservation", "readonly", "compression", "recordsize", "atime", "aclmode", "aclinherit"}
 
 func (s *Service) layoutProps(ctx context.Context, ds string) map[string]string {
 	out := map[string]string{}

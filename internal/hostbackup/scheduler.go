@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"jailops.net/jailops/internal/node/wire"
 	"jailops.net/jailops/internal/schedule"
 	"jailops.net/jailops/sdk/api"
 )
@@ -313,7 +314,17 @@ func (s *Service) runJob(ctx context.Context, jo job) {
 
 func (s *Service) captureOptions(p api.BackupPolicy, attempt int) CaptureOptions {
 	return CaptureOptions{Policy: p.Metadata.Name, Targets: p.Spec.Targets, Scheduled: true, Attempt: attempt,
-		FullEvery: time.Duration(p.Spec.FullEvery) * 24 * time.Hour}
+		FullEvery: time.Duration(p.Spec.FullEvery) * 24 * time.Hour, Retention: policyRetention(p)}
+}
+
+// policyRetention is the retention a policy asks the backup node to apply to its backups, nil when it sets none.
+func policyRetention(p api.BackupPolicy) *wire.Retention {
+	r := p.Spec.Retention
+	if r == (api.RetentionPolicy{}) {
+		return nil
+	}
+	return &wire.Retention{Policy: p.Metadata.Project + "/" + p.Metadata.Name, Last: r.Last, Hourly: r.Hourly, Daily: r.Daily,
+		Weekly: r.Weekly, Monthly: r.Monthly, Yearly: r.Yearly}
 }
 
 // retryable says whether a failure is worth another try soon.
@@ -439,7 +450,7 @@ func (s *Service) RunNowWith(ctx context.Context, project, policy string, o RunO
 			var err error
 			if perr := supervise.Guard(nil, "backup-jail", func() {
 				res, err = s.BackupJail(ctx, j, CaptureOptions{Policy: policy, Targets: p.Spec.Targets,
-					FullEvery: time.Duration(p.Spec.FullEvery) * 24 * time.Hour})
+					FullEvery: time.Duration(p.Spec.FullEvery) * 24 * time.Hour, Retention: policyRetention(p)})
 			}); perr != nil {
 				res, err = nil, perr
 			}

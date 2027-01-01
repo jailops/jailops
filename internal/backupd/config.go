@@ -54,7 +54,8 @@ type Config struct {
 	HostQuota string `yaml:"host_quota"`
 	// DeletionDelay is the default delay of a deletion request (default 72h).
 	DeletionDelay Duration `yaml:"deletion_delay"`
-	// Retention is the default policy for groups without their own.
+	// Retention is the node's own retention for groups without a policy of their own: a floor that the retention a backup
+	// policy sends with its commits adds to.
 	Retention RetentionConfig `yaml:"retention"`
 	// Schedule says when the node runs its jobs (five-field cron expressions).
 	Schedule ScheduleConfig `yaml:"schedule"`

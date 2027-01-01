@@ -45,7 +45,7 @@ func (n *Node) StartReconcile(actor string) (ctl.Job, error) {
 
 func (n *Node) reconcile(ctx context.Context) (*ReconcileStats, error) {
 	st := &ReconcileStats{}
-	type flags struct{ prot, del, verify bool }
+	type flags struct{ prot, del, verify, retention bool }
 	found := map[[2]string]*flags{}
 	groups := map[string]bool{}
 	err := n.be.List(ctx, groupsDir, func(o datastore.ObjectInfo) error {
@@ -68,6 +68,8 @@ func (n *Node) reconcile(ctx context.Context) (*ReconcileStats, error) {
 			fl.del = true
 		case fileVerify:
 			fl.verify = true
+		case fileRetention:
+			fl.retention = true
 		}
 		return nil
 	})
@@ -136,6 +138,9 @@ func (n *Node) reconcile(ctx context.Context) (*ReconcileStats, error) {
 					snap.VerifyProblems = rec.History[len(rec.History)-1].Problems
 				}
 			}
+		}
+		if fl.retention {
+			snap.Retention = n.readRetention(ctx, prefix)
 		}
 		if fl.del {
 			var d Deletion

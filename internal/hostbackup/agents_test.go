@@ -67,3 +67,25 @@ func TestCaptureAndRestoreThroughFileAgents(t *testing.T) {
 		t.Fatalf("an unchanged tree uploaded %+v", second.Result)
 	}
 }
+
+// The daemon runs as an ordinary user and has a root file agent write a restored jail: the owners, ACLs and system
+// attributes the backup recorded are restored, or every file of the jail would be root's and its ACLs lost.
+func TestARestoreThroughTheAgentKeepsTheOwners(t *testing.T) {
+	s := &Service{deps: Deps{Agents: nopAgents{}}}
+	if s.treeNoChown() {
+		t.Fatal("a restore through the root file agent leaves the owners alone")
+	}
+	no := true
+	if s := (&Service{cfg: Config{NoChown: &no}, deps: Deps{Agents: nopAgents{}}}); !s.treeNoChown() {
+		t.Fatal("Config.NoChown is not honoured")
+	}
+}
+
+type nopAgents struct{}
+
+func (nopAgents) ReadSnapshot(context.Context, string) (catalog.ScanFS, func(), error) {
+	return nil, nil, nil
+}
+func (nopAgents) WriteTree(context.Context, string) (catalog.Sink, func(), error) {
+	return nil, nil, nil
+}

@@ -40,6 +40,9 @@ with the hint `service jailopsd restart`.
 Running jails are not stopped by restarting either service: they are kernel jails. Restarting `jailopsd` briefly stops the
 reconcile loop and the API. For a switched-IPv6 network the proxy stops answering while `jailopsd` is down, and announces its addresses
 again when it is back.
+An upgrade never stops a jail, also with `HANDLE_RC_SCRIPTS=yes` in `pkg.conf`, which makes pkg restart every rc script of
+the package it upgrades: that restarts the daemon and the helper as above, while `jailops_shutdown` stops the jails only
+when the host shuts down and `jailops_revert` puts back an unconfirmed host change only at boot.
 
 What protects your data across an upgrade:
 

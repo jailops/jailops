@@ -37,7 +37,7 @@ const (
 // nativeProps are the ZFS properties that a stream's recorded properties may
 // set on a restored dataset. mountpoint is computed from the placement.
 var nativeProps = map[string]bool{"quota": true, "refquota": true, "reservation": true, "readonly": true, "compression": true,
-	"recordsize": true, "atime": true, "canmount": true}
+	"recordsize": true, "atime": true, "canmount": true, "aclmode": true, "aclinherit": true}
 
 // RestoreOptions control a restore.
 type RestoreOptions struct {
@@ -537,7 +537,7 @@ func (s *Service) materialize(ctx context.Context, rev *reverter, m materialize)
 	}
 	group := m.key.Keys.GroupID(m.b.Spec.HostUUID, m.b.Spec.JailUUID)
 	ro := engine.RestoreOptions{Key: m.key, Repo: m.remote, Group: group, Snapshot: m.b.Spec.Snapshot, Dests: dests,
-		NoChown: s.cfg.noChown(), Workers: s.cfg.EngineWorkers}
+		NoChown: s.treeNoChown(), Workers: s.cfg.EngineWorkers}
 	if s.deps.Agents != nil {
 		// The daemon is not root: a file agent writes the jail for it (as the owners the backup recorded).
 		ro.NewSink = func(_, dest string) (catalog.Sink, func(), error) { return s.deps.Agents.WriteTree(ctx, dest) }
@@ -546,6 +546,16 @@ func (s *Service) materialize(ctx context.Context, rev *reverter, m materialize)
 		return gen, mapEngineErr(err)
 	}
 	return gen, nil
+}
+
+// treeNoChown says whether the restore of a jail or a volume leaves owners alone. With a file agent, which runs as
+// root, the owners, the NFSv4 ACLs and the system attributes the backup recorded are set again, however unprivileged
+// the daemon is; without one only a daemon that is root can (Config.NoChown overrides both).
+func (s *Service) treeNoChown() bool {
+	if s.cfg.NoChown != nil {
+		return *s.cfg.NoChown
+	}
+	return s.deps.Agents == nil && os.Geteuid() != 0
 }
 
 // park renames an existing jail's container out of the way after taking a
@@ -970,7 +980,7 @@ func (s *Service) restoreVolumeData(ctx context.Context, rev *reverter, key *key
 		return api.Volume{}, err
 	}
 	ro := engine.RestoreOptions{Key: key, Repo: remote, Group: key.Keys.GroupID(b.Spec.HostUUID, b.Spec.JailUUID), Snapshot: b.Spec.Snapshot,
-		Dests: map[string]string{rootRel: dir}, NoChown: s.cfg.noChown(), Workers: s.cfg.EngineWorkers}
+		Dests: map[string]string{rootRel: dir}, NoChown: s.treeNoChown(), Workers: s.cfg.EngineWorkers}
 	if s.deps.Agents != nil {
 		ro.NewSink = func(_, dest string) (catalog.Sink, func(), error) { return s.deps.Agents.WriteTree(ctx, dest) }
 	}

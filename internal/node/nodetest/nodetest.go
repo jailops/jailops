@@ -17,6 +17,7 @@ import (
 
 	"jailops.net/jailops/internal/node"
 	"jailops.net/jailops/internal/node/ctl"
+	"jailops.net/jailops/internal/node/wire"
 	"jailops.net/jailops/internal/repo/datastore"
 	"jailops.net/jailops/internal/repo/format"
 	"jailops.net/jailops/internal/testdb"
@@ -175,6 +176,8 @@ type Backup struct {
 	Index, Manifest []byte
 	IndexDigest     string
 	ManifestDigest  string
+	// Retention is sent with the commit, as a host sends its policy's.
+	Retention *wire.Retention
 }
 
 // NewBackup assembles a backup of the given chunks.
@@ -245,7 +248,7 @@ func (b *Backup) Upload(t testing.TB, n *node.Node, h node.Host, previous string
 	if _, err := n.PutManifest(ctx, h, si.ID, bytes.NewReader(b.Manifest), int64(len(b.Manifest))); err != nil {
 		t.Fatalf("put manifest: %v", err)
 	}
-	rc, err := n.Commit(ctx, h, si.ID, node.CommitRequest{IndexDigest: b.IndexDigest, ManifestDigest: b.ManifestDigest})
+	rc, err := n.Commit(ctx, h, si.ID, node.CommitRequest{IndexDigest: b.IndexDigest, ManifestDigest: b.ManifestDigest, Retention: b.Retention})
 	if err != nil {
 		t.Fatalf("commit: %v", err)
 	}
