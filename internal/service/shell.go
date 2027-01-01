@@ -102,6 +102,7 @@ func (s *Service) setShellMark(key string, m shellMark) {
 func (s *Service) forgetJailState(key string) {
 	s.forgetShell(key)
 	s.upd.forget(key)
+	s.outside.forget(key)
 }
 
 func (s *Service) forgetShell(key string) {

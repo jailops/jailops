@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"jailops.net/jailops/internal/dnsprobe"
@@ -81,6 +82,8 @@ type Options struct {
 	// KeepAlive and ReadTimeout replace the keepalive interval of long requests (15s) and the read timeout of the
 	// listeners (2m) (tests).
 	KeepAlive, ReadTimeout time.Duration
+	// WriteByteTimeout replaces how long an HTTP/2 connection may have data to write and take none of it (2m) (tests).
+	WriteByteTimeout time.Duration
 	// ConsoleGrace and ConsoleHangupWait replace how long a web console lives without a viewer (5m) and how long its
 	// command has after the hangup before the kill (10s) (tests).
 	ConsoleGrace, ConsoleHangupWait time.Duration
@@ -121,6 +124,8 @@ type Daemon struct {
 	// jumpSeen is when (on the monotonic clock of this process) housekeeping first found the clock far ahead of its
 	// last pass (housekeep.go); zero while it is not.
 	jumpSeen time.Time
+	// lastSnap is the time in the name of the newest snapshot before a delete (snapNano).
+	lastSnap atomic.Int64
 }
 
 // Run starts the daemon, waits for ctx to end and shuts down gracefully.
@@ -568,11 +573,25 @@ func (d *Daemon) snapshotState(kind api.Kind, name string) error {
 	if ok, err := d.clients.ZFS.Exists(ctx, ds); err != nil || !ok {
 		return nil
 	}
-	snap := fmt.Sprintf("%s@jo-pre-delete-%d", ds, d.opts.Now().UnixNano())
+	snap := fmt.Sprintf("%s@jo-pre-delete-%d", ds, d.snapNano())
 	if err := d.clients.ZFS.Snapshot(ctx, zfs.SnapshotOpts{Names: []string{snap}, Props: map[string]string{"jailops:comment": "before deleting " + string(kind) + " " + name}}); err != nil {
 		return fmt.Errorf("snapshot of the state dataset before deleting %s %s: %w", kind, name, err)
 	}
 	return nil
+}
+
+// snapNano is the time in the name of a snapshot before a delete: the clock, but always later than the one before, so
+// that deletes that run at once (the snapshot is taken outside the store's lock) never ask for the same name.
+func (d *Daemon) snapNano() int64 {
+	for {
+		last, now := d.lastSnap.Load(), d.opts.Now().UnixNano()
+		if now <= last {
+			now = last + 1
+		}
+		if d.lastSnap.CompareAndSwap(last, now) {
+			return now
+		}
+	}
 }
 
 func (d *Daemon) stateEvents(ctx context.Context, trigger chan<- struct{}) {
@@ -666,9 +685,7 @@ func (d *Daemon) housekeepingPass(ctx context.Context, audited *time.Time) {
 	if d.svc != nil {
 		d.svc.Housekeeping(ctx)
 	}
-	if err := d.db.Meta.Set(ctx, housekeptKey, now.UTC().Format(time.RFC3339Nano)); err != nil {
-		d.log.Warn("housekeeping: the time of the pass could not be recorded", "err", err)
-	}
+	d.notePass(ctx, now)
 }
 
 // PruneAudit deletes the audit entries that audit.retention and audit.max_entries no longer keep (never one of the

@@ -97,3 +97,23 @@ func TestWaitForLayoutEndsWithTheDaemon(t *testing.T) {
 		t.Fatalf("a wait the daemon's end cut off: %v", err)
 	}
 }
+
+// The hint follows the cause the root helper gives: a dataset that is not marked for JailOps is not fixed by a zpool
+// import.
+func TestWaitForLayoutHintFollowsTheCause(t *testing.T) {
+	away := &atomic.Bool{}
+	away.Store(true)
+	z := awayRoot{Client: zfs.NewFake("jopsci"), away: away}
+	var buf bytes.Buffer
+	verify := func(context.Context, string) error {
+		return api.Errorf(api.CodeForbidden, "dataset jopsci/jailops does not carry jailops:managed=on locally").WithHint("mark the empty dataset first: zfs set jailops:managed=on jopsci/jailops")
+	}
+	wait := func(context.Context, time.Duration) error { away.Store(false); return nil }
+	if err := waitForLayout(context.Background(), z, Config{Dataset: "jopsci/jailops", MountBase: "/var/jailops"}, verify,
+		slog.New(slog.NewTextHandler(&buf, nil)), time.Now, wait); err != nil {
+		t.Fatal(err)
+	}
+	if out := buf.String(); strings.Contains(out, "zpool import") || !strings.Contains(out, `hint="mark the empty dataset first`) {
+		t.Fatalf("hint for a dataset that is not marked:\n%s", out)
+	}
+}

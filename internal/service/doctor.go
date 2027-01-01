@@ -372,10 +372,11 @@ func (s *Service) doctorLeftovers(ctx context.Context, c *checkSet) {
 	case len(parked) > 0:
 		c.add("storage.leftovers", api.DoctorInfo, "datasets of jails that a restore replaced are kept: "+strings.Join(parked, ", "),
 			"keep them until the restored jail is checked, then destroy each with 'zfs destroy -r NAME'; they count against the project's storage quota")
-	case len(unread) > 0:
-		c.add("storage.leftovers", api.DoctorUnknown, "what is left on the storages that cannot be read is not known: "+strings.Join(unread, ", "), "see storage.available")
-	default:
+	case len(unread) == 0:
 		c.add("storage.leftovers", api.DoctorOK, "no dataset is left that no object of a project accounts for", "")
+	}
+	if len(unread) > 0 { // besides what was found on the others: one does not hide the other
+		c.add("storage.leftovers", api.DoctorUnknown, "what is left on the storages that cannot be read is not known: "+strings.Join(unread, ", "), "see storage.available")
 	}
 }
 

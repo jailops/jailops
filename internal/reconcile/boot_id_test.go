@@ -139,3 +139,19 @@ func TestRecordWithoutBootIDIsJudgedByBoottime(t *testing.T) {
 		t.Fatalf("the record does not hold the boot identity afterwards: %q", b)
 	}
 }
+
+// A record written while kern.boottime could not be read holds the boot identity alone; it still tells a restart.
+func TestRecordWithBootIDAloneIsRead(t *testing.T) {
+	now := time.Date(2027, 1, 1, 9, 0, 0, 0, time.UTC)
+	f := filepath.Join(t.TempDir(), "boot-id")
+	if err := os.WriteFile(f, []byte("\nboot_id 0a0a0a0a\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := reconcile.New(reconcile.Config{BootStateFile: f}, reconcile.Env{
+		Sysctl: func(context.Context, string) (string, error) { return "", nil },
+		BootID: func(context.Context) (string, error) { return "0a0a0a0a", nil },
+		Clock:  &fakeClock{now: now}})
+	if r.HostBootedForTest(context.Background()) {
+		t.Fatal("a restart on the same boot was taken for a boot: the record without a boot time lost its boot identity")
+	}
+}

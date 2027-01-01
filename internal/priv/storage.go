@@ -332,9 +332,6 @@ func (l *Local) RegisterStorage(ctx context.Context, dataset string) error {
 	l.rootsMu.Lock()
 	defer l.rootsMu.Unlock()
 	cur := l.cfg.reg.all()
-	if len(cur) >= MaxStorageRoots {
-		return invalid("too many storage roots (limit %d)", MaxStorageRoots)
-	}
 	for i, e := range cur {
 		switch {
 		case e.Dataset == dataset && e.active():
@@ -346,6 +343,10 @@ func (l *Local) RegisterStorage(ctx context.Context, dataset string) error {
 		case dsInside(e.Dataset, dataset):
 			return forbidden("%s contains the storage root %s", dataset, e.Dataset)
 		}
+	}
+	// the bound is for new roots: one that is registered already is verified again above whatever the count
+	if len(cur) >= MaxStorageRoots {
+		return invalid("too many storage roots (limit %d)", MaxStorageRoots)
 	}
 	mp, err := l.rootMountpoint(ctx, dataset)
 	if err != nil {

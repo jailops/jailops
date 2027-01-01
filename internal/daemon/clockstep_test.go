@@ -9,11 +9,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"jailops.net/jailops/internal/store"
 	"jailops.net/jailops/internal/sys/zfs"
+	"jailops.net/jailops/sdk/api"
 )
 
 // clockHost is a daemon's database and state dataset with a valid token, two days of audit log, an operation of
@@ -155,5 +157,53 @@ func TestPreDeleteSnapshotsArePruned(t *testing.T) {
 	}
 	if n := preDeleteSnaps(t, d); n != 1 {
 		t.Errorf("snapshots after: %d, want the one of yesterday", n)
+	}
+}
+
+// A clock that starts in the past (a dead RTC battery) does not move the record of the last pass back: once ntpd sets it
+// right, housekeeping goes on at once instead of taking the real time for a jump ahead.
+func TestHousekeepingAfterAClockInThePast(t *testing.T) {
+	real := time.Date(2026, 12, 30, 8, 0, 0, 0, time.UTC)
+	now := real
+	d, log := clockHost(t, real, &now)
+	ctx := context.Background()
+	var audited time.Time
+	now = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+	d.housekeepingPass(ctx, &audited)
+	now = real.Add(time.Hour) // ntpd
+	log.Reset()
+	d.housekeepingPass(ctx, &audited)
+	if strings.Contains(log.String(), "nothing is pruned") {
+		t.Fatalf("housekeeping took the right clock for a jump ahead after a clock in the past:\n%s", log)
+	}
+}
+
+// Deletes that run at once each get a snapshot of their own, also when the clock gives them the same time.
+func TestSnapshotsBeforeConcurrentDeletesAreDistinct(t *testing.T) {
+	real := time.Date(2026, 12, 30, 8, 0, 0, 0, time.UTC)
+	now := real
+	d, _ := clockHost(t, real, &now) // the clock stands still
+	var wg sync.WaitGroup
+	errs := make(chan error, 8)
+	for i := range 8 {
+		wg.Add(1)
+		go func() { defer wg.Done(); errs <- d.snapshotState(api.KindNetwork, fmt.Sprint("n", i)) }()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := preDeleteSnaps(t, d); n != 9 { // and the one of yesterday
+		t.Fatalf("%d snapshots, want 9", n)
+	}
+	var audited time.Time
+	now = real.Add(preDeleteRetention + time.Hour)
+	d.db.Meta.Set(context.Background(), housekeptKey, now.Add(-time.Hour).UTC().Format(time.RFC3339Nano))
+	d.housekeepingPass(context.Background(), &audited)
+	if n := preDeleteSnaps(t, d); n != 0 {
+		t.Fatalf("%d snapshots are left after their retention: the names no longer parse", n)
 	}
 }

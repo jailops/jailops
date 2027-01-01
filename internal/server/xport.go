@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"jailops.net/jailops/sdk/api"
@@ -36,26 +37,65 @@ func (d *deadlineReader) Read(p []byte) (int, error) {
 	return d.r.Read(p)
 }
 
-// deadlineWriter renews the write deadline of the connection before every write: an export may take hours while the
-// client takes the file, but one that takes nothing for exportIdle, or that is still not done at the end of the
-// export's time, is cut off, and the export ends with its jail and snapshots given back.
-type deadlineWriter struct {
-	w    io.Writer
-	ctl  *http.ResponseController
-	idle time.Duration
-	end  time.Time
+// exportWatch bounds an export by what the client does, whatever the version of HTTP. A write that the client does
+// not take within exportIdle (a reader that stalled, a remote disk that blocks), and an export still running at its
+// end (limits.export_max), end the export: its context is cancelled and the connection's write deadline is set to now,
+// which makes the blocked write return. Time without a write (the lock, the snapshots, a zfs send that reads before
+// it writes) is not idle: the client is not the one waiting. The connection's deadline is never set otherwise, so
+// nothing of the export is left on it: HTTP/2 cannot extend a deadline once it fired, and HTTP/1.1 keeps it until the
+// handler returns.
+type exportWatch struct {
+	w      io.Writer
+	ctl    *http.ResponseController
+	idle   time.Duration
+	cancel context.CancelFunc
+	mu     sync.Mutex
+	since  time.Time // when the write in progress began; zero between writes
+	done   chan struct{}
+	exited chan struct{}
 }
 
-func (d *deadlineWriter) Write(p []byte) (int, error) {
-	_ = d.ctl.SetWriteDeadline(earlier(time.Now().Add(d.idle), d.end))
-	return d.w.Write(p)
+func (x *exportWatch) Write(p []byte) (int, error) {
+	x.mu.Lock()
+	x.since = time.Now()
+	x.mu.Unlock()
+	n, err := x.w.Write(p)
+	x.mu.Lock()
+	x.since = time.Time{}
+	x.mu.Unlock()
+	return n, err
 }
 
-func earlier(a, b time.Time) time.Time {
-	if a.Before(b) {
-		return a
+// run cuts the export off when a write waits longer than idle or ctx ends (its end, or the client went away) before
+// stop is called.
+func (x *exportWatch) run(ctx context.Context) {
+	defer close(x.exited)
+	t := time.NewTicker(x.idle / 4)
+	defer t.Stop()
+	for {
+		select {
+		case <-x.done:
+			return
+		case <-ctx.Done():
+			_ = x.ctl.SetWriteDeadline(time.Now())
+			return
+		case <-t.C:
+			x.mu.Lock()
+			stalled := !x.since.IsZero() && time.Since(x.since) > x.idle
+			x.mu.Unlock()
+			if stalled {
+				x.cancel()
+				_ = x.ctl.SetWriteDeadline(time.Now())
+				return
+			}
+		}
 	}
-	return b
+}
+
+// stop ends the watch once the export returned.
+func (x *exportWatch) stop() {
+	close(x.done)
+	<-x.exited
 }
 
 // countWriter counts what an export wrote.
@@ -82,10 +122,9 @@ func (s *Server) handleExport(c *rc) error {
 	c.object = "/api/v1/jails/" + name
 	ctl := http.NewResponseController(c.w)
 	// the file is written for as long as it takes while the client takes it, up to limits.export_max: the export holds
-	// the jail, and a client that stalls must not hold it for good
-	end := time.Now().Add(s.cfg.ExportMax)
-	_ = ctl.SetWriteDeadline(earlier(time.Now().Add(exportIdle), end))
-	ctx, cancel := context.WithDeadline(c.r.Context(), end)
+	// the jail, and a client that stalls must not hold it for good (exportWatch)
+	_ = ctl.SetWriteDeadline(time.Time{})
+	ctx, cancel := context.WithTimeout(c.r.Context(), s.cfg.ExportMax)
 	defer cancel()
 	// the headers go out with the first byte of the file: an error before that is an ordinary error reply, one after it
 	// is the trailer of the reply (and, the footer missing, a file that no reader accepts)
@@ -98,8 +137,11 @@ func (s *Server) handleExport(c *rc) error {
 		c.status = http.StatusOK
 		c.w.WriteHeader(http.StatusOK)
 	}}
-	cw := &countWriter{w: &deadlineWriter{w: fw, ctl: ctl, idle: exportIdle, end: end}}
+	watch := &exportWatch{w: fw, ctl: ctl, idle: exportIdle, cancel: cancel, done: make(chan struct{}), exited: make(chan struct{})}
+	go watch.run(ctx)
+	cw := &countWriter{w: watch}
 	sum, err := s.svc.ExportJail(ctx, name, req, cw)
+	watch.stop()
 	detail := "export " + sum + fmt.Sprintf(" bytes=%d", cw.n)
 	if err != nil {
 		detail = fmt.Sprintf("export failed after %d bytes: %v", cw.n, err)

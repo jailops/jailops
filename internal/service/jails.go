@@ -57,7 +57,7 @@ func (s *Service) RefreshJails(ctx context.Context) error {
 	}
 	s.installRegistry(m, bad)
 	if len(bad) > 0 {
-		s.RetryStorages(ctx) // the root helper names the cause (a pool that is not imported)
+		s.kickStorages() // the root helper names the cause (a pool that is not imported)
 	}
 	return nil
 }
@@ -868,6 +868,7 @@ func (s *Service) JailAction(ctx context.Context, name string, a api.JailAction)
 				if err := s.life.StopJail(ctx, key); err != nil {
 					return nil, err
 				}
+				s.markStopped(key) // also when it was gone already: the operator stops it, not something outside JailOps
 			}
 			if a.Action != "stop" {
 				_ = h.Bind("start/"+key, &opRequest{Kind: "start", Jail: key})

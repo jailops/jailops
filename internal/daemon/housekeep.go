@@ -37,15 +37,7 @@ var clockGrace = 24 * time.Hour
 // clockAhead says why housekeeping must not prune at now ("" when it may). The reference is the last pass recorded,
 // or, before the first pass of this release, the newest entry of the audit log.
 func (d *Daemon) clockAhead(ctx context.Context, now time.Time) string {
-	var ref time.Time
-	if v, err := d.db.Meta.Get(ctx, housekeptKey); err == nil {
-		ref, _ = time.Parse(time.RFC3339Nano, v)
-	}
-	if ref.IsZero() {
-		if l, err := d.db.Audit.List(ctx, store.AuditFilter{Limit: 1}); err == nil && len(l) == 1 {
-			ref = l[0].Time
-		}
-	}
+	ref := d.lastPass(ctx)
 	if ref.IsZero() || now.Sub(ref) <= clockJump {
 		d.jumpSeen = time.Time{}
 		return ""
@@ -59,6 +51,32 @@ func (d *Daemon) clockAhead(ctx context.Context, now time.Time) string {
 	return fmt.Sprintf("the clock is %s ahead of the last housekeeping pass (%s): on a clock that is wrong, the pruning would delete valid tokens, the audit log and snapshots for good; "+
 		"it prunes once the clock is set right, or after the daemon has run %s on this time (a host that was off for long)",
 		now.Sub(ref).Round(time.Hour), ref.UTC().Format(time.RFC3339), clockGrace)
+}
+
+// lastPass is the time of the last pass that pruned, or, before the first pass of this release, of the newest entry of
+// the audit log (zero when there is neither).
+func (d *Daemon) lastPass(ctx context.Context) time.Time {
+	var ref time.Time
+	if v, err := d.db.Meta.Get(ctx, housekeptKey); err == nil {
+		ref, _ = time.Parse(time.RFC3339Nano, v)
+	}
+	if ref.IsZero() {
+		if l, err := d.db.Audit.List(ctx, store.AuditFilter{Limit: 1}); err == nil && len(l) == 1 {
+			ref = l[0].Time
+		}
+	}
+	return ref
+}
+
+// notePass records now as the time of the last pass. It never moves the record back: a clock that starts in the past
+// (a dead RTC battery) would make the right time, once ntpd sets it, look like a jump ahead.
+func (d *Daemon) notePass(ctx context.Context, now time.Time) {
+	if ref := d.lastPass(ctx); !ref.IsZero() && !now.After(ref) {
+		return
+	}
+	if err := d.db.Meta.Set(ctx, housekeptKey, now.UTC().Format(time.RFC3339Nano)); err != nil {
+		d.log.Warn("housekeeping: the time of the pass could not be recorded", "err", err)
+	}
 }
 
 // prunePreDelete destroys the snapshots of the state dataset that a delete of a stored object took (jo-pre-delete-NANOS)

@@ -59,6 +59,28 @@ func (o *outsideState) markGone(key string, at time.Time) {
 	o.gone[key] = at
 }
 
+// forget drops what is kept of a deleted jail: a new jail of the name starts from nothing.
+func (o *outsideState) forget(key string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	delete(o.up, key)
+	delete(o.gone, key)
+}
+
+// move takes what is kept of a jail to its new key (a rename).
+func (o *outsideState) move(key, newKey string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if v, ok := o.up[key]; ok {
+		o.up[newKey] = v
+		delete(o.up, key)
+	}
+	if v, ok := o.gone[key]; ok {
+		o.gone[newKey] = v
+		delete(o.gone, key)
+	}
+}
+
 func (o *outsideState) goneList() map[string]time.Time {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -117,14 +139,16 @@ func (s *Service) StoppedOutside(ctx context.Context, key string) bool {
 }
 
 // outsideCondition gives the Ready condition of a stopped jail that was stopped outside JailOps the reason
-// StoppedOutside.
+// StoppedOutside. A Ready condition that says something else (Invalid: the configuration does not render) is kept.
 func outsideCondition(conds []api.Condition, at time.Time) []api.Condition {
 	c := api.Condition{Type: "Ready", Status: api.ConditionFalse, Reason: "StoppedOutside", Since: at,
 		Message: "the jail was stopped outside JailOps at " + at.Format(time.RFC3339) +
 			" (FreeBSD's service jail stop, jail -r, or all its processes ended); its next start clears this"}
 	for i := range conds {
 		if conds[i].Type == "Ready" {
-			conds[i] = c
+			if conds[i].Reason == api.ConditionStopped {
+				conds[i] = c
+			}
 			return conds
 		}
 	}

@@ -132,17 +132,28 @@ func waitForLayout(ctx context.Context, z zfs.Client, cfg Config, verify func(co
 		} else if !api.IsCode(verr, api.CodeAlreadyExists) {
 			cause = verr
 		}
-		pool, _, _ := strings.Cut(cfg.Dataset, "/")
 		if t := now(); said.IsZero() || t.Sub(said) >= time.Minute {
 			said = t
-			log.Error("the JailOps dataset cannot be used: waiting for it", "dataset", cfg.Dataset, "err", cause,
-				"hint", "import its pool (zpool import "+pool+"); the daemon goes on within a minute")
+			log.Error("the JailOps dataset cannot be used: waiting for it", "dataset", cfg.Dataset, "err", cause, "hint", layoutHint(cfg.Dataset, cause))
 		}
 		if werr := wait(ctx, delay); werr != nil {
 			return fmt.Errorf("daemon: the dataset %s cannot be used: %w", cfg.Dataset, cause)
 		}
 		delay = min(2*delay, time.Minute)
 	}
+}
+
+// layoutHint says what fixes the cause the root helper gave for a JailOps dataset it cannot use.
+func layoutHint(dataset string, cause error) string {
+	var ae *api.Error
+	switch {
+	case strings.Contains(cause.Error(), "is not imported"):
+		pool, _, _ := strings.Cut(dataset, "/")
+		return "import its pool (zpool import " + pool + "); the daemon goes on within a minute"
+	case errors.As(cause, &ae) && ae.Hint != "":
+		return ae.Hint + "; the daemon goes on within a minute"
+	}
+	return "service jailops_priv checkconfig says why the helper does not use it; the daemon goes on within a minute of the fix"
 }
 
 // sleepCtx waits for d or for the end of ctx.

@@ -295,6 +295,8 @@ type Service struct {
 	placed   map[string]string
 	// unavail maps each storage that could not be read when its jails were looked for to why (storageavail.go).
 	unavail map[string]string
+	// storageKick asks the retry loop of the storages for a retry now (kickStorages).
+	storageKick chan struct{}
 	// pending are the jails being created: their share of the project
 	// quotas is reserved from admission until they are in the registry.
 	quotaMu sync.Mutex

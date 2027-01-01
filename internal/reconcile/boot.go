@@ -78,11 +78,12 @@ func (r *Reconciler) hostBooted(ctx context.Context) bool {
 // parseBootRecord reads the record hostBooted writes: the reading of kern.boottime and the boot identity ("" when the
 // record has none).
 func parseBootRecord(s string) (boottime, id string) {
-	lines := strings.Split(strings.TrimSpace(s), "\n")
-	boottime = strings.TrimSpace(lines[0])
-	for _, l := range lines[1:] {
-		if v, ok := strings.CutPrefix(strings.TrimSpace(l), "boot_id "); ok {
+	for _, l := range strings.Split(s, "\n") {
+		l = strings.TrimSpace(l)
+		if v, ok := strings.CutPrefix(l, "boot_id "); ok {
 			id = strings.TrimSpace(v)
+		} else if l != "" && boottime == "" {
+			boottime = l
 		}
 	}
 	return boottime, id
@@ -136,24 +137,19 @@ func (r *Reconciler) bootPass(ctx context.Context, des Desired, obs *Observed, r
 	}
 }
 
-// BootLate is told the jails that became known after the boot pass ran (their storage could not be read then and can
-// now): the jails with boot.autostart among them start as they would have at boot, through the retries of the boot
-// pass. When this daemon ran no boot pass for a boot of the host (it started again on a host that stayed up), nothing
-// is started.
+// BootLate is told the jails that became known after the daemon started (their storage could not be read then and can
+// now). The next pass starts those with boot.autostart as the boot pass would have (latePass), when this daemon ran
+// the boot pass for a boot of the host; after a restart of the daemon on a host that stayed up, nothing is started.
 func (r *Reconciler) BootLate(names []string) {
+	if len(names) == 0 {
+		return
+	}
 	r.mu.Lock()
-	booted := r.booted
-	if booted {
-		for _, n := range names {
-			if _, ok := r.bootRetry[n]; !ok {
-				r.bootRetry[n] = bootTry{}
-			}
-		}
+	for _, n := range names {
+		r.late[n] = true
 	}
 	r.mu.Unlock()
-	if booted && len(names) > 0 {
-		r.Kick()
-	}
+	r.Kick()
 }
 
 // bootTry is how often a jail was tried at boot and when it was tried last.
@@ -236,18 +232,20 @@ const (
 )
 
 // outsidePass asks about every jail the pass did not find running whether it was stopped outside JailOps
-// (StopWatcher), and starts a jail with boot.autostart again: what the host started at boot comes back after a stop
-// nobody asked JailOps for. A start that fails is tried again by the retries of the boot pass.
-func (r *Reconciler) outsidePass(ctx context.Context, des Desired, obs *Observed, rep *Report, now time.Time) {
+// (StopWatcher), and starts a jail with boot.autostart again when the loop starts jails at all (reconcile.autostart):
+// what the host started at boot comes back after a stop nobody asked JailOps for, in the order of the boot and with the
+// jails it depends on. It returns the jails it started.
+func (r *Reconciler) outsidePass(ctx context.Context, des Desired, obs *Observed, rep *Report, now time.Time) []string {
 	sw, ok := r.env.Actions.(StopWatcher)
 	if !ok {
-		return
+		return nil
 	}
+	want := map[string]bool{}
 	for _, j := range des.Jails {
 		if _, up := obs.Running[j.Name]; up || j.Problem != "" || !sw.StoppedOutside(ctx, j.Name) {
 			continue
 		}
-		if !j.Boot.Autostart {
+		if !j.Boot.Autostart || !r.cfg.Autostart {
 			continue
 		}
 		r.mu.Lock()
@@ -269,19 +267,109 @@ func (r *Reconciler) outsidePass(ctx context.Context, des Desired, obs *Observed
 			rep.Failures["jail/"+j.Name] = why
 			continue
 		}
-		if err := r.env.Actions.StartJail(ctx, j.Name); err != nil {
-			r.setBootCond(j.Name, cond(CondBoot, false, "StartFailed", "stopped outside JailOps; starting it again failed: "+err.Error(), now))
-			rep.Failures["jail/"+j.Name] = err.Error()
-			if !api.IsCode(err, api.CodeLocked) {
-				r.mu.Lock()
-				r.bootRetry[j.Name] = bootTry{n: 1, at: now}
-				r.mu.Unlock()
-			}
+		want[j.Name] = true
+	}
+	if len(want) == 0 {
+		return nil
+	}
+	return r.startInBootOrder(ctx, des, obs, want, rep, now, "started again: it was stopped outside JailOps")
+}
+
+// latePass starts the jails with boot.autostart that BootLate was told of, when this daemon ran the boot pass for a
+// boot of the host: as the boot pass would have, in its order and with the jails they depend on. A jail the pass does not
+// know yet (it became known while the pass ran) waits for the next pass.
+func (r *Reconciler) latePass(ctx context.Context, des Desired, obs *Observed, rep *Report, now time.Time) []string {
+	r.mu.Lock()
+	booted := r.booted
+	want := map[string]bool{}
+	for _, j := range des.Jails {
+		if !r.late[j.Name] {
 			continue
 		}
-		rep.Started = append(rep.Started, j.Name)
-		r.setBootCond(j.Name, cond(CondBoot, true, "Started", "started again: it was stopped outside JailOps", now))
+		delete(r.late, j.Name)
+		if booted && r.cfg.Autostart && j.Boot.Autostart {
+			want[j.Name] = true
+		}
 	}
+	if !booted {
+		clear(r.late)
+	}
+	r.mu.Unlock()
+	if len(want) == 0 {
+		return nil
+	}
+	return r.startInBootOrder(ctx, des, obs, want, rep, now, "started at boot, once its storage could be read")
+}
+
+// startInBootOrder starts the jails of want that are not running, each after the jails in its boot.depends, in the order
+// of the boot pass (StartOrder): a dependency starts also without autostart of its own, and a jail whose dependency did
+// not start is not started. A start that fails is tried again by the retries of the boot pass. ok is the message of the
+// Autostart condition of a jail that started; it returns the jails started.
+func (r *Reconciler) startInBootOrder(ctx context.Context, des Desired, obs *Observed, want map[string]bool, rep *Report, now time.Time, ok string) []string {
+	running := map[string]bool{}
+	for n := range obs.Running {
+		running[n] = true
+	}
+	order, skipped := StartOrder(des.Jails, running)
+	by := map[string]JailDesired{}
+	for _, j := range des.Jails {
+		by[j.Name] = j
+	}
+	need := map[string]bool{}
+	var add func(string)
+	add = func(n string) {
+		if need[n] {
+			return
+		}
+		need[n] = true
+		for _, d := range by[n].Boot.Depends {
+			add(d)
+		}
+	}
+	for n := range want {
+		add(n)
+	}
+	for n, why := range skipped {
+		if want[n] {
+			r.setBootCond(n, cond(CondBoot, false, "NotStarted", why, now))
+			rep.Failures["jail/"+n] = why
+		}
+	}
+	var started []string
+	failed := map[string]bool{}
+	for _, name := range order {
+		if !need[name] {
+			continue
+		}
+		blocked := ""
+		for _, d := range by[name].Boot.Depends {
+			if failed[d] {
+				blocked = d
+			}
+		}
+		if blocked != "" {
+			failed[name] = true
+			r.setBootCond(name, cond(CondBoot, false, "DependencyFailed", fmt.Sprintf("dependency %q did not start", blocked), now))
+			continue
+		}
+		if err := r.env.Actions.StartJail(ctx, name); err != nil {
+			failed[name] = true
+			if api.IsCode(err, api.CodeLocked) {
+				r.setBootCond(name, cond(CondBoot, false, "Locked", "waiting for the passphrase of an encrypted volume (jailops volume unlock)", now))
+				continue
+			}
+			rep.Failures["jail/"+name] = err.Error()
+			r.setBootCond(name, cond(CondBoot, false, "StartFailed", err.Error(), now))
+			r.mu.Lock()
+			r.bootRetry[name] = bootTry{n: 1, at: now}
+			r.mu.Unlock()
+			continue
+		}
+		started = append(started, name)
+		rep.Started = append(rep.Started, name)
+		r.setBootCond(name, cond(CondBoot, true, "Started", ok, now))
+	}
+	return started
 }
 
 func (r *Reconciler) setBootCond(name string, c api.Condition) {

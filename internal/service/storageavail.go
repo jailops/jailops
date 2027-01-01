@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -49,6 +50,28 @@ func (s *Service) unavailableStorages() map[string]string {
 	return out
 }
 
+// unavailablePrefix begins the problem of a jail kept in the registry while its storage cannot be read.
+const unavailablePrefix = "storage unavailable: "
+
+// kickStorages asks the loop of RunStorageRetries for a retry now. The retry runs there, with the daemon's own admin
+// assertion: the caller of a refresh of the registry (a project's rename) may not verify a storage root, and its refusal
+// would hide the real cause.
+func (s *Service) kickStorages() {
+	select {
+	case s.storageKicks() <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Service) storageKicks() chan struct{} {
+	s.stMu.Lock()
+	defer s.stMu.Unlock()
+	if s.storageKick == nil {
+		s.storageKick = make(chan struct{}, 1)
+	}
+	return s.storageKick
+}
+
 // installRegistry makes m the registry. A jail known before whose storage cannot be read now stays in it, with the
 // problem said: it is not gone, only out of reach.
 func (s *Service) installRegistry(m map[string]*jailEntry, bad map[string]error) {
@@ -60,7 +83,13 @@ func (s *Service) installRegistry(m map[string]*jailEntry, bad map[string]error)
 			continue
 		}
 		kept := *e
-		kept.problems = append(append([]string(nil), e.problems...), "storage unavailable: "+e.jail.Spec.Storage+": "+why.Error())
+		kept.problems = nil
+		for _, p := range e.problems {
+			if !strings.HasPrefix(p, unavailablePrefix) {
+				kept.problems = append(kept.problems, p)
+			}
+		}
+		kept.problems = append(kept.problems, unavailablePrefix+e.jail.Spec.Storage+": "+why.Error())
 		m[k] = &kept
 	}
 	s.jails = m
@@ -95,11 +124,31 @@ func (s *Service) RetryStorages(ctx context.Context) {
 			s.noteStorages([]lifecycle.Storage{st}, map[string]error{n: err})
 			continue
 		}
+		// where the storage is mounted could not be read while it was away (loadStorages took a guess): read it now
+		if n != DefaultStorage || si.Root != s.d.Root {
+			if mb := s.mountBaseOf(ctx, si.Root); mb != si.MountBase {
+				si = s.addStorage(n, si.Spec, si.Root, mb)
+				st = si.lifecycle()
+			}
+		}
 		found, unread := s.life.DiscoverOn(ctx, []lifecycle.Storage{st})
 		s.noteStorages([]lifecycle.Storage{st}, unread)
 		if unread[n] != nil {
 			continue
 		}
+		// a jail kept while the storage was away that is not on it any more is gone
+		here := map[string]bool{}
+		for _, f := range found {
+			here[f.Key] = true
+		}
+		s.mu.Lock()
+		for k, e := range s.jails {
+			if e.jail.Spec.Storage == n && !here[k] && slices.ContainsFunc(e.problems, func(p string) bool { return strings.HasPrefix(p, unavailablePrefix) }) {
+				delete(s.jails, k)
+				s.log.Info("a jail of a storage that can be read again is not on it any more", "jail", k, "storage", n)
+			}
+		}
+		s.mu.Unlock()
 		var added []string
 		for _, f := range found {
 			s.mu.RLock()
@@ -125,17 +174,19 @@ func (s *Service) RetryStorages(ctx context.Context) {
 	}
 }
 
-// RunStorageRetries runs RetryStorages every StorageRetryInterval until ctx ends.
+// RunStorageRetries runs RetryStorages every StorageRetryInterval, and when kickStorages asks, until ctx ends.
 func (s *Service) RunStorageRetries(ctx context.Context) {
 	t := time.NewTicker(StorageRetryInterval)
 	defer t.Stop()
+	kick := s.storageKicks()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			s.RetryStorages(ctx)
+		case <-kick:
 		}
+		s.RetryStorages(ctx)
 	}
 }
 

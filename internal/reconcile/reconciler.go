@@ -110,6 +110,8 @@ type Reconciler struct {
 	// outside holds, per jail, the times in the last hour a jail with boot.autostart was started again after it was
 	// stopped outside JailOps (outsidePass): a jail that keeps going away is not started again forever.
 	outside map[string][]time.Time
+	// late are the jails BootLate was told of, for the next pass (latePass).
+	late map[string]bool
 	// bootRetry holds the jails whose start at boot failed for a reason that can pass (a refused anchor, a slow pfctl, an
 	// interface list that failed once): each pass tries them again, a few times, instead of leaving them down.
 	bootRetry map[string]bootTry
@@ -171,7 +173,7 @@ func New(cfg Config, env Env) *Reconciler {
 		env.Log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
 	return &Reconciler{cfg: cfg, env: env, log: env.Log, kick: make(chan struct{}, 1),
-		bootCond: map[string]api.Condition{}, bootRetry: map[string]bootTry{}, outside: map[string][]time.Time{}, proxies: map[string]*proxyHandle{}, setSysctl: map[string]bool{},
+		bootCond: map[string]api.Condition{}, bootRetry: map[string]bootTry{}, outside: map[string][]time.Time{}, late: map[string]bool{}, proxies: map[string]*proxyHandle{}, setSysctl: map[string]bool{},
 		jailSideOK: map[string]int{}, pendingKills: map[string]map[string]bool{}, fwSince: map[string]fwState{}}
 }
 
@@ -376,6 +378,12 @@ func (r *Reconciler) Pass(ctx context.Context) Report {
 			obs = o2
 		}
 	}
+	// jails stopped outside JailOps are started again before the jails are judged: the pass reports what it left
+	if started := r.outsidePass(ctx, des, obs, &rep, now); len(started) > 0 {
+		if o2, err := r.observe(ctx); err == nil {
+			obs = o2
+		}
+	}
 	jailConds := map[string][]api.Condition{}
 	handled := map[string]bool{} // anchors whose pending states a jail pass looked at
 	for _, j := range des.Jails {
@@ -385,7 +393,6 @@ func (r *Reconciler) Pass(ctx context.Context) Report {
 		}
 	}
 	r.sweepKills(ctx, handled)
-	r.outsidePass(ctx, des, obs, &rep, now)
 	r.staleAnchorPass(ctx, des, obs, &rep)
 	for _, j := range des.Jails {
 		if _, up := obs.Running[j.Name]; !up {
@@ -414,6 +421,9 @@ func (r *Reconciler) Pass(ctx context.Context) Report {
 			r.bootPass(ctx, des, obs, &rep, now)
 		}
 		r.bootDone = true
+	}
+	if r.cfg.Autostart {
+		r.latePass(ctx, des, obs, &rep, now)
 	}
 	r.bootRetryPass(ctx, des, obs, &rep, now)
 	r.proxyPass(ctx, des, obs, netStatus, &rep, now)

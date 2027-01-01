@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"jailops.net/jailops/internal/daemon"
 	"jailops.net/jailops/internal/daemon/dtest"
 	"jailops.net/jailops/internal/service"
 	"jailops.net/jailops/sdk/api"
@@ -124,5 +125,123 @@ func TestJailWithAutostartStoppedOutsideStartsAgainUntilItLoops(t *testing.T) {
 	}
 	if auto.Reason != "NotStarted" || !strings.Contains(auto.Message, "outside JailOps") {
 		t.Errorf("Autostart condition of a jail that loops: %+v", auto)
+	}
+}
+
+func outsideDoctor(t *testing.T, s *service.Service) api.DoctorCheck {
+	t.Helper()
+	c, _ := doctorCheck(s.Doctor(as(globalAdmin, "")), "jails.stopped_outside")
+	return c
+}
+
+// A jail stopped outside JailOps that is deleted leaves nothing behind: doctor forgets it, and a new jail of the name
+// does not inherit the condition.
+func TestDeletedJailForgetsItWasStoppedOutside(t *testing.T) {
+	e, s := outsideHost(t, false)
+	ctx := as(globalAdmin, dtest.SeedProject)
+	removeOutside(t, e)
+	e.D.Reconciler().Pass(context.Background())
+	op, err := s.DeleteJail(ctx, "web", -1)
+	mustOp(t, s, op, err)
+	if c := outsideDoctor(t, s); c.Status != api.DoctorOK {
+		t.Errorf("doctor after the delete: %+v", c)
+	}
+	op, err = s.CreateJail(ctx, dtest.WebJail("web"))
+	mustOp(t, s, op, err)
+	if got := readyReason(t, s); got == "StoppedOutside" {
+		t.Error("a new jail of the name inherited the condition of the deleted one")
+	}
+}
+
+// A renamed jail takes the condition along; the old name is not named any more.
+func TestRenamedJailTakesItsStopOutsideAlong(t *testing.T) {
+	e, s := outsideHost(t, false)
+	ctx := as(globalAdmin, dtest.SeedProject)
+	removeOutside(t, e)
+	e.D.Reconciler().Pass(context.Background())
+	op, _, err := s.RenameJail(ctx, "web", service.RenameOptions{NewName: "www", Expect: -1})
+	mustOp(t, s, op, err)
+	c := outsideDoctor(t, s)
+	if strings.Contains(c.Message, "/web ") || !strings.Contains(c.Message, "/www ") {
+		t.Errorf("doctor after the rename: %+v", c)
+	}
+}
+
+// An operator who stops a jail that had already gone (before the loop saw it) stopped it on purpose: no event, and a
+// jail with autostart is not started again.
+func TestStopOfAJailThatWasGoneIsOnPurpose(t *testing.T) {
+	e, s := outsideHost(t, true)
+	seen, done := events(t, s)
+	defer done()
+	removeOutside(t, e)
+	op, err := s.JailAction(as(globalAdmin, dtest.SeedProject), "web", api.JailAction{Action: "stop"})
+	mustOp(t, s, op, err)
+	e.D.Reconciler().Pass(context.Background())
+	if running(t, e, "web") {
+		t.Error("a jail the operator stopped was started again")
+	}
+	if seen("jail-stopped-outside") {
+		t.Error("a stop of the operator was reported as one outside JailOps")
+	}
+}
+
+// reconcile.autostart: false starts nothing by itself, after a stop outside JailOps neither.
+func TestNoRestartWithoutReconcileAutostart(t *testing.T) {
+	off := false
+	e := dtest.New(t, dtest.Options{Mutate: func(c *daemon.Config) { c.Reconcile.Autostart = &off }})
+	e.Seed()
+	s := e.D.Service()
+	ctx := as(globalAdmin, dtest.SeedProject)
+	j := dtest.WebJail("web")
+	j.Spec.Boot.Autostart = true
+	op, err := s.CreateJail(ctx, j)
+	mustOp(t, s, op, err)
+	op, err = s.JailAction(ctx, "web", api.JailAction{Action: "start"})
+	mustOp(t, s, op, err)
+	firstPass(t, e)
+	removeOutside(t, e)
+	e.D.Reconciler().Pass(context.Background())
+	if running(t, e, "web") {
+		t.Error("a jail was started again although reconcile.autostart is off")
+	}
+	if got := readyReason(t, s); got != "StoppedOutside" {
+		t.Errorf("Ready reason: %q", got)
+	}
+}
+
+// Jails stopped outside JailOps together come back in the order of the boot: a dependency first, also one without
+// autostart, and the pass that starts them reports them running.
+func TestJailsStoppedOutsideComeBackInBootOrder(t *testing.T) {
+	e, s := newEnv(t)
+	ctx := as(globalAdmin, dtest.SeedProject)
+	db := dtest.WebJail("db")
+	web := dtest.WebJail("web")
+	web.Spec.Boot.Autostart = true
+	web.Spec.Boot.Depends = []string{"db"}
+	for _, j := range []api.Jail{db, web} {
+		op, err := s.CreateJail(ctx, j)
+		mustOp(t, s, op, err)
+		op, err = s.JailAction(ctx, j.Metadata.Name, api.JailAction{Action: "start"})
+		mustOp(t, s, op, err)
+	}
+	firstPass(t, e)
+	for _, n := range []string{"web", "db"} {
+		if err := e.Jails.Remove(context.Background(), "/etc/jail.conf", dtest.SeedProject+"_"+n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := len(e.Jails.Calls())
+	e.D.Reconciler().Pass(context.Background())
+	var started []string
+	for _, c := range e.Jails.Calls()[before:] {
+		if c.Op == "create" {
+			started = append(started, c.Name)
+		}
+	}
+	if strings.Join(started, " ") != dtest.SeedProject+"_db "+dtest.SeedProject+"_web" {
+		t.Fatalf("started again: %v, want the dependency db, then web", started)
+	}
+	if got := readyReason(t, s); got != "Running" {
+		t.Errorf("Ready of web after the pass that started it: %q", got)
 	}
 }
