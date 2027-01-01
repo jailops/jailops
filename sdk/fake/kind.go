@@ -147,8 +147,9 @@ func (k *kind[T]) register(mux muxer) {
 // validName is the rule of the daemon for every name a user chooses (api.NamePattern, at most api.MaxName characters).
 func validName(n string) bool { return api.IsName(n, api.MaxName) }
 
-// validSnapshotName is the rule of the daemon for the name of a snapshot: the name rule, at most 64 characters.
-func validSnapshotName(n string) bool { return api.IsName(n, 64) }
+// validSnapshotName is the rule of the daemon for the name of a snapshot a user chooses: the name rule, at most 64
+// characters, and not "jo-" in front (the names JailOps takes itself).
+func validSnapshotName(n string) bool { return api.IsName(n, 64) && !strings.HasPrefix(n, "jo-") }
 
 // checkObject runs the checks the daemon runs on every object it stores: the labels, and the comment and notes of the
 // specification.
@@ -269,6 +270,13 @@ func decode[T any](r *http.Request) (*T, *api.Error) {
 		return nil, e
 	}
 	return &v, nil
+}
+
+// decodeNumbers decodes JSON with every number kept as its text (json.Number).
+func decodeNumbers(data []byte, v any) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	return dec.Decode(v)
 }
 
 // decodeInto reads a request body as the daemon does: strictly (api.CheckStrict refuses an unknown member, a member that
@@ -409,7 +417,7 @@ func (k *kind[T]) patch(w http.ResponseWriter, r *http.Request) {
 	}
 	var patch map[string]any
 	if err == nil {
-		err = json.Unmarshal(data, &patch)
+		err = decodeNumbers(data, &patch) // numbers keep their text, as in the daemon: an integer beyond 2^53 stays exact
 	}
 	if err != nil {
 		k.s.respond(w, reply{err: api.Errorf(api.CodeInvalid, "invalid patch: %v", err)})
@@ -418,7 +426,7 @@ func (k *kind[T]) patch(w http.ResponseWriter, r *http.Request) {
 	k.s.respond(w, k.replace(r, r.PathValue("name"), func(old *T) (*T, *api.Error) {
 		var cur map[string]any
 		b, _ := json.Marshal(old)
-		_ = json.Unmarshal(b, &cur)
+		_ = decodeNumbers(b, &cur)
 		b, _ = json.Marshal(mergePatch(cur, patch))
 		out := new(T)
 		if err := json.Unmarshal(b, out); err != nil {

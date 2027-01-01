@@ -131,9 +131,11 @@ type app struct {
 	started bool // a command body began: later errors are not usage errors
 	partial bool // "set" builds an object from flags: the flags that create requires may be missing
 	cmdPath string
-	cl      *sdk.Client
-	parent  *sdk.Client
-	conn    *Connection
+	// runsInJail is set for a command marked with runsInJailAnnotation
+	runsInJail bool
+	cl         *sdk.Client
+	parent     *sdk.Client
+	conn       *Connection
 	// passFile is --passphrase-file of a jail creation (volkeys.go).
 	passFile string
 	// fromDir is --from-dir of a volume creation (volume.go).
@@ -181,7 +183,7 @@ func Execute(ctx context.Context, env *Env, args []string) int {
 	code := ExitCode(err)
 	var xe *exitError
 	var ue *usageError
-	if runsInJail[a.cmdPath] && !errors.As(err, &xe) && !errors.As(err, &ue) {
+	if a.runsInJail && !errors.As(err, &xe) && !errors.As(err, &ue) {
 		return ExitNotRun
 	}
 	return code

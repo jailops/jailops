@@ -8,6 +8,7 @@ operations for long work (a jail create, an image build, an in-place upgrade of 
 | The Go SDK (`jailops.net/jailops/sdk`): typed clients for jails, networks, WireGuard tunnels, storage, projects, images, firewall, backups, tokens and host management (`HostSystem()`) | `sdk/` and its `doc.go` |
 | The wire types (`sdk/api`) and the protocol, route by route, with error codes | [../sdk/PROTOCOL.md](../sdk/PROTOCOL.md) |
 | An in-memory server with the same routes, for tests | `sdk/fake` |
+| The strict reading of a request body (`api.CheckStrict(data, v) error`: an unknown member, a member with other cases, a member twice or data after the value is an error), which the daemon and `sdk/fake` both use so that the fake refuses the bodies a host refuses; it is part of the Go SDK and its signature is frozen like the rest | `sdk/api/strictjson.go` |
 | Error codes and what to do | `jailops explain CODE` |
 
 There is no OpenAPI document today.

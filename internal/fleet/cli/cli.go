@@ -302,6 +302,12 @@ func (a *app) printPlan(w io.Writer, p *plan.Plan, all bool) {
 			fmt.Fprintf(w, "    %-12s %s\n", ph.Host, ph.State)
 		}
 	}
+	if len(p.Warnings) > 0 {
+		fmt.Fprintln(w)
+		for _, wn := range p.Warnings {
+			fmt.Fprintf(w, "warning: %s\n", wn)
+		}
+	}
 	fmt.Fprintf(w, "\n%s\n", p.Summary())
 }
 

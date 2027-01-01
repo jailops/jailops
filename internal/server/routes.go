@@ -927,7 +927,7 @@ func (s *Server) routeTable() []route {
 	}.routes()...)
 	add(resource[api.Token]{base: "/api/v1/tokens", param: "name",
 		list: svc.ListTokens, get: svc.GetToken, create: svc.CreateToken,
-		del:  func(ctx context.Context, k string, _ int64) error { return svc.DeleteToken(ctx, k) },
+		del:  svc.DeleteToken,
 		etag: func(v api.Token) string { return api.ETag(v.Metadata.UUID, v.Metadata.Generation) }, name: func(v api.Token) string { return v.Metadata.Name },
 	}.routes()...)
 	users := resource[api.User]{base: "/api/v1/users", param: "name",
@@ -943,7 +943,7 @@ func (s *Server) routeTable() []route {
 			}
 			return svc.UpdateUser(ctx, k, out, exp)
 		},
-		del:  func(ctx context.Context, k string, _ int64) error { return svc.DeleteUser(ctx, k) },
+		del:  svc.DeleteUser,
 		etag: func(v api.User) string { return api.ETag(v.Metadata.UUID, v.Metadata.Generation) }, name: func(v api.User) string { return v.Metadata.Name },
 	}.routes()
 	add(users...)

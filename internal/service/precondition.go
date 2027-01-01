@@ -36,7 +36,25 @@ func checkPrecondition(ctx context.Context, what, name string, m api.ObjectMeta,
 		return err
 	}
 	if expect != AnyGeneration && expect != m.Generation {
-		return api.Errorf(api.CodePreconditionFailed, "%s %q changed: current generation is %d", what, name, m.Generation)
+		return api.Errorf(api.CodePreconditionFailed, "%s %q changed: current generation is %d", what, name, m.Generation).
+			WithHint("read it again and re-apply your change").WithDetail("generation", itoa64(m.Generation))
 	}
 	return nil
+}
+
+// recheckPrecondition repeats the If-Match check inside an operation, under its locks, before the first destructive step:
+// the check of the request ran before the locks were taken, and in between the object may have changed, or been deleted
+// and created again under its name. seen is the object the request checked; the operation acts on that incarnation only,
+// and on the generation the request named.
+func recheckPrecondition(ctx context.Context, what, name string, seen, cur api.ObjectMeta, expect int64) error {
+	return checkPrecondition(WithExpectedUUID(ctx, seen.UUID), what, name, cur, expect)
+}
+
+// checkMetaText runs the checks of every stored object on the labels and the comment of a request, for the kinds kept
+// outside the state store (tokens, users): a request those would refuse is refused here too, not taken and dropped.
+func checkMetaText(m api.ObjectMeta, spec any) error {
+	if err := api.ValidLabels(m.Labels); err != nil {
+		return err
+	}
+	return api.CheckComment(spec)
 }

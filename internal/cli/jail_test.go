@@ -242,7 +242,7 @@ func TestJailRollbackThick(t *testing.T) {
 	if code != 4 || !strings.Contains(errs, "no snapshot from an in-place upgrade") {
 		t.Fatalf("no snapshot: %d %s", code, errs)
 	}
-	tr.ok("jail", "snapshot", "create", "web", "jo-pre-upgrade-100")
+	h.srv.SeedSnapshot("main", "web", "jo-pre-upgrade-100") // what an in-place upgrade leaves; a request may not choose the name
 	_, errs, code = tr.do("", "jail", "rollback", "web")
 	if code != 2 || !strings.Contains(errs, "--confirm-data-loss") {
 		t.Fatalf("no answer: %d %s", code, errs)

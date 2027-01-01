@@ -30,8 +30,9 @@ const (
 	ExitNotRun = 125
 )
 
-// runsInJail names the commands whose exit status is the status of a command run in a jail.
-var runsInJail = map[string]bool{"jailops exec": true}
+// runsInJailAnnotation marks a command whose exit status is the status of a command run in a jail (exec under every name
+// it has, pkg): any failure of JailOps itself is ExitNotRun there, so that it cannot be taken for a status of the command.
+const runsInJailAnnotation = "jailops/runs-in-jail"
 
 // exitForCode maps an API error code to an exit code.
 func exitForCode(c api.Code) int {

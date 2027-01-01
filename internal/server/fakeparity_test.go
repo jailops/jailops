@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"sort"
@@ -128,7 +129,17 @@ func TestFakeAndDaemonKeepAMandatoryPolicy(t *testing.T) {
 // labels, the comment), so the same raw request gets the same error code from both.
 func TestFakeRefusesTheRequestsTheDaemonRefuses(t *testing.T) {
 	daemon := dtest.New(t, dtest.Options{})
+	daemon.Seed()
+	op, err := daemon.Admin.Jails().Create(context.Background(), dtest.WebJail("web"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := op.Wait(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	srv := fake.New(fake.WithToken("admin"))
+	srv.SeedProject(api.Project{Metadata: api.ObjectMeta{Name: dtest.SeedProject}})
+	srv.SeedJail(api.Jail{Metadata: api.ObjectMeta{Name: "web", Project: dtest.SeedProject}, Spec: dtest.WebJail("web").Spec})
 	ts := httptest.NewServer(srv)
 	t.Cleanup(func() { ts.Close(); srv.Close() })
 	sides := []struct{ name, url, token string }{
@@ -174,6 +185,14 @@ func TestFakeRefusesTheRequestsTheDaemonRefuses(t *testing.T) {
 		{"an unknown member in a patch", "PATCH", "/api/v1/projects/good", `{"spec":{"bogus":1}}`},
 		{"ESC in a patched comment", "PATCH", "/api/v1/projects/good", `{"spec":{"comment":"a\u001bb"}}`},
 		{"a valid patch", "PATCH", "/api/v1/projects/good", `{"spec":{"comment":"the shop"}}`},
+		{"a valid token", "POST", "/api/v1/tokens", `{"metadata":{"name":"t0"},"spec":{"permission":"readonly","global":true}}`},
+		{"ESC in the comment of a token", "POST", "/api/v1/tokens", `{"metadata":{"name":"t1"},"spec":{"permission":"readonly","global":true,"comment":"a\u001bb"}}`},
+		{"ESC in a label of a token", "POST", "/api/v1/tokens", `{"metadata":{"name":"t2","labels":{"k":"a\u001bb"}},"spec":{"permission":"readonly","global":true}}`},
+		{"a valid user", "POST", "/api/v1/users", `{"metadata":{"name":"u0"},"spec":{"permission":"readonly","global":true}}`},
+		{"ESC in the comment of a user", "POST", "/api/v1/users", `{"metadata":{"name":"u1"},"spec":{"permission":"readonly","global":true,"comment":"a\u001bb"}}`},
+		{"too many labels of a user", "POST", "/api/v1/users", `{"metadata":{"name":"u2","labels":{` + strings.Join(labels, ",") + `}},"spec":{"permission":"readonly","global":true}}`},
+		{"a valid snapshot", "POST", "/api/v1/jails/web/snapshots?project=" + dtest.SeedProject, `{"metadata":{"name":"mine"},"spec":{}}`},
+		{"a snapshot name JailOps keeps for itself", "POST", "/api/v1/jails/web/snapshots?project=" + dtest.SeedProject, `{"metadata":{"name":"jo-mine"},"spec":{}}`},
 	}
 	for _, c := range cases {
 		var got [2]api.Code
@@ -189,6 +208,25 @@ func TestFakeRefusesTheRequestsTheDaemonRefuses(t *testing.T) {
 		}
 		if !strings.HasPrefix(c.what, "a valid") && got[0] == "" {
 			t.Errorf("%s: the daemon took it", c.what)
+		}
+	}
+	// a merge patch keeps the text of its numbers: an integer beyond 2^53 reaches the object exact on both
+	const big = "9007199254740993"
+	for _, sd := range sides {
+		if _, code := send(t, sd.url, sd.token, "PATCH", "/api/v1/projects/good", `{"spec":{"quotas":{"pids":`+big+`}}}`); code != "" {
+			t.Fatalf("%s: a large number in a patch: %s", sd.name, code)
+		}
+		req, _ := http.NewRequest("GET", sd.url+"/api/v1/projects/good", nil)
+		req.Header.Set("Authorization", "Bearer "+sd.token)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var b strings.Builder
+		_, _ = io.Copy(&b, resp.Body)
+		resp.Body.Close()
+		if !strings.Contains(b.String(), `"pids":`+big) {
+			t.Errorf("%s: the patched number lost its last digits: %s", sd.name, b.String())
 		}
 	}
 }

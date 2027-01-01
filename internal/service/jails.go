@@ -806,6 +806,14 @@ func (s *Service) DeleteJail(ctx context.Context, name string, expect int64) (ap
 		Action: api.OpJailDelete, Description: "Delete jail " + name, Locks: []string{jailLock(key), anchorLock(key)}, Project: p.Meta.Name,
 		Resources: map[string][]string{"jails": {"/api/v1/jails/" + name}},
 		Run: func(ctx context.Context, h *OpHandle) (any, error) {
+			// the check of the request ran before the lock: the jail destroyed is the one it checked
+			cur, err := s.getByKey(ctx, key)
+			if err != nil {
+				return nil, err
+			}
+			if err := recheckPrecondition(ctx, "jail", name, j.Metadata, cur.Metadata, expect); err != nil {
+				return nil, err
+			}
 			_ = h.Bind("destroy/"+key, &opRequest{Kind: "destroy", Jail: key})
 			if _, err := s.life.DestroyJail(ctx, key, false, false); err != nil {
 				return nil, err

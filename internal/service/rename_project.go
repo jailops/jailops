@@ -41,7 +41,7 @@ func (s *Service) RenameProject(ctx context.Context, name string, o RenameOption
 		if err != nil {
 			return nil, err
 		}
-		if err := checkGeneration("project", name, o.Expect, obj.Metadata.Generation); err != nil {
+		if err := checkGeneration(ctx, "project", name, o.Expect, obj.Metadata); err != nil {
 			return nil, err
 		}
 		if err := refuseManaged("project", name, obj.Metadata.ManagedBy); err != nil {

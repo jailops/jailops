@@ -186,6 +186,22 @@ func (s *Server) Touch(project, jail string) bool {
 	return true
 }
 
+// SeedSnapshot adds a snapshot to a jail under any name, one JailOps takes itself too (jo-pre-upgrade-...: what an
+// in-place upgrade leaves), which a request may not choose. It reports whether the jail exists.
+func (s *Server) SeedSnapshot(project, jail, name string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	jk := project + "/" + jail
+	if s.jails.items[jk] == nil {
+		return false
+	}
+	s.snapshots[jk] = append(s.snapshots[jk], &api.JailSnapshot{
+		Metadata: api.ObjectMeta{Name: name, UUID: newUUID(), Project: project, Scope: api.ScopeHost, Host: s.uuid, Generation: 1, CreatedAt: s.now(), UpdatedAt: s.now()},
+		Spec:     api.JailSnapshotSpec{Jail: jail},
+	})
+	return true
+}
+
 // SetSnapshotWritten sets the number of bytes a snapshot reports as written
 // since it was taken (what a data rollback would discard). It reports whether
 // the snapshot exists.

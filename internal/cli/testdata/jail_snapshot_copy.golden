@@ -115,7 +115,7 @@ $ jailops jail copy web web2
 $ jailops jail exec web -- ls
 ! busy: jail "web" is not running
 ! hint: start it first
-[exit 5]
+[exit 125]
 
 $ jailops jail console web
 ! busy: jail "web" is not running

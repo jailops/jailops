@@ -25,6 +25,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 
 	"jailops.net/jailops/internal/fleet/config"
 	"jailops.net/jailops/internal/fleet/model"
@@ -131,6 +133,8 @@ type Plan struct {
 	// order they run.
 	Recipes []RecipeItem
 	Errors  []HostError
+	// Warnings are what the plan could not check and says so (a host outside the plan that did not answer in time).
+	Warnings []string
 	// ProjectHosts shows, per fleet project and host, what the plan does.
 	ProjectHosts []ProjectHost
 }
@@ -166,7 +170,8 @@ func Compute(ctx context.Context, s *Session, opt Options) *Plan {
 		p.Items = append(p.Items, items...)
 		p.Recipes = append(p.Recipes, recipes...)
 	}
-	p.Errors = append(p.Errors, sameMachine(ctx, s, p)...)
+	errs, warns := sameMachine(ctx, s, p)
+	p.Errors, p.Warnings = append(p.Errors, errs...), append(p.Warnings, warns...)
 	p.ProjectHosts = projectHosts(s.Fleet, p)
 	_ = s.Checks.Save() // only a memory: a plan that cannot write it looks again next time
 	return p
@@ -175,18 +180,49 @@ func Compute(ctx context.Context, s *Session, opt Options) *Plan {
 // sameMachine fails every planned host that answers with the host identity of another host entry of the repository. The
 // objects this fleet owns on a machine are pruned against what the repository declares for one host name: one machine
 // under two names (a copied host directory, an alias) would lose, on a prune for one name, everything declared for the
-// other. The hosts outside the plan are asked too, since a plan for one host prunes that one machine.
-func sameMachine(ctx context.Context, s *Session, p *Plan) []HostError {
+// other. The hosts outside the plan are asked too, since a plan for one host prunes that one machine: at most
+// probeParallel at a time, each for at most probeTimeout. One that does not answer in time is not compared, and the plan
+// says so; it cannot be planned either, so nothing is applied to it.
+func sameMachine(ctx context.Context, s *Session, p *Plan) ([]HostError, []string) {
 	if len(p.HostUUIDs) == 0 {
-		return nil
+		return nil, nil
 	}
+	ids := map[string]string{}
+	var others []string
+	for _, h := range s.Fleet.HostNames() {
+		if id, ok := p.HostUUIDs[h]; ok {
+			ids[h] = id
+		} else if !slices.Contains(p.Hosts, h) {
+			others = append(others, h)
+		}
+	}
+	var mu sync.Mutex
+	var warns []string
+	sem := make(chan struct{}, probeParallel)
+	var wg sync.WaitGroup
+	for _, h := range others {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			pctx, cancel := context.WithTimeout(ctx, probeTimeout)
+			defer cancel()
+			id, err := s.HostUUID(pctx, h)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil || id == "" {
+				warns = append(warns, fmt.Sprintf("host %s did not tell its identity within %s: not compared with the planned hosts", h, probeTimeout))
+				return
+			}
+			ids[h] = id
+		}()
+	}
+	wg.Wait()
+	sort.Strings(warns)
 	byID := map[string][]string{}
 	for _, h := range s.Fleet.HostNames() {
-		id, ok := p.HostUUIDs[h]
-		if !ok && !slices.Contains(p.Hosts, h) {
-			id, _ = s.HostUUID(ctx, h) // a host that cannot be asked cannot be told apart, and is not planned either
-		}
-		if id != "" {
+		if id := ids[h]; id != "" {
 			byID[id] = append(byID[id], h)
 		}
 	}
@@ -199,8 +235,15 @@ func sameMachine(ctx context.Context, s *Session, p *Plan) []HostError {
 		out = append(out, HostError{h, fmt.Errorf("hosts %s are one machine (host identity %s): a prune for one would delete what the repository declares for the other; keep one host entry for the machine",
 			strings.Join(names, " and "), p.HostUUIDs[h])})
 	}
-	return out
+	return out, warns
 }
+
+// probeParallel and probeTimeout bound the identity probes of the hosts outside a plan: a host that is down must not hold
+// up a plan for another.
+var (
+	probeParallel = 8
+	probeTimeout  = 5 * time.Second
+)
 
 func projectHosts(f *config.Fleet, p *Plan) []ProjectHost {
 	inPlan := map[string]bool{}

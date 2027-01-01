@@ -289,7 +289,7 @@ jailops exec -l role=web -- service nginx status
 jailops exec --all --parallel 8 -- pkg audit -F`,
 		Args:              cobra.MinimumNArgs(1),
 		ValidArgsFunction: completeArgs(completeKind(a, d), completeNone), // after -- the command is one of the jail, not a file here
-		Annotations:       map[string]string{execAnnotation: "1"},
+		Annotations:       map[string]string{execAnnotation: "1", runsInJailAnnotation: "1"},
 	}
 	targets := a.jailTargets(cmd)
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {

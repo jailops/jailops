@@ -231,7 +231,7 @@ func TestEventStreamEndsWhenItsTokenIsDeleted(t *testing.T) {
 			lines <- sc.Text()
 		}
 	}()
-	if err := e.D.Service().DeleteToken(sysCtx, "revoked"); err != nil {
+	if err := e.D.Service().DeleteToken(sysCtx, "revoked", service.AnyGeneration); err != nil {
 		t.Fatal(err)
 	}
 	op, err := e.Admin.Jails().Create(c, dtest.WebJail("afterrevoke"))
@@ -283,7 +283,7 @@ func TestConsoleAndExecEndWhenTheirTokenIsDeleted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := e.D.Service().DeleteToken(sysCtx, "shell"); err != nil {
+	if err := e.D.Service().DeleteToken(sysCtx, "shell", service.AnyGeneration); err != nil {
 		t.Fatal(err)
 	}
 	ended := make(chan int, 1)

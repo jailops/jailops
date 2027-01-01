@@ -22,6 +22,11 @@ expect() { # expect WANT DESCRIPTION
 }
 printf 'GET /a\nGET /b\nGET /c\n' > "$t/internal/server/testdata/freeze/routes.golden"
 expect 0 "a added route passes"
+printf 'POST /a 202 header Location\n' > "$t/internal/server/testdata/freeze/wire_new.golden"
+g add -N internal/server/testdata/freeze/wire_new.golden
+expect 0 "a new golden file passes"
+rm "$t/internal/server/testdata/freeze/wire_new.golden"
+g rm -q --cached internal/server/testdata/freeze/wire_new.golden
 printf 'GET /a\n' > "$t/internal/server/testdata/freeze/routes.golden"
 expect 1 "a removed route fails in 1.x"
 printf 'GET /a\nPOST /b\n' > "$t/internal/server/testdata/freeze/routes.golden"

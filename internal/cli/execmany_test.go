@@ -193,3 +193,34 @@ func TestExecControlCharactersOfAJailAreNotPassedOn(t *testing.T) {
 		t.Fatalf("%q", out)
 	}
 }
+
+// Every command whose exit status is the status of a command run in a jail gives 125 when JailOps could not run it to
+// its end, whatever name it is called by and however many jails it addresses: exec, jail exec and pkg.
+func TestEveryExecCommandGives125WhenTheCommandDidNotRun(t *testing.T) {
+	h := manyHarness(t)
+	for _, args := range [][]string{
+		{"exec", "web1", "--", "exit", "-1"},
+		{"jail", "exec", "web1", "--", "exit", "-1"},
+		{"jail", "exec", "web1", "db", "--", "exit", "-1"},
+		{"exec", "ghost", "--", "true"},
+		{"jail", "exec", "ghost", "--", "true"},
+		{"jail", "exec", "cold", "--", "true"},
+		{"pkg", "install", "ghost", "--", "nginx"},
+		{"pkg", "install", "cold", "--", "nginx"},
+		{"pkg", "install", "ghost", "cold", "--", "nginx"},
+	} {
+		if _, errs, code := h.run("", args...); code != cli.ExitNotRun {
+			t.Errorf("%v: exit %d, want %d: %q", args, code, cli.ExitNotRun, errs)
+		}
+	}
+	// the command's own status passes through on every name
+	for _, args := range [][]string{{"exec", "web1", "--", "exit", "3"}, {"jail", "exec", "web1", "--", "exit", "3"}} {
+		if _, _, code := h.run("", args...); code != 3 {
+			t.Errorf("%v: exit %d, want 3", args, code)
+		}
+	}
+	// a wrong invocation stays a usage error
+	if _, _, code := h.run("", "jail", "exec", "web1", "-l", "role=web", "--", "true"); code != cli.ExitUsage {
+		t.Errorf("usage: %d", code)
+	}
+}

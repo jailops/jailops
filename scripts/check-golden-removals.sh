@@ -17,7 +17,7 @@ trap 'rm -f "$removed"' EXIT
 # shellcheck disable=SC2086
 git diff --no-color -U0 "$base" -- $dirs | awk '
 	/^\+\+\+ / { next }
-	/^--- a\// { file = substr($0, 7); next }
+	/^--- / { if ($0 ~ /^--- a\//) file = substr($0, 7); next } # a new file has --- /dev/null: nothing of it is removed
 	/^-/ { print file ": " substr($0, 2) }' > "$removed"
 if [ ! -s "$removed" ]; then
 	echo "check-golden-removals: no line of the frozen surface was removed"

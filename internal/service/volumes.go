@@ -560,6 +560,9 @@ func (s *Service) DeleteVolume(ctx context.Context, name string, expect int64) (
 			Action: api.OpVolumeDelete, Description: "Delete volume " + name, Locks: []string{volumeLock(proj, name)}, Project: proj,
 			Resources: map[string][]string{"volumes": {"/api/v1/volumes/" + name}},
 			Run: func(ctx context.Context, h *OpHandle) (any, error) {
+				if err := s.recheckVolume(ctx, ks, name, o.Meta, expect); err != nil {
+					return nil, err
+				}
 				if err := s.refuseAttached(proj, name, "detach it before it is deleted"); err != nil {
 					return nil, err
 				}
@@ -575,6 +578,9 @@ func (s *Service) DeleteVolume(ctx context.Context, name string, expect int64) (
 		Action: api.OpVolumeDelete, Description: "Delete volume " + name, Locks: []string{volumeLock(proj, name)}, Project: proj,
 		Resources: map[string][]string{"volumes": {"/api/v1/volumes/" + name}},
 		Run: func(ctx context.Context, h *OpHandle) (any, error) {
+			if err := s.recheckVolume(ctx, ks, name, o.Meta, expect); err != nil {
+				return nil, err
+			}
 			if err := s.refuseAttached(proj, name, "detach it before it is deleted"); err != nil {
 				return nil, err
 			}
@@ -585,6 +591,15 @@ func (s *Service) DeleteVolume(ctx context.Context, name string, expect int64) (
 			return nil, ks.delete(ctx, name, AnyGeneration)
 		},
 	})
+}
+
+// recheckVolume is the If-Match check of a volume delete again, under the lock of its operation (recheckPrecondition).
+func (s *Service) recheckVolume(ctx context.Context, ks kindStore[api.VolumeSpec], name string, seen api.ObjectMeta, expect int64) error {
+	cur, err := ks.get(name)
+	if err != nil {
+		return err
+	}
+	return recheckPrecondition(ctx, "volume", name, seen, cur.Meta, expect)
 }
 
 // volumeOf resolves a volume of a request: the project, the object and its storage.

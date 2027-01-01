@@ -122,9 +122,11 @@ func (s *Service) runRename(ctx context.Context, j renameJob, dry bool) (api.Ope
 		res = map[string][]string{}
 	}
 	desc := fmt.Sprintf("rename %s %s to %s", j.noun, j.from, j.to)
+	seenUUID, _ := ctx.Value(expectUUIDKey{}).(string)
 	op, err := s.Submit(ctx, OpSpec{Action: api.OpRename, Description: desc, Project: j.project, Resources: res, Locks: locks,
 		Run: func(ctx context.Context, h *OpHandle) (any, error) {
-			// again under the locks: what changed in the meantime is seen now
+			// again under the locks, for the incarnation the request named: what changed in the meantime is seen now
+			ctx = WithExpectedUUID(ctx, seenUUID)
 			p, err := j.plan(ctx)
 			if err != nil {
 				return nil, err
@@ -567,11 +569,15 @@ type RenameOptions struct {
 	Expect int64
 }
 
-// checkGeneration fails when the object moved on since the caller read it.
-func checkGeneration(noun, name string, expect, cur int64) error {
-	if expect != AnyGeneration && expect != cur {
-		return api.Errorf(api.CodePreconditionFailed, "%s %q changed: current generation is %d", noun, name, cur).
-			WithHint("read it again and repeat the rename").WithDetail("generation", itoa64(cur))
+// checkGeneration fails when the object moved on since the caller read it, or is another incarnation than the one the
+// caller read (the UUID of its If-Match, which runRename carries into the operation).
+func checkGeneration(ctx context.Context, noun, name string, expect int64, cur api.ObjectMeta) error {
+	if err := checkIncarnation(ctx, noun, name, cur.UUID); err != nil {
+		return err
+	}
+	if expect != AnyGeneration && expect != cur.Generation {
+		return api.Errorf(api.CodePreconditionFailed, "%s %q changed: current generation is %d", noun, name, cur.Generation).
+			WithHint("read it again and repeat the rename").WithDetail("generation", itoa64(cur.Generation))
 	}
 	return nil
 }
