@@ -267,8 +267,11 @@ func (s *Server) authenticate(r *http.Request) (authResult, error) {
 					return res, nil
 				}
 			}
-			if lerr := s.tokLim.Fail(key); lerr != nil {
-				return res, lerr
+			// a claim refused for the clocks carries the hub's valid signature: nothing is being guessed
+			if !auth.IsClockSkew(err) {
+				if lerr := s.tokLim.Fail(key); lerr != nil {
+					return res, lerr
+				}
 			}
 			return res, err
 		}

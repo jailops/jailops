@@ -163,6 +163,8 @@ func (s *Server) outer(next http.Handler) http.Handler {
 			h.Set("Cache-Control", "no-store")
 			h.Set("Pragma", "no-cache")
 			h.Set("Expires", "0")
+			// an answer of the API is data, never a page: nothing in one runs, whatever a host behind a hub sent
+			h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; sandbox")
 		} else {
 			h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 		}
@@ -359,8 +361,9 @@ func (s *Server) wrap(rt route) http.HandlerFunc {
 				return
 			}
 			if s.forward(c, host) {
+				// the status and code are the remote's answer (or the hub's refusal to forward)
 				if isMutation(r.Method) {
-					s.audit(c, "ok")
+					s.audit(c, auditResult(c.status))
 				}
 				return
 			}
@@ -387,16 +390,20 @@ func (s *Server) wrap(rt route) http.HandlerFunc {
 			}
 		}()
 		if isMutation(r.Method) {
-			result := "ok"
-			switch {
-			case c.status == 401 || c.status == 403 || c.status == 429:
-				result = "denied"
-			case c.status >= 400:
-				result = "error"
-			}
-			s.audit(c, result)
+			s.audit(c, auditResult(c.status))
 		}
 	}
+}
+
+// auditResult is the result of an audit entry for the status of the answer.
+func auditResult(status int) string {
+	switch {
+	case status == 401 || status == 403 || status == 429:
+		return "denied"
+	case status >= 400:
+		return "error"
+	}
+	return "ok"
 }
 
 // checkScope is the second authorization check, after the role: the

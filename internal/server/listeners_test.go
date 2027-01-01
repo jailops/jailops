@@ -170,7 +170,11 @@ func TestHubForwarding(t *testing.T) {
 	}
 	// r2 is the same address with a pin that differs from the real one in its
 	// first digit, and the remote's host uuid, so the pin is the only thing
-	// that can stop the forward. It is created after r1 has connected.
+	// that can stop the forward. It is created after r1 has connected (and
+	// was removed: a host is registered once).
+	if err := hub.Admin.Remotes().Delete(ctx, "r1"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := hub.Admin.Remotes().Create(ctx, api.Remote{Metadata: api.ObjectMeta{Name: "r2"},
 		Spec: api.RemoteSpec{Address: remote.D.HTTPSAddr(), Fingerprint: wrongPin(remote.D.Fingerprint()), HostUUID: remote.D.Service().HostUUID()}}); err != nil {
 		t.Fatal(err)

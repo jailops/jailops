@@ -73,7 +73,9 @@ changed, the pair is parsed and used for new connections, without a restart. A p
 file must be readable by the daemon's user (`jailops`): for example `chown root:jailops` and mode `0640`.
 
 **Pinning and renewal do not mix.** A client pins the leaf certificate's fingerprint, so a certificate that renews every 60 to 90
-days breaks every pin. With a certificate a public CA signed, **do not pin**: leave `fingerprint` out of `jailops remote add`
+days breaks every pin. A hub is the exception: it asks for the host's own generated certificate by the TLS name
+`jailops.invalid`, which the host answers with that certificate whatever it serves to everyone else, so a hub pins the
+fingerprint of `tls/server.crt` and keeps reaching the host through every renewal. With a certificate a public CA signed, **do not pin**: leave `fingerprint` out of `jailops remote add`
 (the client trusts a certificate the system roots verify, and pins only when none does) and out of `host.yaml` of a fleet. The
 console's Host page and `jailops host certificate show` show the right command (`remote_add` of `GET /api/v1/host/certificate`): without a fingerprint when the
 served chain verifies against the host's trusted roots, with it otherwise. With the self-signed default, replacing the

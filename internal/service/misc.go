@@ -99,8 +99,23 @@ func (s *Service) CreateRemote(ctx context.Context, r api.Remote) (api.Remote, e
 	if err := s.checkRemote(r.Metadata.Name, &r.Spec); err != nil {
 		return api.Remote{}, err
 	}
-	if info, err := s.probe(ctx, api.Remote{Metadata: r.Metadata, Spec: r.Spec}); err == nil && r.Spec.HostUUID == "" {
-		r.Spec.HostUUID = info.HostUUID
+	if r.Spec.HostUUID != "" {
+		if err := s.checkRemoteUUID(r.Metadata.Name, r.Spec.HostUUID); err != nil {
+			return api.Remote{}, err
+		}
+	}
+	// The remote says which host it is over the connection the operator pinned; the hub keeps that answer (or the one
+	// the operator gave, if the remote agrees) and forwards to this remote for that host uuid only.
+	if info, err := s.probe(ctx, api.Remote{Metadata: r.Metadata, Spec: r.Spec}); err == nil && info.HostUUID != "" {
+		switch {
+		case r.Spec.HostUUID == "":
+			if err := s.checkRemoteUUID(r.Metadata.Name, info.HostUUID); err != nil {
+				return api.Remote{}, err
+			}
+			r.Spec.HostUUID = info.HostUUID
+		case r.Spec.HostUUID != info.HostUUID:
+			return api.Remote{}, invalid("the host at %s presents host uuid %q, not %s", r.Spec.Address, info.HostUUID, r.Spec.HostUUID)
+		}
 	}
 	o, err := s.remKind.create(ctx, r.Metadata, r.Spec)
 	if err != nil {
@@ -124,9 +139,27 @@ func (s *Service) UpdateRemote(ctx context.Context, name string, r api.Remote, e
 	if err := s.checkRemote(name, &r.Spec); err != nil {
 		return api.Remote{}, err
 	}
+	old, err := s.remKind.get(name)
+	if err != nil {
+		return api.Remote{}, err
+	}
+	switch r.Spec.HostUUID {
+	case "":
+		// a definition that leaves the uuid out (a fleet file) keeps the one the hub learned
+		r.Spec.HostUUID = old.Spec.HostUUID
+	case old.Spec.HostUUID:
+	default:
+		// the operator accepts another identity for this remote
+		if err := s.checkRemoteUUID(name, r.Spec.HostUUID); err != nil {
+			return api.Remote{}, err
+		}
+	}
 	o, err := s.remKind.update(ctx, name, expect, r.Metadata.Labels, &r.Metadata.ManagedBy, r.Spec)
 	if err != nil {
 		return api.Remote{}, err
+	}
+	if o.Spec.HostUUID != old.Spec.HostUUID {
+		remoteIdentity.Delete(s.d.HostUUID + "/" + o.Meta.UUID)
 	}
 	return s.remoteToAPI(o), nil
 }
@@ -175,6 +208,9 @@ func (s *Service) probeStore(ctx context.Context, o object[api.RemoteSpec]) {
 	}
 	info, err := s.probe(ctx, api.Remote{Metadata: o.Meta, Spec: o.Spec})
 	if err == nil {
+		err = s.confirmRemoteUUID(ctx, o, info.HostUUID)
+	}
+	if err == nil {
 		st = api.RemoteStatus{Online: true, LastSeen: s.now().UTC(), Version: info.Version, Extensions: len(info.APIExtensions)}
 	}
 	remoteStatus.Store(s.d.HostUUID+"/"+o.Meta.UUID, st)
@@ -198,7 +234,8 @@ func (s *Service) ProbeRemotes(ctx context.Context) {
 	wg.Wait()
 }
 
-// ResolveRemote finds a remote by name or host uuid for request forwarding.
+// ResolveRemote finds a remote by name or host uuid for request forwarding. A remote that presents another host uuid
+// than the one the hub registered is refused.
 func (s *Service) ResolveRemote(key string) (api.Remote, error) {
 	if err := s.requireHub(); err != nil {
 		return api.Remote{}, err
@@ -207,12 +244,18 @@ func (s *Service) ResolveRemote(key string) (api.Remote, error) {
 	if err != nil {
 		return api.Remote{}, err
 	}
-	for _, o := range objs {
-		if o.Meta.Name == key || o.Spec.HostUUID == key || o.Meta.UUID == key {
-			return s.remoteToAPI(o), nil
-		}
+	// a name always means that remote; a uuid is looked for only when no remote has the name
+	i := slices.IndexFunc(objs, func(o object[api.RemoteSpec]) bool { return o.Meta.Name == key })
+	if i < 0 {
+		i = slices.IndexFunc(objs, func(o object[api.RemoteSpec]) bool { return o.Spec.HostUUID == key || o.Meta.UUID == key })
 	}
-	return api.Remote{}, notFound("host", key)
+	if i < 0 {
+		return api.Remote{}, notFound("host", key)
+	}
+	if e, ok := remoteIdentity.Load(s.d.HostUUID + "/" + objs[i].Meta.UUID); ok {
+		return api.Remote{}, e.(*api.Error)
+	}
+	return s.remoteToAPI(objs[i]), nil
 }
 
 // ---- backup targets and policies (host side objects) ----

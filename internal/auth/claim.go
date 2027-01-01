@@ -21,7 +21,10 @@ const RequestorHeader = "X-JailOps-Requestor"
 // MaxClaimLifetime bounds exp - iat of a claim.
 const MaxClaimLifetime = 60 * time.Second
 
-const claimSkew = 5 * time.Second
+// ClaimSkew is how far the clocks of a hub and a host may differ in either direction: a claim is accepted from ClaimSkew
+// before its issue time until ClaimSkew after its expiry. A host without ntpd drifts by seconds, and the window buys
+// nothing against replay: a claim is only accepted over a connection made with the hub's own key, which can sign new ones.
+const ClaimSkew = 60 * time.Second
 
 const claimDomain = "jailops-requestor-v1\n"
 
@@ -111,14 +114,27 @@ func VerifyRequestor(peer *x509.Certificate, header string, want RequestorExpect
 	}
 	iat, exp := time.Unix(c.IssuedAt, 0), time.Unix(c.Expires, 0)
 	switch {
-	case iat.After(now.Add(claimSkew)),
-		!exp.After(now),
-		exp.Sub(iat) > MaxClaimLifetime,
+	case exp.Sub(iat) > MaxClaimLifetime,
 		c.Audience == "" || c.Audience != want.Audience,
 		c.Method != want.Method || c.Path != want.Path:
 		return RequestorClaim{}, errClaim
+	case iat.After(now.Add(ClaimSkew)) || !exp.After(now.Add(-ClaimSkew)):
+		// the hub signed it, so this is the clocks: say so, with both times (no secret is in either)
+		return RequestorClaim{}, api.Errorf(api.CodeUnauthorized, "requestor claim issued at %s by the hub's clock, but this host's clock says %s: the clocks differ by more than %s",
+			iat.UTC().Format(time.RFC3339), now.UTC().Format(time.RFC3339), ClaimSkew).
+			WithHint("run ntpd on the hub and on this host").
+			WithDetail("reason", clockSkewReason).WithDetail("claim_issued_at", iat.UTC().Format(time.RFC3339)).WithDetail("host_time", now.UTC().Format(time.RFC3339))
 	}
 	return c, nil
+}
+
+const clockSkewReason = "clock_skew"
+
+// IsClockSkew reports a refusal of a claim that is valid but outside the window of this host's clock. A hub reads it
+// from a host's answer.
+func IsClockSkew(err error) bool {
+	var ae *api.Error
+	return errors.As(err, &ae) && ae.Code == api.CodeUnauthorized && ae.Detail["reason"] == clockSkewReason
 }
 
 // Clamp limits a claim by the rights of the hub certificate entry that

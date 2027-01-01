@@ -499,12 +499,12 @@ func (a *app) hostCmd() *cobra.Command {
 with the global --host flag on any command. (The 'remote' commands, in contrast,
 configure where this client connects.)`,
 		"jailops host list\njailops host create host-b --url https://10.0.0.2:39110 --fingerprint ab12...\njailops --host host-b jail list", "hosts")
-	crudCommands(a, hc, d, "Add a host to the hub. The fingerprint pins the host's certificate.",
+	crudCommands(a, hc, d, "Add a host to the hub. The fingerprint pins the host's own certificate (tls/server.crt, fingerprint= in its start\nlog line), which an uploaded or ACME certificate on the host does not replace.",
 		"jailops host create host-b --url https://10.0.0.2:39110 --fingerprint ab12...",
 		func(cmd *cobra.Command) func(string) (api.Remote, error) {
 			var addr, fp, uuid, comment string
 			cmd.Flags().StringVar(&addr, "url", "", "https://host:port of the host (required without -f)")
-			cmd.Flags().StringVar(&fp, "fingerprint", "", "SHA-256 fingerprint of the host certificate")
+			cmd.Flags().StringVar(&fp, "fingerprint", "", "SHA-256 fingerprint of the host's own certificate (tls/server.crt)")
 			cmd.Flags().StringVar(&uuid, "host-uuid", "", "UUID of the host, when known")
 			cmd.Flags().StringVar(&comment, "comment", "", "what the host is for")
 			return func(name string) (api.Remote, error) {

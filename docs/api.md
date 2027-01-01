@@ -232,7 +232,11 @@ Three words for a machine appear in the API and the command line, and each has o
 - A **host** is the machine that runs `jailopsd` and holds jails. `jailops host ...` manages this host (identity, firewall,
   certificate, pending changes) and, on a hub, creates, lists, edits and deletes the registry of hosts the hub talks to.
 - A **Remote** is the object of that registry: one host that a hub knows, with its address and pinned fingerprint
-  (`/api/v1/remotes`, `kind: Remote`). `jailops host create --url ...` makes one. `Host` as a kind is the host document
+  (`/api/v1/remotes`, `kind: Remote`). `jailops host create --url ...` makes one. The fingerprint is that of the host's
+  own generated certificate, whatever the host serves to browsers. `spec.host_uuid` is the host a remote answers for:
+  the hub learns it once from the host and keeps it, a change that leaves it out keeps it, and only a change that names
+  another one accepts a new identity ([security-model.md](security-model.md#how-clients-are-trusted)). `?host=` names a
+  remote by name first, then by host uuid. `Host` as a kind is the host document
   of a fleet repository (`hosts/NAME/host.yaml`), which says what a host should hold.
 - A **remote** in the command line configuration (`jailops remote add`, `client.yaml`) is a named connection of the person
   who runs the command: where the client connects, with which token. It is not stored by the daemon.

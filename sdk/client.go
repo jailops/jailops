@@ -39,6 +39,7 @@ type config struct {
 	socket     string
 	token      string
 	pin        string
+	serverName string
 	cert       *tls.Certificate
 	rootCAs    *x509.CertPool
 	userAgent  string
@@ -58,6 +59,11 @@ func WithToken(token string) Option { return func(c *config) { c.token = token }
 // accepted. With a pin and no WithRootCAs the pin replaces CA verification,
 // which is how a host with a self-signed certificate is trusted.
 func WithPinnedFingerprint(fp string) Option { return func(c *config) { c.pin = fp } }
+
+// WithServerName sends name as the TLS server name instead of the host of the URL. A JailOps daemon answers the
+// name "jailops.invalid" with its own generated certificate whatever else it serves (an uploaded or ACME certificate),
+// so a client that pins that certificate asks for it by this name.
+func WithServerName(name string) Option { return func(c *config) { c.serverName = name } }
 
 // WithClientCert presents a client certificate (mTLS).
 func WithClientCert(cert tls.Certificate) Option { return func(c *config) { c.cert = &cert } }
@@ -225,7 +231,7 @@ func normalizeFP(s string) string {
 }
 
 func (cfg *config) tlsConfig() (*tls.Config, error) {
-	tc := &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: cfg.rootCAs}
+	tc := &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: cfg.rootCAs, ServerName: cfg.serverName}
 	if cfg.cert != nil {
 		tc.Certificates = []tls.Certificate{*cfg.cert}
 	}
